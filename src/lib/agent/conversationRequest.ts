@@ -13,6 +13,7 @@ import {
   isDetachedWriteTool,
   reconcileConversationProposals,
 } from "./operationProposal";
+import { upsertConversationSearchDoc } from "./conversationSearchIndex.server";
 
 // Server-side shape check for data-file parts (AWU-FILES): the composer
 // builds them from endpoint-extracted text, but admission re-verifies count
@@ -233,6 +234,15 @@ export async function admitConversationRequest(input: ConversationOperation & {
         data: { messages: JSON.stringify(messages), revision: { increment: 1 }, activeRequestId: input.requestId, activeRequestExpiresAt: new Date(now.getTime() + 300000) },
       });
       if (updated.count !== 1) return { error: "CONVERSATION_TURN_CONFLICT" as const };
+      // M3: the admitted message joins the searchable mirror in the same
+      // transaction as the transcript (3B realtime sync).
+      await upsertConversationSearchDoc(tx, {
+        userId: input.userId,
+        conversationId: row.id,
+        title: row.title,
+        context: row.context,
+        rawMessages: JSON.stringify(messages),
+      });
       return { request: { operation: input.operation, approvalToolCallId, userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false }, kickWrite: approvedWriteTask };
     });
     if ("error" in result) return fail(result.error!);
@@ -364,6 +374,14 @@ export async function finishConversationRequest(request: ConversationRequest, in
       ...(row.executionPath === "NATIVE_CODEX_V1" ? { nativeInitializationState: "READY" } : {}),
     } });
     if (saved.count !== 1) return fail("CONVERSATION_STALE_WRITE");
+    // M3: the finished turn's assistant text joins the mirror atomically.
+    await upsertConversationSearchDoc(tx, {
+      userId: request.userId,
+      conversationId: request.conversationId,
+      title: row.title,
+      context: row.context,
+      rawMessages: JSON.stringify(finalMessages),
+    });
     return finalMessages;
   });
   request.revision += 1;

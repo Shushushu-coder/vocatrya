@@ -283,6 +283,8 @@ export async function unifiedChatResponse(input: {
   notionTools: readonly string[];
   feishuTools: readonly string[];
   taskSession: TaskSessionContext | null;
+  /** M3 settings switch (3C) — routed from the persisted agent preferences. */
+  pastConversationsSearchEnabled?: boolean;
 }) {
   const {
     req,
@@ -301,6 +303,7 @@ export async function unifiedChatResponse(input: {
     notionTools,
     feishuTools,
     taskSession,
+    pastConversationsSearchEnabled,
   } = input;
 
   const locale = normalizeLocale(req.cookies?.get?.(LOCALE_COOKIE_NAME)?.value);
@@ -712,6 +715,7 @@ export async function unifiedChatResponse(input: {
               feishuTools,
               taskExtraTools: taskSession?.extraTools,
               unified: true,
+              pastConversationsSearchEnabled,
             });
             const turnKey = userMessageId ?? request.requestId;
             const instructions =
@@ -1013,6 +1017,7 @@ export async function unifiedChatResponse(input: {
               unified: true,
               forceTodayPlanSuggestOnly: isStep2,
               messageMetadata: stepMetadata,
+              pastConversationsSearchEnabled,
             });
 
             stepContextSize = result.contextSize;

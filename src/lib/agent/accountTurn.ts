@@ -507,6 +507,8 @@ export type AccountAgentTurnInput = {
   unified?: boolean;
   forceTodayPlanSuggestOnly?: boolean;
   messageMetadata?: UnifiedMessageMetadata;
+  /** M3 settings switch — explicit false keeps search_past_conversations out (3C). */
+  pastConversationsSearchEnabled?: boolean;
   /** Injected for tests; production uses the default clients. */
   deps?: StreamExecutionDeps;
 };
@@ -600,6 +602,7 @@ export async function runAccountAgentTurn(
     permissionMode: input.permissionMode,
     unified: input.unified,
     forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
+    pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
   });
   const toolsBlock = describeToolsForPrompt(tools);
 

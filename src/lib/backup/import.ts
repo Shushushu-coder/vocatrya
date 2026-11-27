@@ -1220,5 +1220,23 @@ export async function importBackup(
   const { syncSchedulerState } = await import("@/lib/scheduler");
   await syncSchedulerState();
 
+  // M3 (3B backup strategy): the FTS mirror is excluded from backup, so a
+  // restore rebuilds it from the restored unarchived business tables. Wipe
+  // first — pre-restore mirror rows may point at conversations the import
+  // just replaced. Best-effort: a failed rebuild leaves the lazy backfill
+  // to finish the job, never a failed restore.
+  try {
+    const {
+      purgeUserSearchDocs,
+      backfillUserSearchIndex,
+    } = await import("@/lib/agent/conversationSearchIndex.server");
+    await purgeUserSearchDocs(db, userId);
+    await backfillUserSearchIndex(db, userId);
+  } catch (error) {
+    log.warn("[Backup] Search index rebuild after restore deferred to backfill", {
+      error: String(error),
+    });
+  }
+
   return { counts, filesWritten: writtenPaths.length, snapshotPath };
 }

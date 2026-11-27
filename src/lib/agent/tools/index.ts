@@ -16,6 +16,7 @@ import { buildSuggestRoleTool } from "./suggestRole";
 import { buildNotionAgentTools } from "./notion";
 import { buildFeishuAgentTools } from "./feishu";
 import { buildTodayPlanReadTool, buildTodayPlanTool } from "./todayPlan";
+import { buildSearchPastConversationsTool } from "./searchPastConversations";
 import type { PermissionMode } from "../preferences";
 
 // The three nested tools deliberately break the "a tool touches neither the
@@ -78,6 +79,8 @@ export function buildAgentTools(ctx: {
   unified?: boolean;
   /** Compound Step 2 guard (D06): coerce AI-derived today_plan add into adopt-plan draft card. */
   forceTodayPlanSuggestOnly?: boolean;
+  /** M3 settings switch — explicit false keeps search_past_conversations out (3C). */
+  pastConversationsSearchEnabled?: boolean;
 }): ToolSet {
   // One per request, so no two nested tools run at once but two users never
   // block each other.
@@ -129,6 +132,12 @@ export function buildAgentTools(ctx: {
     today_plan_read: buildTodayPlanReadTool(ctx.userId, ctx.request),
     today_plan: buildTodayPlanTool(ctx.userId, ctx.request, {
       forceSuggestOnly: ctx.forceTodayPlanSuggestOnly,
+    }),
+    // M3 (3C): read-only cross-session search — always registered, pruned by
+    // the role allowlist and the settings switch like every other tool.
+    search_past_conversations: buildSearchPastConversationsTool({
+      userId: ctx.userId,
+      conversationId: ctx.request?.conversationId,
     }),
   };
 

@@ -68,6 +68,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "feishu_search_docs",
     "feishu_read_doc",
     "today_plan_read",
+    "search_past_conversations",
     "suggest_role",
   ],
   pilot: [
@@ -90,6 +91,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "feishu_update_content",
     "today_plan_read",
     "today_plan",
+    "search_past_conversations",
     "suggest_role",
   ],
   reflect: [
@@ -102,6 +104,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "feishu_search_docs",
     "feishu_read_doc",
     "today_plan_read",
+    "search_past_conversations",
     "suggest_role",
   ],
 };

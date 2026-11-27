@@ -13,10 +13,16 @@ export type AgentPreferences = {
   // under settings.general.agent like the other agent preferences;
   // documents predating M2 read as enabled (the feature default).
   longTermMemoryEnabled: boolean;
+  // M3 independent switch for cross-session scenario search: when off,
+  // search_past_conversations is not exposed to the model on any surface.
+  // Independent of longTermMemoryEnabled; documents predating M3 read as
+  // enabled (the feature default).
+  pastConversationsSearchEnabled: boolean;
 };
 export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   personalInstructions: "", defaultPermission: "rules", autoArchiveDays: 0, compressHistory: false,
   longTermMemoryEnabled: true,
+  pastConversationsSearchEnabled: true,
 };
 export function isPermissionMode(value: unknown): value is PermissionMode {
   return PERMISSION_MODES.includes(value as PermissionMode);
@@ -30,6 +36,7 @@ export function readAgentPreferences(document: unknown): AgentPreferences {
     autoArchiveDays: AUTO_ARCHIVE_DAYS.includes(value?.autoArchiveDays as 0) ? value!.autoArchiveDays! : 0,
     compressHistory: value?.compressHistory === true,
     longTermMemoryEnabled: value?.longTermMemoryEnabled !== false,
+    pastConversationsSearchEnabled: value?.pastConversationsSearchEnabled !== false,
   };
 }
 export function validateAgentPreferences(value: unknown): value is AgentPreferences {
@@ -37,8 +44,9 @@ export function validateAgentPreferences(value: unknown): value is AgentPreferen
   const v = value as AgentPreferences;
   return typeof v.personalInstructions === "string" && Array.from(v.personalInstructions).length <= PERSONAL_INSTRUCTIONS_MAX
     && isPermissionMode(v.defaultPermission) && AUTO_ARCHIVE_DAYS.includes(v.autoArchiveDays) && typeof v.compressHistory === "boolean"
-    // Older writers omit the M2 field — a missing key keeps the default.
-    && (v.longTermMemoryEnabled === undefined || typeof v.longTermMemoryEnabled === "boolean");
+    // Older writers omit the M2/M3 fields — a missing key keeps the default.
+    && (v.longTermMemoryEnabled === undefined || typeof v.longTermMemoryEnabled === "boolean")
+    && (v.pastConversationsSearchEnabled === undefined || typeof v.pastConversationsSearchEnabled === "boolean");
 }
 export function personalInstructionsBlock(text: string): string {
   if (!text.trim()) return "";

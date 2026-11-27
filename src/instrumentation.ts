@@ -12,6 +12,12 @@ export async function register() {
     startHarnessRunner();
     const { startChatHistoryMaintenance } = await import("@/lib/agent/historyMaintenance");
     startChatHistoryMaintenance();
+    // M3 lazy low-priority backfill: pre-M3 databases fill their search
+    // mirror over a few ticks instead of an eager startup sweep.
+    const { startConversationSearchIndexBackfill } = await import(
+      "@/lib/agent/conversationSearchIndex.server"
+    );
+    startConversationSearchIndexBackfill();
   }
 }
 

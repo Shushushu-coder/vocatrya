@@ -13,12 +13,15 @@ const FEISHU_CONFIRM_WRITES = ["feishu_create_doc", "feishu_append_content", "fe
  * only re-admit tools the runtime already registers (the base list below), and
  * only for Pilot; every other role/conversation is filtered exactly as before.
  */
-export function effectiveAgentToolNames(input: { agentRole?: string | null; freshNativeFull?: boolean; notionTools?: readonly string[]; feishuTools?: readonly string[]; taskExtraTools?: readonly string[] | null; unified?: boolean }) {
+export function effectiveAgentToolNames(input: { agentRole?: string | null; freshNativeFull?: boolean; notionTools?: readonly string[]; feishuTools?: readonly string[]; taskExtraTools?: readonly string[] | null; unified?: boolean; pastConversationsSearchEnabled?: boolean }) {
   const role = normalizeAgentRole(input.agentRole);
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
   const names = ["add_job", "list_jobs", "get_job", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
+    // M3 cross-session scenario search: independent settings switch, default
+    // on — explicit off keeps the tool out of every surface (3C).
+    ...(input.pastConversationsSearchEnabled === false ? [] : ["search_past_conversations"]),
     ...(input.freshNativeFull ? [] : ["generate_cover_letter"]),
     ...(input.notionTools ?? []).filter(name => notion.has(name)),
     ...(input.feishuTools ?? []).filter(name => feishu.has(name)),

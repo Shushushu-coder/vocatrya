@@ -9,6 +9,10 @@ import {
   OPPORTUNITY_STATUS,
 } from "./identities";
 import { assertFullAbWritable } from "./capabilities";
+import {
+  backfillUserSearchIndex,
+  purgeSearchDocsForOpportunity,
+} from "@/lib/agent/conversationSearchIndex.server";
 
 const ALLOWED_STATUS = new Set<string>(Object.values(OPPORTUNITY_STATUS));
 const FORBIDDEN_STATUS = new Set<string>(
@@ -184,6 +188,15 @@ export class OpportunityService {
       data: { archivedAt: new Date() },
     });
     if (count === 0) await this.assertOwned(id);
+    if (count > 0) {
+      // M3/BD-ARCHIVE D6: every search doc referencing this job — its
+      // interview debriefs and the conversations that mention it — is
+      // physically removed in the same transaction as the archive write.
+      await purgeSearchDocsForOpportunity(this.db, {
+        userId: this.userId,
+        jobOpportunityId: id,
+      });
+    }
     return count > 0;
   }
 
@@ -195,6 +208,12 @@ export class OpportunityService {
       data: { archivedAt: null },
     });
     if (count === 0) await this.assertOwned(id);
+    if (count > 0) {
+      // M3/D6: explicit restore rebuilds the purged docs — debriefs under
+      // this opportunity and conversations referencing it. Docs still
+      // referencing another archived job stay out (D6 holds for them).
+      await backfillUserSearchIndex(this.db, this.userId);
+    }
     return count > 0;
   }
 

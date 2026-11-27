@@ -182,6 +182,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       'match_job',
       'today_plan_read',
       'today_plan',
+      'search_past_conversations',
     ]);
     const withIntegrations = nativeBusinessAllowedTools({
       agentRole: 'pilot',

@@ -49,6 +49,10 @@ import {
 } from "@/lib/reminders/reminderService";
 import { REMINDER_SOURCE_TYPE } from "@/lib/reminders/shared";
 import { resolveOwnedMappedOpportunityId } from "./legacyJobOpportunityMapping";
+import {
+  refreshInterviewDebriefSearchDoc,
+  removeInterviewDebriefSearchDoc,
+} from "@/lib/agent/conversationSearchIndex.server";
 
 export type SubmissionProvenanceInput = {
   attemptId: string;
@@ -787,6 +791,13 @@ export class ApplicationService {
         },
       });
 
+      // M3 (3B): the saved debrief re-indexes in the same transaction —
+      // an emptied reflection drops out of the search mirror entirely.
+      await refreshInterviewDebriefSearchDoc(tx, {
+        userId: this.userId,
+        applicationProcessStepId: step.id,
+      });
+
       return toInterviewReflectionDTO(
         step.id,
         updatedDetail.reflectionText,
@@ -1035,6 +1046,9 @@ export class ApplicationService {
       );
     }
     return this.db.$transaction(async (tx) => {
+      // M3: the debrief's mirror doc must leave before the cascade removes
+      // the detail row — after the delete there is nothing left to look up.
+      await removeInterviewDebriefSearchDoc(tx, { applicationProcessStepId: existing.id });
       const deleted = await tx.applicationProcessStep.delete({
         where: { id: existing.id },
       });

@@ -195,6 +195,7 @@ async function accountChatResponse({
   feishuTools,
   taskSession,
   managed,
+  pastConversationsSearchEnabled,
 }: {
   permissionMode: import("@/lib/agent/preferences").PermissionMode;
   personalInstructions: string;
@@ -231,6 +232,8 @@ async function accountChatResponse({
   taskSession?: TaskSessionContext | null;
   /** Managed-locked turn — provenance + operation identity (M4). */
   managed?: import("@/lib/agent/accountTurn").ManagedTurnContext;
+  /** M3 settings switch (3C) — routed from the persisted agent preferences. */
+  pastConversationsSearchEnabled?: boolean;
 }) {
   // The lock is a provenance pointer — the connection's CURRENT state is
   // re-checked every turn (disconnect/reauth/archive degrade it), and it is
@@ -442,6 +445,7 @@ async function accountChatResponse({
           agentTaskId: taskSession?.taskId,
           handoffLine: taskSession?.handoffLine,
           taskExtraTools: taskSession?.extraTools,
+          pastConversationsSearchEnabled,
         });
         contextSize = result.contextSize;
         // The budgeter's estimate for the turn that just ran, streamed back
@@ -676,6 +680,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       notionTools: unifiedNotionTools,
       feishuTools: unifiedFeishuTools,
       taskSession: unifiedTaskSession,
+      pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
     });
   }
   let lock: ReturnType<typeof chatLockFromRow>;
@@ -736,6 +741,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       notionTools: nativeNotionTools,
       feishuTools: nativeFeishuTools,
       taskExtraTools: nativeTaskSession?.extraTools,
+      pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
     });
     const turnKey =
       [...request.messages].reverse().find((m) => m.role === "user")?.id ??
@@ -813,6 +819,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       feishuTools,
       taskSession,
       managed: managedTurn,
+      pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
     });
   }
 
@@ -1048,6 +1055,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
           feishuTools,
           permissionMode,
           taskExtraTools: taskSession?.extraTools,
+          pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
         });
         prefixMetrics = measureTurnPrefix({
           userId,
