@@ -520,6 +520,9 @@ export const AI_BUSINESS_ERROR_CODES = {
   NATIVE_SESSION_UNAVAILABLE: "NATIVE_SESSION_UNAVAILABLE",
   NATIVE_CONTEXT_LOST: "NATIVE_CONTEXT_LOST",
   NATIVE_TEXT_ONLY: "NATIVE_TEXT_ONLY",
+  // Step-4 1B: an attached image failed admission (format, magic bytes, or
+  // budget) — fail-closed; nothing was sent to the native runtime.
+  NATIVE_IMAGE_INPUT_INVALID: "NATIVE_IMAGE_INPUT_INVALID",
   // BYOK credential surface: the bound ApiKey row is gone or undecryptable.
   // Distinct from env-var/legacy resolution — an explicit BYOK connection
   // never falls through to another credential.

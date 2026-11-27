@@ -533,6 +533,8 @@ export async function* executeNativeTurn(input: {
   connectionId: string;
   model: string;
   prompt: string;
+  /** Step-4 1B: admission-validated image items for this turn, if any. */
+  images?: { type: "image"; url: string }[];
   instructions: string;
   signal: AbortSignal;
   origin?: string;
@@ -602,6 +604,7 @@ export async function* executeNativeTurn(input: {
     response = await fetch(`${base}/internal/ai-connections/native-session-stream`, { method: "POST", signal,
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ ticket: ticket.ticket, connectionId, model, prompt, instructions, permissionScope: "NATIVE_SESSION_V1",
+        ...(input.images?.length ? { images: input.images } : {}),
         nativeSession: { conversationId: request.conversationId, threadId: binding?.threadId ?? null,
           ...(binding ? { runtimeVersion: binding.runtimeVersion, runtimeProfileRef: binding.runtimeProfileRef, configHash: binding.configHash } : {}) },
         nativeBusinessMcp: {
@@ -637,6 +640,7 @@ export async function* executeNativeTurn(input: {
         const event = JSON.parse(line);
         if (event.type === "error") {
           if (event.code === "REAUTH_REQUIRED") throw new AIBusinessError("REAUTH_REQUIRED", "Sign in again");
+          if (event.code === "NATIVE_IMAGE_INPUT_INVALID") throw new AIBusinessError("NATIVE_IMAGE_INPUT_INVALID", "The image input was rejected by the native boundary");
           if (["NATIVE_RESUME_FAILED", "NATIVE_IDENTITY_MISMATCH"].includes(event.code)) throw lost();
           throw unavailable();
         }

@@ -306,4 +306,113 @@ describe("real SQLite request authority with two independent clients", () => {
       expect(await b.jobOpportunity.count()).toBe(1);
     } finally { vi.unstubAllEnvs(); }
   });
+  describe("Step-4 1B native image admission", () => {
+    const PNG =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const PNG_BYTES = 70; // decoded length of the 1x1 PNG above
+    const imageMessage = (id: string, overrides: Record<string, unknown> = {}): UIMessage => ({
+      id,
+      role: "user",
+      parts: [
+        { type: "text", text: id },
+        {
+          type: "data-image",
+          data: {
+            id: `img-${id}`,
+            name: `${id}.png`,
+            mediaType: "image/png",
+            size: PNG_BYTES,
+            dataUrl: PNG,
+            ...overrides,
+          },
+        } as never,
+      ],
+    });
+    const sendImage = (message: UIMessage, expectedRevision = 0) =>
+      admitConversationRequest(
+        { userId, conversationId, requestId: message.id, expectedRevision, operation: "send", newMessage: message },
+        a,
+      );
+
+    it("admits a valid image on a native conversation: bytes reach nativeImages, persisted parts keep metadata only", async () => {
+      await a.chatConversation.update({
+        where: { id: conversationId },
+        data: { executionPath: "NATIVE_CODEX_V1" },
+      });
+      const admitted = await sendImage(imageMessage("img-ok"));
+      expect(admitted.nativeImages).toEqual([{ type: "image", url: PNG }]);
+      const persisted = JSON.parse((await load()).messages) as UIMessage[];
+      const part = persisted.at(-1)?.parts.find(p => p.type === "data-image") as
+        | { data: Record<string, unknown> }
+        | undefined;
+      expect(part?.data).toMatchObject({ name: "img-ok.png", mediaType: "image/png", size: PNG_BYTES });
+      expect(part?.data).not.toHaveProperty("dataUrl");
+      expect((await load()).messages).not.toContain("base64");
+      await cancelConversationRequest(userId, conversationId, "img-ok", a);
+    });
+
+    it("fails closed on a non-native conversation, on disguised bytes, and on the per-message cap", async () => {
+      // Same valid image, but the row is not a native/unified conversation.
+      await expect(sendImage(imageMessage("img-legacy"))).rejects.toMatchObject({ code: "NATIVE_IMAGE_INPUT_INVALID" });
+      expect((await load()).messages).toBe("[]");
+
+      await a.chatConversation.update({
+        where: { id: conversationId },
+        data: { executionPath: "NATIVE_CODEX_V1" },
+      });
+      // PNG-declared bytes that are not a PNG (magic sniff disagrees).
+      await expect(
+        sendImage(imageMessage("img-fake", { dataUrl: "data:image/png;base64,bm90LWFuLWltYWdl" })),
+      ).rejects.toMatchObject({ code: "NATIVE_IMAGE_INPUT_INVALID" });
+      // Five images exceed the per-message cap.
+      const tooMany: UIMessage = {
+        id: "img-many",
+        role: "user",
+        parts: Array.from({ length: 5 }, (_, i) => ({
+          type: "data-image",
+          data: { id: `m${i}`, name: `m${i}.png`, mediaType: "image/png", size: PNG_BYTES, dataUrl: PNG },
+        })) as never,
+      };
+      await expect(sendImage(tooMany)).rejects.toMatchObject({ code: "NATIVE_IMAGE_INPUT_INVALID" });
+      expect((await load()).messages).toBe("[]");
+    });
+
+    it("enforces the per-conversation 20MB ceiling over persisted metadata", async () => {
+      const persistedWith = (bytes: number) =>
+        a.chatConversation.update({
+          where: { id: conversationId },
+          data: {
+            executionPath: "NATIVE_CODEX_V1",
+            messages: JSON.stringify([
+              {
+                id: "earlier",
+                role: "user",
+                parts: [
+                  {
+                    type: "data-image",
+                    data: { id: "e1", name: "e.png", mediaType: "image/png", size: bytes },
+                  },
+                ],
+              },
+            ]),
+          },
+        });
+
+      // 19MB persisted + a valid 68B image is under the cap → admitted.
+      await persistedWith(19 * 1024 * 1024);
+      const admitted = await sendImage(imageMessage("img-fits"));
+      expect(admitted.nativeImages).toHaveLength(1);
+      await cancelConversationRequest(userId, conversationId, "img-fits", a);
+
+      // Persisted exactly 1B under the cap → the same valid image now
+      // pushes the conversation over, so the only failing gate is the
+      // cumulative ceiling itself.
+      await persistedWith(20 * 1024 * 1024 - PNG_BYTES + 1);
+      await expect(
+        sendImage(imageMessage("img-over"), (await load()).revision),
+      ).rejects.toMatchObject({
+        code: "NATIVE_IMAGE_INPUT_INVALID",
+      });
+    });
+  });
 });

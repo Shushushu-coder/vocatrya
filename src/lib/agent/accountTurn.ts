@@ -27,9 +27,11 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import {
   AGENT_CHAT_TERMINAL_TOOLS,
   addJobSettled,
+  isAgentImagePart,
   isAgentPastePart,
   type PageContext,
 } from "@/models/agent.model";
+import { agentImagePlaceholder } from "./agentImages";
 import {
   AGENT_TOOL_DESCRIPTIONS,
   buildFileContextMessage,
@@ -159,6 +161,9 @@ export function serializeChatTranscript(messages: UIMessage[]): string[] {
         .map((part) => {
           if (part.type === "text") return part.text;
           if (isAgentPastePart(part)) return "(pasted job posting)";
+          // Cross-role/account projections see a text placeholder only —
+          // image bytes never leave the receiving native role.
+          if (isAgentImagePart(part)) return agentImagePlaceholder(part.data.name);
           return "";
         })
         .filter(Boolean)

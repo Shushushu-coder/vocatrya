@@ -58,7 +58,7 @@ import {
   AGENT_CONTEXT_USAGE_PART_TYPE,
   type AgentContextUsage,
 } from "@/lib/agent/contextUsage";
-import { isAgentFilePart } from "@/models/agent.model";
+import { isAgentFilePart, AGENT_IMAGE_PART_TYPE } from "@/models/agent.model";
 import { truncateForModel } from "@/lib/agent/paste.server";
 import { buildAgentTools } from "@/lib/agent/tools";
 import { measureTurnPrefix, type TurnPrefixMetrics } from "@/lib/agent/turnMetrics";
@@ -606,7 +606,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
     nativeCandidate?.executionPath === "NATIVE_CODEX_V1" &&
     nativeCandidate.chatMode !== "UNIFIED" &&
     (parsed.data.operation !== "send" ||
-      parsed.data.newMessage.parts.some(part => part.type !== "text"))
+      parsed.data.newMessage.parts.some(part => part.type !== "text" && part.type !== AGENT_IMAGE_PART_TYPE))
   ) {
     throw new AIBusinessError("NATIVE_TEXT_ONLY", "Native sessions do not regenerate or replay tools");
   }

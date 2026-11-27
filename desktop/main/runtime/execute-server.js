@@ -15,12 +15,18 @@
 // crosses this boundary in either direction.
 const http = require("node:http");
 const { timingSafeEqual } = require("node:crypto");
+const { NATIVE_IMAGE_MAX_PER_TURN, NATIVE_IMAGE_MAX_URL_CHARS } = require("./native-session");
 
 const EXECUTE_PATH = "/internal/ai-connections/execute";
 const NATIVE_STREAM_PATH = "/internal/ai-connections/native-session-stream";
 const EXECUTE_STREAM_PATH = "/internal/ai-connections/execute-stream";
 const RUNTIME_STATE_PATH = "/internal/ai-connections/runtime-state";
 const DEFAULT_MAX_BODY_BYTES = 512 * 1024;
+// The native stream body carries up to 4 image data URLs (~7MB base64
+// each) on top of the text-only envelope, so this path gets its own
+// bounded cap instead of the shared 512KB one.
+const NATIVE_STREAM_MAX_BODY_BYTES = 32 * 1024 * 1024;
+const NATIVE_IMAGE_MAX_PER_REQUEST = NATIVE_IMAGE_MAX_PER_TURN;
 const MAX_PROMPT_CHARS = 256 * 1024;
 const MAX_SCHEMA_BYTES = 64 * 1024;
 const MAX_SCHEMA_NAME_CHARS = 128;
@@ -120,7 +126,12 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
 
       let raw;
       try {
-        raw = await readBody(req, bodyCap);
+        raw = await readBody(
+          req,
+          pathname === NATIVE_STREAM_PATH
+            ? Math.max(bodyCap, NATIVE_STREAM_MAX_BODY_BYTES)
+            : bodyCap,
+        );
       } catch {
         sendJson(res, 413, { ok: false, code: "AI_REQUEST_TOO_LARGE" });
         return;
@@ -170,7 +181,15 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
           typeof mcp.token === "string" && mcp.token.length <= 512 &&
           Array.isArray(mcp.allowedTools) && mcp.allowedTools.length <= 24 &&
           mcp.allowedTools.every(name => typeof name === "string" && name.length <= 64);
-        if (payload.permissionScope !== "NATIVE_SESSION_V1" || !valid || !mcpValid || payload.structuredOutput !== undefined ||
+        // Optional image inputs: shape-bounded here (≤4 `{type:"image", url}`
+        // items, nothing else allowed on the item), the runtime re-validates
+        // the strict data-URL form and decoded bytes before spawning.
+        const images = payload.images;
+        const imagesValid = images === undefined || (Array.isArray(images) && images.length <= NATIVE_IMAGE_MAX_PER_REQUEST &&
+          images.every(item => item && typeof item === "object" && !Array.isArray(item) &&
+            Object.keys(item).length === 2 && item.type === "image" &&
+            typeof item.url === "string" && item.url.length <= NATIVE_IMAGE_MAX_URL_CHARS));
+        if (payload.permissionScope !== "NATIVE_SESSION_V1" || !valid || !mcpValid || !imagesValid || payload.structuredOutput !== undefined ||
             typeof payload.instructions !== "string" || payload.instructions.length > 16000 || typeof service.executeNativeSession !== "function") {
           sendJson(res, 400, { ok: false, code: "INVALID_PAYLOAD" }); return;
         }
@@ -179,7 +198,7 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
         const write = event => { if (!res.destroyed) res.write(JSON.stringify(event) + "\n"); };
         const result = await service.executeNativeSession({ ticket, connectionId, model, prompt, instructions: payload.instructions,
-          nativeSession: session, nativeBusinessMcp: mcp, timeoutMs, signal: controller.signal, onEvent: event => { if (event.type !== "error") write(event); },
+          nativeSession: session, nativeBusinessMcp: mcp, images, timeoutMs, signal: controller.signal, onEvent: event => { if (event.type !== "error") write(event); },
         });
         write(result.ok ? { type: "completed", text: result.text } : { type: "error", code: result.code });
         if (!res.destroyed) res.end();

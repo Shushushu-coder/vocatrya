@@ -5,6 +5,8 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import prisma from "@/lib/db";
 import { APP_CONSTANTS } from "@/lib/constants";
+import { isAgentImagePart, AGENT_IMAGE_PART_TYPE } from "@/models/agent.model";
+import { decodeAgentImageDataUrl, imagePartMetadata } from "./agentImages";
 import { isTodayPlanSuggestApprovalPart } from "./paste";
 import { hasWriteReceipt, regenerateTailHasWriteReceipt } from "./writeReceipt";
 import {
@@ -35,7 +37,38 @@ function validFileParts(parts: UIMessage["parts"]): boolean {
   });
 }
 
-export type ConversationErrorCode = "CONVERSATION_NOT_FOUND" | "CONVERSATION_STALE_WRITE" | "CONVERSATION_TURN_CONFLICT" | "CONVERSATION_PERSISTENCE_FAILED" | "CONVERSATION_ARCHIVED" | "CONVERSATION_ARCHIVED_CONTENT";
+// Step-4 1B native image inputs: every wire image part must carry a strict
+// `data:image/(png|jpeg|webp);base64,` dataUrl whose decoded bytes match
+// the declared mediaType (magic sniff) and size, within per-message count
+// and per-image byte budgets. Returns protocol-shaped items for the native
+// turn — fail closed null otherwise.
+function admitNativeImageInputs(parts: UIMessage["parts"]): { type: "image"; url: string }[] | null {
+  const imageParts = parts.filter(isAgentImagePart);
+  if (imageParts.length > APP_CONSTANTS.AGENT_IMAGE_MAX_PER_MESSAGE) return null;
+  const items: { type: "image"; url: string }[] = [];
+  for (const part of imageParts) {
+    const dataUrl = part.data.dataUrl;
+    if (typeof dataUrl !== "string" || dataUrl.length > 8 * 1024 * 1024) return null;
+    const decoded = decodeAgentImageDataUrl(dataUrl);
+    if (!decoded || decoded.mediaType !== part.data.mediaType || decoded.bytes.length !== part.data.size) return null;
+    items.push({ type: "image", url: dataUrl });
+  }
+  return items;
+}
+
+// Cumulative declared bytes over already-admitted image parts — the 20MB
+// per-conversation ceiling counts what the persisted metadata says.
+function conversationImageBytes(messages: UIMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    for (const part of message.parts ?? []) {
+      if (isAgentImagePart(part) && typeof part.data.size === "number") total += part.data.size;
+    }
+  }
+  return total;
+}
+
+export type ConversationErrorCode = "CONVERSATION_NOT_FOUND" | "CONVERSATION_STALE_WRITE" | "CONVERSATION_TURN_CONFLICT" | "CONVERSATION_PERSISTENCE_FAILED" | "CONVERSATION_ARCHIVED" | "CONVERSATION_ARCHIVED_CONTENT" | "NATIVE_IMAGE_INPUT_INVALID";
 export class ConversationRequestError extends Error {
   constructor(readonly code: ConversationErrorCode) {
     super(code);
@@ -66,6 +99,10 @@ export type ConversationRequest = {
   responseMessageIds?: string[];
   released: boolean;
   wrote: boolean;
+  // Step-4 1B: protocol-shaped image items for the native step receiving
+  // this turn's user message. Wire-only — never persisted anywhere; the
+  // message parts that produced them were stripped of bytes at admission.
+  nativeImages?: { type: "image"; url: string }[];
   failure?: ConversationRequestError;
   abort?: () => void;
   onCheckpoint?: () => void;
@@ -144,13 +181,35 @@ export async function admitConversationRequest(input: ConversationOperation & {
         blockingTranscript.length > 0 || Boolean(blockingProposal);
       let approvalToolCallId: string | undefined;
       let approvedWriteTask = false;
+      let nativeImages: ConversationRequest["nativeImages"];
       if (input.operation === "send") {
         if (hasBlockingPending) return { error: "CONVERSATION_TURN_CONFLICT" as const };
         const message = input.newMessage;
         if (!message || message.role !== "user" || !message.id || !Array.isArray(message.parts) || messages.some(m => m.id === message.id) ||
-          message.parts.some(p => p.type !== "text" && p.type !== "data-paste" && p.type !== "data-file") ||
+          message.parts.some(p => p.type !== "text" && p.type !== "data-paste" && p.type !== "data-file" && p.type !== AGENT_IMAGE_PART_TYPE) ||
           !validFileParts(message.parts)) return { error: "CONVERSATION_TURN_CONFLICT" as const };
-        messages.push(message);
+        const imageParts = message.parts.filter(isAgentImagePart);
+        if (!imageParts.length) {
+          messages.push(message);
+        } else {
+          // Image bytes only ever flow to a native Codex step: legacy
+          // native conversations and unified conversations may carry them;
+          // anything else — and any malformed/over-budget input — fails
+          // closed with the same code the runtime boundary uses.
+          const items = row.executionPath === "NATIVE_CODEX_V1" || row.chatMode === "UNIFIED"
+            ? admitNativeImageInputs(message.parts)
+            : null;
+          const totalBytes = items
+            ? conversationImageBytes(messages) + imageParts.reduce((sum, p) => sum + (typeof p.data.size === "number" ? p.data.size : 0), 0)
+            : Infinity;
+          if (!items || totalBytes > APP_CONSTANTS.AGENT_IMAGE_MAX_CONVERSATION_BYTES) {
+            return { error: "NATIVE_IMAGE_INPUT_INVALID" as const };
+          }
+          nativeImages = items;
+          // Persisted parts keep metadata only — the data URL rides the
+          // request, never the transcript.
+          messages.push({ ...message, parts: message.parts.map(p => isAgentImagePart(p) ? { ...p, data: imagePartMetadata(p.data) } : p) });
+        }
       } else if (input.operation === "retry_step") {
         if (hasBlockingPending || !input.turnId || input.stepIndex === undefined) {
           return { error: "CONVERSATION_TURN_CONFLICT" as const };
@@ -233,7 +292,7 @@ export async function admitConversationRequest(input: ConversationOperation & {
         data: { messages: JSON.stringify(messages), revision: { increment: 1 }, activeRequestId: input.requestId, activeRequestExpiresAt: new Date(now.getTime() + 300000) },
       });
       if (updated.count !== 1) return { error: "CONVERSATION_TURN_CONFLICT" as const };
-      return { request: { operation: input.operation, approvalToolCallId, userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false }, kickWrite: approvedWriteTask };
+      return { request: { operation: input.operation, approvalToolCallId, userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false, nativeImages }, kickWrite: approvedWriteTask };
     });
     if ("error" in result) return fail(result.error!);
     if (result.kickWrite) {

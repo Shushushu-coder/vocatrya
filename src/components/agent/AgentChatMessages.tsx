@@ -40,6 +40,7 @@ import {
 } from "@/lib/agent/unifiedChatTypes";
 import {
   isAgentFilePart,
+  isAgentImagePart,
   isAgentNativeSearchPart,
   isAgentNativeToolPart,
   isAgentPastePart,
@@ -47,6 +48,7 @@ import {
   type AgentPastePartData,
 } from "@/models/agent.model";
 import { AgentFilePartCard } from "@/components/agent/fileChip";
+import { AgentImagePartCard } from "@/components/agent/imageChip";
 
 import { useI18n } from "@/i18n";
 
@@ -246,6 +248,11 @@ export function AgentChatMessages() {
                 // size, read-only — the part is the record of what was sent.
                 if (isAgentFilePart(part))
                   return <AgentFilePartCard key={i} data={part.data} />;
+                // Persisted image attachments (Step-4 1B): metadata-only
+                // placeholder — the bytes went to the receiving native role
+                // and were never written to history.
+                if (isAgentImagePart(part))
+                  return <AgentImagePartCard key={i} data={part.data} />;
                 if (isAgentNativeSearchPart(part))
                   return <AgentNativeSearchCard key={i} data={part.data} />;
                 if (isAgentNativeToolPart(part))

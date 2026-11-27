@@ -2,10 +2,12 @@ import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { APP_CONSTANTS } from "@/lib/constants";
 import {
   isAgentFilePart,
+  isAgentImagePart,
   isAgentPastePart,
   type PageContext,
 } from "@/models/agent.model";
 import { agentFilePlaceholder } from "./agentFiles";
+import { agentImagePlaceholder } from "./agentImages";
 import { readMessageAgentRole, roleAttributionTag } from "./unifiedChatTypes";
 import {
   CAREER_DIALOGUE_ASSEMBLED_CAP_TOKENS,
@@ -373,6 +375,7 @@ function userText(message: UIMessage | null | undefined): string {
       // injected on the arriving turn only, and this placeholder keeps the
       // file-only send a complete turn in history.
       if (isAgentFilePart(part)) return agentFilePlaceholder(part.data.name);
+      if (isAgentImagePart(part)) return agentImagePlaceholder(part.data.name);
       return "";
     })
     .filter(Boolean)

@@ -26,7 +26,7 @@
  */
 import "server-only";
 import { randomBytes, randomUUID } from "node:crypto";
-import { asSchema, type LanguageModel } from "ai";
+import { asSchema, type LanguageModel, type UIMessage } from "ai";
 import type { PrismaClient } from "@prisma/client";
 import { z, type ZodTypeAny } from "zod";
 import prisma from "@/lib/db";
@@ -38,6 +38,7 @@ import {
   AgentListJobsSchema,
   AgentMatchJobSchema,
   AgentNotionUpdateContentSchema,
+  AgentReadWebpageSchema,
   AgentReviewResumeSchema,
   AgentTodayPlanReadSchema,
   AgentTodayPlanSchema,
@@ -47,6 +48,8 @@ import { buildGetJobTool } from "@/lib/agent/tools/getJob";
 import { buildGetResumeTool } from "@/lib/agent/tools/getResume";
 import { buildListJobsTool } from "@/lib/agent/tools/listJobs";
 import { buildTodayPlanReadTool } from "@/lib/agent/tools/todayPlan";
+import { buildReadWebpageTool } from "@/lib/agent/tools/readWebpage";
+import { decodeHistory } from "@/lib/agent/historyCodec";
 import { buildNotionAgentTools } from "@/lib/agent/tools/notion";
 import { buildFeishuAgentTools } from "@/lib/agent/tools/feishu";
 import {
@@ -93,12 +96,16 @@ export const NATIVE_BUSINESS_TICKET_TTL_MS = 140 * 1000;
 /** Bounded result text returned to the runtime — large bodies stay in the app. */
 const RESULT_MAX_CHARS = 8000;
 
-/** Core business read tools (Slice 1). */
+/** Core business read tools (Slice 1 + Step-4 1B read_webpage). */
 export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_jobs",
   "get_job",
   "get_resume",
   "today_plan_read",
+  // Explicit-URL-only read: the tool itself re-checks that the URL came
+  // from this conversation's own user messages (no link following, nonce
+  // framing) — the bridge only re-adds the role/lease/allowlist gates.
+  "read_webpage",
 ] as const;
 
 /** Core business write tools (Slice 2). */
@@ -140,7 +147,28 @@ const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   get_job: AgentGetJobSchema,
   get_resume: AgentGetResumeSchema,
   today_plan_read: AgentTodayPlanReadSchema,
+  read_webpage: AgentReadWebpageSchema,
 };
+
+// read_webpage derives its URL scope from the conversation's persisted
+// messages (user text/paste/file parts only) — the native turn itself has
+// no UIMessage[], so the bridge resolves scope from durable history.
+async function nativeWebpageMessages(
+  record: NativeBusinessTicketRecord,
+  db: PrismaClient,
+): Promise<UIMessage[]> {
+  const row = await db.chatConversation.findFirst({
+    where: { id: record.conversationId, userId: record.userId },
+    select: { messages: true },
+  });
+  if (!row) return [];
+  try {
+    const parsed = JSON.parse(decodeHistory(row.messages));
+    return Array.isArray(parsed) ? (parsed as UIMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Per-turn allowlist: the role/integration-aware set the in-app path already
@@ -419,6 +447,13 @@ export function findNativeBusinessTool(
   const annotations = annotationsForNativeBusinessTool(name);
 
   if (NATIVE_BUSINESS_READ_TOOLS.has(name)) {
+    if (name === "read_webpage") {
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.read_webpage,
+        inputSchema: AgentReadWebpageSchema,
+        annotations,
+      };
+    }
     const executor = findReadToolExecutor(record, name);
     if (!executor?.execute) return null;
     return {
@@ -581,7 +616,13 @@ export async function executeNativeBusinessToolCall(input: {
 
   // ------------------------------------------------------------ READ TOOLS
   if (NATIVE_BUSINESS_READ_TOOLS.has(name)) {
-    const executor = findReadToolExecutor(record, name, db);
+    // read_webpage binds persisted conversation messages at call time so the
+    // URL must still be one the user themselves supplied; the other reads
+    // build from the ticket context.
+    const executor =
+      name === "read_webpage"
+        ? (buildReadWebpageTool(await nativeWebpageMessages(record, db)) as unknown as ExecutableTool)
+        : findReadToolExecutor(record, name, db);
     if (!executor?.execute) return { ok: false, error: "tool unavailable" };
     const core = CORE_READ_SCHEMAS[name];
     if (core) {

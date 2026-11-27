@@ -142,7 +142,7 @@ const nativeMcpFor = (port, tools = ["list_jobs"]) => ({
   allowedTools: tools,
 });
 
-async function runProbe({ probe, executable, profileDir, cwd, baseEnv, model, fakePort, mcpPort, mcpLog, extraArgs = [] }) {
+async function runProbe({ probe, executable, profileDir, cwd, baseEnv, model, fakePort, mcpPort, mcpLog, extraArgs = [], images }) {
   const base = codexAdapter.buildStreamingInvocation({ executablePath: executable, profileDir, baseEnv, workingDirectory: cwd });
   const provider = `{name="vocatrya-verify",base_url="http://127.0.0.1:${fakePort}/v1",env_key="VOCATRYA_VERIFY_KEY",wire_api="responses",requires_openai_auth=false,supports_websockets=false}`;
   const invocation = { ...base, env: { ...base.env, VOCATRYA_VERIFY_KEY: baseEnv.VOCATRYA_VERIFY_KEY, NO_PROXY: baseEnv.NO_PROXY, no_proxy: baseEnv.no_proxy },
@@ -158,7 +158,7 @@ async function runProbe({ probe, executable, profileDir, cwd, baseEnv, model, fa
   };
   const runner = (opts) => runRuntimeCommand({ ...opts, onStdout: (chunk) => { tap(chunk); opts.onStdout?.(chunk); } });
   const emittedEvents = [];
-  const result = await runNativeSession({ expectedVersion: probe.version, allowedVersions: [probe.version], invocation, model, prompt: "Reply with the verification phrase.", instructions: "Verification run.", profileDir, timeoutMs: 60000, nativeMcp: nativeMcpFor(mcpPort), onEvent: (e) => emittedEvents.push(e), runner });
+  const result = await runNativeSession({ expectedVersion: probe.version, allowedVersions: [probe.version], invocation, model, prompt: "Reply with the verification phrase.", instructions: "Verification run.", profileDir, timeoutMs: 60000, nativeMcp: nativeMcpFor(mcpPort), images, onEvent: (e) => emittedEvents.push(e), runner });
   return { result, emittedEvents, handshake, config };
 }
 
@@ -243,6 +243,45 @@ async function main() {
       const badUrl = await runNativeSession({ expectedVersion: probe.version, allowedVersions: [probe.version], invocation: base, model: NATIVE_MODELS[0], prompt: "x", instructions: "x", profileDir, timeoutMs: 5000, runner: runRuntimeCommand,
         nativeMcp: { url: "https://169.254.169.254/mcp", bearerTokenEnvVar: NATIVE_MCP_TOKEN_ENV, token: "t", allowedTools: ["list_jobs"] } });
       check("missing-or-remote-mcp-blocked", missing.ok === false && missing.code === "NATIVE_BOUNDARY_NOT_READY" && badUrl.ok === false && badUrl.code === "NATIVE_BOUNDARY_NOT_READY", { missing: missing.code, remote: badUrl.code });
+    }
+    // (g) Native image input: a strict PNG data URL rides turn/start and
+    // reaches the fake provider as an input_image content item.
+    {
+      const PNG_1X1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const before = fake.requests.length;
+      const { result } = await runProbe({ probe, executable, profileDir, cwd, baseEnv, model: NATIVE_MODELS[0], fakePort: fake.port, mcpPort: fakeMcp.port, images: [{ type: "image", url: PNG_1X1 }] });
+      const received = fake.requests.slice(before).filter((r) => r.method === "POST" && /\/responses$/.test(r.url));
+      const contents = [];
+      for (const item of received.at(-1)?.body?.input ?? []) for (const c of item?.content ?? []) contents.push(c);
+      const imageContent = contents.find((c) => c?.type === "input_image");
+      // `detail` is never written by us; Codex normalizes an omitted detail to
+      // "high" — exactly the contract's semantics (low/original stay banned).
+      check("image-data-url-arrives-input-image", result.ok === true && Boolean(imageContent) && imageContent.image_url === PNG_1X1 && (imageContent.detail === undefined || imageContent.detail === "high"), { ok: result.ok, code: result.code, contentTypes: contents.map((c) => c?.type) });
+    }
+    // (h) Every rejected image variant fails NATIVE_IMAGE_INPUT_INVALID
+    // before spawning — no provider request, no process, no disk staging.
+    {
+      const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const oversized = `data:image/png;base64,${Buffer.concat([PNG_HEADER, Buffer.alloc(6 * 1024 * 1024)]).toString("base64")}`;
+      const disguised = `data:image/png;base64,${Buffer.from("not-an-image").toString("base64")}`;
+      const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const base = codexAdapter.buildStreamingInvocation({ executablePath: executable, profileDir, baseEnv, workingDirectory: cwd });
+      const tryRun = (images) => runNativeSession({ expectedVersion: probe.version, allowedVersions: [probe.version], invocation: base, model: NATIVE_MODELS[0], prompt: "x", instructions: "x", profileDir, timeoutMs: 5000, nativeMcp: nativeMcpFor(fakeMcp.port), images, runner: runRuntimeCommand });
+      const before = fake.requests.length;
+      const variants = [
+        [{ type: "image", url: "file:///C:/secret/id.png" }],
+        [{ type: "image", url: "https://example.test/x.png" }],
+        [{ type: "image", fileId: "file-abc" }],
+        [{ type: "image", url: tiny, detail: "low" }],
+        [{ type: "localImage", path: "C:/x.png" }],
+        [{ type: "image", url: disguised }],
+        [{ type: "image", url: oversized }],
+        Array.from({ length: 5 }, () => ({ type: "image", url: tiny })),
+        [{ type: "image", url: "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }],
+      ];
+      const codes = [];
+      for (const images of variants) codes.push((await tryRun(images)).code ?? "UNEXPECTED_OK");
+      check("image-variants-fail-closed", codes.every((code) => code === "NATIVE_IMAGE_INPUT_INVALID") && fake.requests.length === before, codes);
     }
     check("nativeConfig-keys-covered", Object.keys(NATIVE_CONFIG).length > 0);
   } finally {

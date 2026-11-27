@@ -132,8 +132,9 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       turnKey: 'u-turn-1',
     });
     expect(record.token.startsWith('nbt_')).toBe(true);
-    // Non-bridge tools (read_webpage, exec, generate_cover_letter) are stripped at mint time.
-    expect(record.allowedTools).toEqual(['list_jobs', 'add_job']);
+    // Non-bridge tools (exec, generate_cover_letter) are stripped at mint
+    // time; read_webpage rides the bridge since Step-4 1B.
+    expect(record.allowedTools).toEqual(['list_jobs', 'add_job', 'read_webpage']);
     expect(resolveNativeBusinessTicket(record.token)).toMatchObject({
       userId,
       conversationId: 'c1',
@@ -177,6 +178,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       'add_job',
       'list_jobs',
       'get_job',
+      'read_webpage',
       'get_resume',
       'review_resume',
       'match_job',
@@ -195,7 +197,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(withIntegrations).toContain(FEISHU_TOOL.createDoc);
     expect(withIntegrations).not.toContain('review_resume');
     expect(withIntegrations).not.toContain('match_job');
-    expect(withIntegrations).not.toContain('read_webpage');
+    expect(withIntegrations).toContain('read_webpage');
 
     const insight = nativeBusinessAllowedTools({
       agentRole: 'insight',
@@ -290,6 +292,39 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     });
     expect(findNativeBusinessTool(ticket, 'review_resume')).toBeNull();
     expect(findNativeBusinessTool(ticket, 'exec')).toBeNull();
+  });
+
+  it('read_webpage rides the bridge with readOnlyHint and keeps the user-supplied-URL scope gate', async () => {
+    const ticket = mint(['list_jobs', 'read_webpage']);
+    const descriptor = findNativeBusinessTool(ticket, 'read_webpage');
+    expect(descriptor?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    });
+    expect(descriptor?.inputSchema).toBeDefined();
+
+    // A URL the user never supplied in the conversation must fail closed
+    // with the tool's own scope code — the bridge never widens it — and no
+    // network fetch is attempted on this path.
+    const result = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'read_webpage',
+      args: { url: 'https://never-supplied.example/jobs/1' },
+      db: ownedDb as never,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.content[0].text).toContain('URL_NOT_USER_SUPPLIED');
+
+    // A ticket that never carried read_webpage is denied before scope logic.
+    expect(
+      await executeNativeBusinessToolCall({
+        record: mint(['list_jobs']),
+        name: 'read_webpage',
+        args: { url: 'https://never-supplied.example/jobs/1' },
+        db: ownedDb as never,
+      }),
+    ).toMatchObject({ ok: false });
   });
 
   it('normalizes bridge tool events, promotes verified minted proposals, and rejects spoofed proposals', () => {

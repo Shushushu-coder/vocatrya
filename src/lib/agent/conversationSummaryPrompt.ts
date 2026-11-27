@@ -1,6 +1,7 @@
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
-import { isAgentFilePart, isAgentPastePart } from "@/models/agent.model";
+import { isAgentFilePart, isAgentImagePart, isAgentPastePart } from "@/models/agent.model";
 import { agentFilePlaceholder } from "./agentFiles";
+import { agentImagePlaceholder } from "./agentImages";
 
 /** The only supported summary contract. Older text is stale, not reinterpreted. */
 export const CAREER_DIALOGUE_SUMMARY_PROMPT_VERSION = "career-dialogue-summary-v3";
@@ -120,6 +121,7 @@ function visibleUserText(message: UIMessage): string {
       if (part.type === "text") return part.text.trim();
       if (isAgentPastePart(part)) return "(pasted job posting)";
       if (isAgentFilePart(part)) return agentFilePlaceholder(part.data.name);
+      if (isAgentImagePart(part)) return agentImagePlaceholder(part.data.name);
       return "";
     })
     .filter(Boolean)

@@ -71,6 +71,7 @@ import { AI_CONFIGURATION_CHANGED_EVENT } from "@/lib/ai/client-events";
 import {
   AGENT_NESTED_STREAM_PART_TYPE,
   isAgentFilePart,
+  isAgentImagePart,
   isAgentPastePart,
   isNestedTool,
   type AgentAddJobResult,
@@ -82,6 +83,11 @@ import {
   sniffAgentFileKind,
   type AgentFileChip,
 } from "@/lib/agent/agentFiles";
+import {
+  AGENT_IMAGE_MEDIA_TYPES,
+  decodeAgentImageDataUrl,
+  type AgentImageChip,
+} from "@/lib/agent/agentImages";
 import {
   AGENT_CONTEXT_USAGE_PART_TYPE,
   type AgentContextUsage,
@@ -629,6 +635,125 @@ function useAgentChatValue(
     () => setFileChips([]),
     [setFileChips],
   );
+  // Unsent image cards (Step-4 1B): same provider-side home and lifetime as
+  // the file chips — they survive composer remounts and are deliberately NOT
+  // serialized into role slots (the dataUrl alone is ~1.4x the raw bytes).
+  // Images only exist on native sessions; the server re-sniffs every byte
+  // at admission, so client checks are a UX pre-pass, never the authority.
+  const [imageChips, setImageChipsState] = useState<AgentImageChip[]>([]);
+  const imageChipsRef = useRef<AgentImageChip[]>(imageChips);
+  const setImageChips = useCallback(
+    (next: AgentImageChip[] | ((prev: AgentImageChip[]) => AgentImageChip[])) => {
+      setImageChipsState((prev) => {
+        const value = typeof next === "function" ? next(prev) : next;
+        imageChipsRef.current = value;
+        return value;
+      });
+    },
+    [],
+  );
+  // Every picked/pasted/dropped image becomes a chip — including rejected
+  // ones, which sit as removable error cards rather than being silently
+  // dropped. Only non-error chips count toward the per-message cap. The
+  // per-conversation cumulative cap counts bytes already persisted on
+  // earlier turns — read from messagesRef so this callback stays stable
+  // (the server enforces the same bound fail-closed either way).
+  const addImages = useCallback(
+    (incoming: File[] | FileList) => {
+      let active = imageChipsRef.current.filter(
+        (c) => c.status !== "error",
+      ).length;
+      let sessionBytes = 0;
+      for (const m of messagesRef.current) {
+        for (const p of m.parts) {
+          if (isAgentImagePart(p)) sessionBytes += p.data.size;
+        }
+      }
+      for (const c of imageChipsRef.current) {
+        if (c.status === "ready") sessionBytes += c.size;
+      }
+      const chips: AgentImageChip[] = [];
+      const pending: { chip: AgentImageChip; file: File }[] = [];
+      for (const file of incoming) {
+        const base: AgentImageChip = {
+          id: `image-${Date.now().toString(36)}-${Math.random()
+            .toString(36)
+            .slice(2, 10)}`,
+          name: sanitizeAgentFileName(file.name) || "image",
+          mediaType: file.type,
+          size: file.size,
+          status: "reading",
+        };
+        if (active >= APP_CONSTANTS.AGENT_IMAGE_MAX_PER_MESSAGE) {
+          chips.push({ ...base, status: "error", errorCode: "TOO_MANY" });
+        } else if (file.size > APP_CONSTANTS.AGENT_IMAGE_MAX_BYTES) {
+          chips.push({ ...base, status: "error", errorCode: "IMAGE_TOO_LARGE" });
+        } else if (!AGENT_IMAGE_MEDIA_TYPES.has(file.type)) {
+          chips.push({ ...base, status: "error", errorCode: "UNSUPPORTED_FORMAT" });
+        } else if (
+          sessionBytes + file.size >
+          APP_CONSTANTS.AGENT_IMAGE_MAX_CONVERSATION_BYTES
+        ) {
+          chips.push({ ...base, status: "error", errorCode: "CONVERSATION_LIMIT" });
+        } else {
+          active += 1;
+          sessionBytes += file.size;
+          chips.push(base);
+          pending.push({ chip: base, file });
+        }
+      }
+      setImageChips((prev) => [...prev, ...chips]);
+      // Read each accepted file once into a data URL — no staging file is
+      // ever written. decode+sniff re-validates what File.type claims, so a
+      // mislabeled file surfaces as UNSUPPORTED_FORMAT locally instead of a
+      // server rejection on send.
+      for (const { chip, file } of pending) {
+        void (async () => {
+          try {
+            const buf = new Uint8Array(await file.arrayBuffer());
+            let binary = "";
+            for (let i = 0; i < buf.length; i += 0x8000) {
+              binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+            }
+            const dataUrl = `data:${file.type};base64,${btoa(binary)}`;
+            const decoded = decodeAgentImageDataUrl(dataUrl);
+            setImageChips((prev) =>
+              prev.map((c) =>
+                c.id !== chip.id
+                  ? c
+                  : decoded
+                    ? {
+                        ...c,
+                        mediaType: decoded.mediaType,
+                        size: decoded.bytes.length,
+                        dataUrl,
+                        status: "ready",
+                      }
+                    : { ...c, status: "error", errorCode: "UNSUPPORTED_FORMAT" },
+              ),
+            );
+          } catch {
+            setImageChips((prev) =>
+              prev.map((c) =>
+                c.id === chip.id
+                  ? { ...c, status: "error", errorCode: "READ_FAILED" }
+                  : c,
+              ),
+            );
+          }
+        })();
+      }
+    },
+    [setImageChips],
+  );
+  const removeImageChip = useCallback(
+    (id: string) => setImageChips((prev) => prev.filter((c) => c.id !== id)),
+    [setImageChips],
+  );
+  const clearImageChips = useCallback(
+    () => setImageChips([]),
+    [setImageChips],
+  );
   // The last turn's assembled context size, streamed by the route for the
   // toolbar estimate. Absent on Legacy, which cannot report a real size —
   // the UI shows nothing rather than a fabricated number.
@@ -897,6 +1022,11 @@ function useAgentChatValue(
     },
   });
 
+  // Live view of the transcript for callbacks declared before `chat` —
+  // addImages reads it for the per-conversation image byte cap.
+  const messagesRef = useRef(chat.messages);
+  messagesRef.current = chat.messages;
+
   useEffect(() => {
     const announced = announcedJobWritesRef.current!;
     const landed = createdJobToolCallIds(chat.messages).filter(
@@ -1135,6 +1265,7 @@ function useAgentChatValue(
     setComposerNonce((n) => n + 1);
     setPasteChip(undefined);
     setFileChips([]);
+    setImageChips([]);
     setContextUsage(null);
     setCompacting(false);
     compactingRef.current = false;
@@ -1144,7 +1275,7 @@ function useAgentChatValue(
     setUnifiedStatus(null);
     setFailedStep(null);
     needsDurableSyncRef.current = false;
-  }, [chat, updateComposerSeed, setPasteChip, setFileChips]);
+  }, [chat, updateComposerSeed, setPasteChip, setFileChips, setImageChips]);
 
   // ------------------------------------------------------------------
   // Role slots (D1)
@@ -2135,6 +2266,10 @@ function useAgentChatValue(
     addFiles,
     removeFileChip,
     clearFileChips,
+    imageChips,
+    addImages,
+    removeImageChip,
+    clearImageChips,
     contextUsage,
     compacting,
     compactionFeedback,

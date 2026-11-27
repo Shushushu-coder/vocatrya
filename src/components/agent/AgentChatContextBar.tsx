@@ -5,6 +5,7 @@ import { Paperclip, Plus, X } from "lucide-react";
 import { listAgentContextOptions } from "@/actions/agentChat.actions";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { AgentFileChipCard } from "@/components/agent/fileChip";
+import { AgentImageChipCard } from "@/components/agent/imageChip";
 import { AgentPasteChip } from "@/components/agent/pasteChip";
 import {
   Attachments,
@@ -40,9 +41,17 @@ export function AgentChatContextBar() {
     setPasteChip,
     fileChips,
     removeFileChip,
+    imageChips,
+    removeImageChip,
+    nativeSession,
   } = useAgentChat();
 
-  if (context.items.length === 0 && !pasteChip && fileChips.length === 0)
+  if (
+    context.items.length === 0 &&
+    !pasteChip &&
+    fileChips.length === 0 &&
+    imageChips.length === 0
+  )
     return null;
 
   return (
@@ -79,6 +88,21 @@ export function AgentChatContextBar() {
           onRemove={() => removeFileChip(chip.id)}
         />
       ))}
+      {imageChips.map((chip) => (
+        <AgentImageChipCard
+          key={chip.id}
+          chip={chip}
+          onRemove={() => removeImageChip(chip.id)}
+        />
+      ))}
+      {/* Step-4 1B: the image goes only to the native role receiving this
+          turn — sibling roles on a unified conversation see the text
+          placeholder, so say so once instead of implying wider visibility. */}
+      {nativeSession && imageChips.length > 0 ? (
+        <span className="w-full basis-full text-[11px] text-muted-foreground">
+          {t("agent.imageRoleScope")}
+        </span>
+      ) : null}
     </div>
   );
 }
