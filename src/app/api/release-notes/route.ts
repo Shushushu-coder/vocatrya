@@ -15,7 +15,7 @@ import { log } from "@/lib/telemetry";
 // page or two, and a pathological body must not bloat this response.
 const MAX_RELEASE_BODY_CHARS = 32_000;
 
-export async function GET(req?: NextRequest) {
+export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });

@@ -6,7 +6,7 @@ import { resolveAppVersion } from "@/lib/appVersion";
 import { fetchLatestRelease, normalizeUpdateChannel } from "@/lib/latestRelease";
 import { log } from "@/lib/telemetry";
 
-export async function GET(req?: NextRequest) {
+export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });

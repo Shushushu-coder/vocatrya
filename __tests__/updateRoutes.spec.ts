@@ -69,7 +69,7 @@ beforeEach(() => {
 
 describe("GET /api/version — channel flag", () => {
   it("defaults to the stable channel", async () => {
-    await versionGET();
+    await versionGET(reqWithChannel(null));
     expect(mockFetchLatest).toHaveBeenCalledWith({ channel: "stable" });
   });
 
