@@ -202,6 +202,7 @@ describe("refusal prompts follow the registered tool set", () => {
       "feishu_update_content",
       "today_plan_read",
       "today_plan",
+      "search_past_conversations",
       "suggest_role",
     ]);
     expect(AGENT_ROLE_TOOL_ALLOWLIST.reflect).toEqual([
@@ -214,6 +215,7 @@ describe("refusal prompts follow the registered tool set", () => {
       "feishu_search_docs",
       "feishu_read_doc",
       "today_plan_read",
+      "search_past_conversations",
       "suggest_role",
     ]);
   });

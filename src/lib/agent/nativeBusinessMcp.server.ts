@@ -39,6 +39,7 @@ import {
   AgentMatchJobSchema,
   AgentNotionUpdateContentSchema,
   AgentReviewResumeSchema,
+  AgentSearchPastConversationsSchema,
   AgentTodayPlanReadSchema,
   AgentTodayPlanSchema,
 } from "@/models/agent.schema";
@@ -46,6 +47,7 @@ import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
 import { buildGetJobTool } from "@/lib/agent/tools/getJob";
 import { buildGetResumeTool } from "@/lib/agent/tools/getResume";
 import { buildListJobsTool } from "@/lib/agent/tools/listJobs";
+import { buildSearchPastConversationsTool } from "@/lib/agent/tools/searchPastConversations";
 import { buildTodayPlanReadTool } from "@/lib/agent/tools/todayPlan";
 import { buildNotionAgentTools } from "@/lib/agent/tools/notion";
 import { buildFeishuAgentTools } from "@/lib/agent/tools/feishu";
@@ -99,6 +101,7 @@ export const NATIVE_BUSINESS_CORE_TOOLS = [
   "get_job",
   "get_resume",
   "today_plan_read",
+  "search_past_conversations",
 ] as const;
 
 /** Core business write tools (Slice 2). */
@@ -140,6 +143,7 @@ const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   get_job: AgentGetJobSchema,
   get_resume: AgentGetResumeSchema,
   today_plan_read: AgentTodayPlanReadSchema,
+  search_past_conversations: AgentSearchPastConversationsSchema,
 };
 
 /**
@@ -332,6 +336,12 @@ function findReadToolExecutor(
       return buildGetResumeTool(record.userId, record.pageResumeId ?? undefined) as unknown as ExecutableTool;
     case "today_plan_read":
       return buildTodayPlanReadTool(record.userId, toolContext(record, db).request) as unknown as ExecutableTool;
+    case "search_past_conversations":
+      // The ticket's bound conversation is the "current" one — excluded per 3C.
+      return buildSearchPastConversationsTool({
+        userId: record.userId,
+        conversationId: record.conversationId,
+      }) as unknown as ExecutableTool;
     default: {
       const ctx = toolContext(record, db);
       if ((NOTION_READ_TOOL_NAMES as readonly string[]).includes(name)) {

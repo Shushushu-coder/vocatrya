@@ -28,6 +28,7 @@ describe("buildAgentTools under fresh + full", () => {
       "match_job",
       "today_plan_read",
       "today_plan",
+      "search_past_conversations",
 
     ]);
     // Canonical match_job always requires approval — the product decision
@@ -81,6 +82,7 @@ describe("buildAgentTools under fresh + full", () => {
       "generate_cover_letter",
       "today_plan_read",
       "today_plan",
+      "search_past_conversations",
 
     ]);
     const needsApproval = tools.add_job.needsApproval;
@@ -110,6 +112,7 @@ describe("buildAgentTools under fresh + full", () => {
         "generate_cover_letter",
         "today_plan_read",
         "today_plan",
+        "search_past_conversations",
 
       ]);
     }

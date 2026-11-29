@@ -74,6 +74,13 @@ export async function maintainChatHistory(db: PrismaClient = prisma, now = new D
             if (!archive && nextMessages === row.messages) return { archived: 0, compressed: 0 };
             const data: Prisma.ChatConversationUpdateManyMutationInput = { messages: nextMessages, updatedAt: row.updatedAt, ...(archive ? { archivedAt: now, revision: { increment: 1 } } : {}) };
             const saved = await tx.chatConversation.updateMany({ where: { id: row.id, userId: row.userId, revision: row.revision, updatedAt: row.updatedAt, activeRequestId: null, messages: row.messages, context: row.context, archivedAt: row.archivedAt }, data });
+            if (saved.count === 1 && archive) {
+              // M3/D6: auto-archive removes the search doc like a manual
+              // archive — same physical removal in the same transaction.
+              await tx.conversationSearchMirror.deleteMany({
+                where: { docId: `conv:${row.id}` },
+              });
+            }
             return { archived: saved.count && archive ? 1 : 0, compressed: saved.count && nextMessages !== row.messages ? 1 : 0 };
           });
           archived += result.archived; compressed += result.compressed;

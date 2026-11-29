@@ -29,6 +29,11 @@ export const INTENTIONALLY_EXCLUDED_PRISMA_MODELS = [
   "DataMigrationRun",
   // Derived from ChatConversation messages and rebuilt on eligible turns.
   "ConversationSummary",
+  // M3 derived search index mirror (its FTS5 virtual table is raw SQL, not
+  // a Prisma model, and is excluded the same way). Rebuilt from restored
+  // unarchived business tables after every import — backing it up would
+  // restore stale index state that ignores archive isolation.
+  "ConversationSearchMirror",
   "NativeConversationBinding",
   // Transient pre-invocation state for one canonical resume import. Its
   // durable identity is the client request id (resource/operation keys are

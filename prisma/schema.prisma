@@ -801,6 +801,29 @@ model ChatConversation {
   @@index([agentTaskId])
 }
 
+/// M3 derived search index mirror (contract 3B/BD-ARCHIVE D6): extracted
+/// searchable text for unarchived conversations and saved interview debriefs.
+/// The FTS5 trigram virtual table and its sync triggers live in the raw
+/// migration (SQLite DDL Prisma cannot express); the triggers keep index and
+/// mirror rows consistent inside the writing transaction.
+/// Derived state only — excluded from backup, physically removed on archive,
+/// rebuilt from business tables on unarchive/restore or by the lazy backfill.
+model ConversationSearchMirror {
+  docId   String @id
+  userId  String
+  kind    String
+  title   String?
+  /// JSON string[] of referenced jobOpportunity ids for the jobId scope and
+  /// the D6 "associated job archived" purge.
+  jobIds  String @default("[]")
+  content String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, kind])
+}
+
 /// 1:1 transcript compression cache for Career Dialogue.
 /// Not a career-fact store. No backfill: a missing row means P2 behavior.
 model ConversationSummary {

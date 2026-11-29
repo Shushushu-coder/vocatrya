@@ -889,15 +889,17 @@ export async function getAgentToolPermissions(input: { conversationId?: string |
     const taskExtraTools = row?.agentTaskId
       ? await resolveTaskSessionTools(prisma, { userId: user.id, agentTaskId: row.agentTaskId, agentRole: row.agentRole }).catch(() => null)
       : null;
+    const agentPreferences = await loadAgentPreferences(user.id);
     const permissionMode = input.conversationId
       ? permissionModeOfContext((await getOwnedChatConversation(user.id, input.conversationId))?.context)
-      : isPermissionMode(input.permissionMode) ? input.permissionMode : (await loadAgentPreferences(user.id)).defaultPermission;
+      : isPermissionMode(input.permissionMode) ? input.permissionMode : agentPreferences.defaultPermission;
+    const searchEnabled = agentPreferences.pastConversationsSearchEnabled;
     return { success: true as const, data: {
       role,
       permissionMode,
       tools: (row?.executionPath === "NATIVE_CODEX_V1"
-        ? nativeBusinessAllowedTools({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools })
-        : effectiveAgentToolNames({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools })
+        ? nativeBusinessAllowedTools({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled })
+        : effectiveAgentToolNames({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled })
       ).map(name => ({ name, approval: agentToolApproval(name, freshNativeFull, permissionMode) })),
     } };
   } catch (error) {

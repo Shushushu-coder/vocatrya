@@ -3,6 +3,11 @@ import { decodeHistory } from "./historyCodec";
 import { ConversationRequestError } from "./conversationRequest";
 import { permissionModeOfContext } from "./preferences";
 import { prepareConversationDelete } from "./operationProposal";
+import {
+  conversationSearchDocId,
+  refreshConversationSearchDoc,
+  upsertConversationSearchDoc,
+} from "./conversationSearchIndex.server";
 import { restoredJobReferences, withRestoredJobReferences } from "./restoredJobReferences";
 import "server-only";
 
@@ -250,11 +255,31 @@ export async function updateOwnedChatConversationContext(
 ): Promise<ChatConversationRow> {
   const previous = await getOwnedChatConversation(userId, conversationId);
   if (!previous) throw new ChatConversationNotFoundError();
-  const updated = await prisma.chatConversation.updateMany({
-    where: { id: conversationId, userId, archivedAt: null, context: previous.context },
-    data: { context: withRestoredJobReferences(
-      serializeConversationContext({ ...context, permissionMode: permissionModeOfContext(previous.context) }), restoredJobReferences(previous.context),
-    ) },
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.chatConversation.updateMany({
+      where: { id: conversationId, userId, archivedAt: null, context: previous.context },
+      data: { context: withRestoredJobReferences(
+        serializeConversationContext({ ...context, permissionMode: permissionModeOfContext(previous.context) }), restoredJobReferences(previous.context),
+      ) },
+    });
+    if (result.count === 1) {
+      // M3/D6: context edits can add or drop job references — the mirror row
+      // must reflect the new reference set in the same transaction.
+      const row = await tx.chatConversation.findFirst({
+        where: { id: conversationId, userId },
+        select: { title: true, context: true, messages: true },
+      });
+      if (row) {
+        await upsertConversationSearchDoc(tx, {
+          userId,
+          conversationId,
+          title: row.title,
+          context: row.context,
+          rawMessages: row.messages,
+        });
+      }
+    }
+    return result;
   });
   if (updated.count !== 1) {
     const existing = await prisma.chatConversation.findFirst({
@@ -281,13 +306,23 @@ export async function archiveOwnedChatConversation(
   userId: string,
   conversationId: string,
 ): Promise<ChatConversationRow> {
-  const updated = await prisma.chatConversation.updateMany({
-    where: { id: conversationId, userId, archivedAt: null },
-    data: {
-      archivedAt: new Date(),
-      activeRequestId: null,
-      activeRequestExpiresAt: null,
-    },
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.chatConversation.updateMany({
+      where: { id: conversationId, userId, archivedAt: null },
+      data: {
+        archivedAt: new Date(),
+        activeRequestId: null,
+        activeRequestExpiresAt: null,
+      },
+    });
+    if (result.count === 1) {
+      // M3/D6: archive physically removes the doc from the search mirror;
+      // the row-level trigger removes its FTS entries in the same commit.
+      await tx.conversationSearchMirror.deleteMany({
+        where: { docId: conversationSearchDocId(conversationId) },
+      });
+    }
+    return result;
   });
   if (updated.count !== 1) {
     const existing = await prisma.chatConversation.findFirst({
@@ -306,9 +341,17 @@ export async function unarchiveOwnedChatConversation(
   userId: string,
   conversationId: string,
 ): Promise<ChatConversationRow> {
-  const updated = await prisma.chatConversation.updateMany({
-    where: { id: conversationId, userId, archivedAt: { not: null } },
-    data: { archivedAt: null },
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.chatConversation.updateMany({
+      where: { id: conversationId, userId, archivedAt: { not: null } },
+      data: { archivedAt: null },
+    });
+    if (result.count === 1) {
+      // M3/D6: explicit restore rebuilds the index doc atomically — unless a
+      // referenced job is still archived, which keeps the doc out (D6).
+      await refreshConversationSearchDoc(tx, { userId, conversationId });
+    }
+    return result;
   });
   if (updated.count !== 1) {
     const existing = await prisma.chatConversation.findFirst({
@@ -380,6 +423,12 @@ export async function deleteOwnedChatConversation(
     const removed = await tx.chatConversation.deleteMany({
       where: { id: conversationId, userId },
     });
+    if (removed.count === 1) {
+      // M3: hard delete removes the derived doc in the same commit.
+      await tx.conversationSearchMirror.deleteMany({
+        where: { docId: conversationSearchDocId(conversationId) },
+      });
+    }
     return removed.count;
   });
   return deleted === 1;

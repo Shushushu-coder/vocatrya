@@ -153,6 +153,33 @@ export const AgentReadWebpageSchema = z.object({
 
 export type AgentReadWebpageInput = z.infer<typeof AgentReadWebpageSchema>;
 
+// M3 cross-session scenario search (contract 3C): keyword search over
+// unarchived past conversations and saved interview debriefs.
+export const AgentSearchPastConversationsSchema = z.object({
+  query: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("Keywords to find — names, companies, topics or phrases from earlier conversations or interview debriefs. Two or more words widen the search."),
+  scope: z
+    .enum(["all", "conversations", "interview_debriefs"])
+    .optional()
+    .describe("Restrict hits to conversations only or saved interview debriefs only. Omit to search both."),
+  jobId: z
+    .string()
+    .optional()
+    .describe("Optional job id from list_jobs — restrict hits to conversations and debriefs related to that job."),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(8)
+    .optional()
+    .describe("Max hits to return, 1-8. Defaults to 5."),
+});
+
+export type AgentSearchPastConversationsInput = z.infer<typeof AgentSearchPastConversationsSchema>;
+
 // ─── EXT-NOTION ───────────────────────────────────────────────────────────
 // Unknown/interrupted writes require manual reconciliation in Notion. The legacy
 // verifiedNoDuplicate field is accepted but never enables retry.

@@ -152,6 +152,7 @@ describe("agent chat system prompt", () => {
       "feishu_update_content",
       "suggest_role",
       "today_plan_read",
+      "search_past_conversations",
       "today_plan",
     ]);
     expect(AGENT_CHAT_PROMPT_SECTIONS.capabilities).toContain("list_jobs");

@@ -2178,7 +2178,8 @@
       "notion_append_content": "追加 Notion 内容",
       "notion_update_record": "更新 Notion 记录",
       "notion_update_content": "修改 Notion 正文",
-      "notion_delete_pages": "删除 Notion 页面"
+      "notion_delete_pages": "删除 Notion 页面",
+      "search_past_conversations": "检索历史会话与面试复盘"
     },
     "name": "Vocatrya",
     "triggerLabel": "咨询 Vocatrya",

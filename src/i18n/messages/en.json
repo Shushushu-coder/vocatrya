@@ -2178,7 +2178,8 @@
       "notion_append_content": "Append Notion content",
       "notion_update_record": "Update Notion record",
       "notion_update_content": "Edit Notion page text",
-      "notion_delete_pages": "Delete Notion pages"
+      "notion_delete_pages": "Delete Notion pages",
+      "search_past_conversations": "Search past conversations & debriefs"
     },
     "name": "Vocatrya",
     "triggerLabel": "Chat AI",

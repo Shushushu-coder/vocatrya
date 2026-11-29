@@ -204,7 +204,7 @@ describe("POST /api/ai/chat", () => {
   });
 
   it("injects current personal instructions once in the user-visible conversation system prompt", async () => {
-    vi.mocked(loadAgentPreferences).mockResolvedValueOnce({ personalInstructions: "请按岗位要求逐项引用证据", defaultPermission: "rules", autoArchiveDays: 0, compressHistory: false, longTermMemoryEnabled: true });
+    vi.mocked(loadAgentPreferences).mockResolvedValueOnce({ personalInstructions: "请按岗位要求逐项引用证据", defaultPermission: "rules", autoArchiveDays: 0, compressHistory: false, longTermMemoryEnabled: true, pastConversationsSearchEnabled: true });
     await POST(req({ messages: [pasteMessage("posting")] }));
     expect(streamArgs().system).toContain("请按岗位要求逐项引用证据");
     expect(streamArgs().system.split("请按岗位要求逐项引用证据")).toHaveLength(2);
@@ -412,6 +412,7 @@ describe("POST /api/ai/chat", () => {
       "generate_cover_letter",
       "today_plan_read",
       "today_plan",
+      "search_past_conversations",
 
     ]);
   });
@@ -580,6 +581,7 @@ describe("POST /api/ai/chat", () => {
       "match_job",
       "today_plan_read",
       "today_plan",
+      "search_past_conversations",
 
     ]);
     expect(streamArgs().system).toContain("add_job");

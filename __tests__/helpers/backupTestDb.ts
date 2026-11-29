@@ -346,6 +346,10 @@ export async function resetDisposableDb(prisma: PrismaClient): Promise<void> {
       await tx.$executeRawUnsafe("PRAGMA defer_foreign_keys = ON");
       for (const table of tables) {
         if (table.name === "JobStatus") continue;
+        // M3: the external-content FTS5 virtual table and its shadow tables
+        // reject a wholesale DELETE; mirror-row deletes keep them consistent
+        // through the row-level triggers.
+        if (table.name === "ConversationSearchFts" || table.name.startsWith("ConversationSearchFts_")) continue;
         await tx.$executeRawUnsafe(`DELETE FROM "${table.name}"`);
       }
     },
