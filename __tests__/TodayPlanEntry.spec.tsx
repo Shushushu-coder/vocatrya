@@ -72,3 +72,12 @@ it("refreshes on opening, focus, and visible day rollover", async () => {
   await waitFor(() => expect(screen.getByText(/2026-11-25/)).toBeInTheDocument());
   expect(screen.getByText("todayPlan.overdue")).toBeInTheDocument();
 });
+it("shows a distinct header and empty state when the active conversation has no items", async () => {
+  const emptyView = view("a");
+  emptyView.buckets.today = [];
+  mock.read.mockResolvedValue({ success: true, data: emptyView });
+  render(<TodayPlanEntry />);
+  expect(await screen.findByTestId("today-plan-empty-session")).toHaveTextContent("todayPlan.emptySession");
+  expect(screen.getByTestId("today-plan-header")).toHaveTextContent("todayPlan.title");
+  expect(screen.getByTestId("today-plan-session-scope")).toHaveAttribute("title", "Chat a");
+});

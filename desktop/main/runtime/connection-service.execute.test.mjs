@@ -390,9 +390,10 @@ describe("executeTextStream", () => {
     });
   }
 
-  it("refuses business streaming when the installed version drifted from the verified one", async () => {
-    // Codex streaming PASS is bound to the verified build (0.165.0) — an
-    // upgraded runtime reports a different version and must fail closed.
+  it("probes a drifted Codex version and refuses business streaming when the probe fails", async () => {
+    // An unseeded Codex build triggers the one-time capability probe inside
+    // an isolated probe dir; if the probe fails (here, no mock response),
+    // the business streaming turn is refused and never runs.
     runnerScript = [];
     const drifted = createConnectionService({
       profilesRoot,
@@ -401,6 +402,7 @@ describe("executeTextStream", () => {
       backend,
       deps: {
         ...makeDeps(),
+        capabilityCache: createCapabilityCache({}),
         spawnSyncImpl: (cmd, args) => {
           if (cmd === "where.exe")
             return { status: 0, stdout: `${FAKE_EXE}\r\n` };
@@ -415,9 +417,11 @@ describe("executeTextStream", () => {
       prompt: "Summarize this job",
     });
     expect(result).toEqual({ ok: false, code: "STREAMING_NOT_VERIFIED" });
-    expect(
-      invocations.find((i) => i.args.includes("app-server")),
-    ).toBeUndefined();
+    const appServerInvocations = invocations.filter((i) =>
+      i.args.includes("app-server"),
+    );
+    expect(appServerInvocations).toHaveLength(1);
+    expect(appServerInvocations[0].cwd).toContain("codex_runtime-probe-");
   });
 
   it("drives the JSON-RPC handshake, streams deltas, reconciles on the wire", async () => {
@@ -762,9 +766,9 @@ describe("executeText structured verification gate", () => {
     });
   }
 
-  it("refuses structured execution on a version-drifted runtime (no bypass flag)", async () => {
-    // Codex structured output is verified on 0.165.0 — a binary reporting
-    // a different version is back to unverified and fails closed.
+  it("probes a drifted Codex version and refuses structured execution when the probe fails", async () => {
+    // An unseeded Codex version triggers the isolated structured probe once;
+    // when it fails, the business structured call never executes.
     const drifted = createConnectionService({
       profilesRoot,
       smokeWorkRoot,
@@ -772,6 +776,7 @@ describe("executeText structured verification gate", () => {
       backend,
       deps: {
         ...makeDeps(),
+        capabilityCache: createCapabilityCache({}),
         spawnSyncImpl: (cmd, args) => {
           if (cmd === "where.exe") {
             return { status: 0, stdout: `${FAKE_EXE}\r\n` };
@@ -791,8 +796,9 @@ describe("executeText structured verification gate", () => {
       ok: false,
       code: "STRUCTURED_OUTPUT_NOT_VERIFIED",
     });
-    // The gate fires before any exec invocation — the model is never run.
-    expect(invocations.find((i) => i.args.includes("exec"))).toBeUndefined();
+    const execInvocations = invocations.filter((i) => i.args.includes("exec"));
+    expect(execInvocations).toHaveLength(1);
+    expect(execInvocations[0].cwd).toContain("codex_runtime-probe-");
   });
 
   it("runs structured execution on the verified Codex version", async () => {
@@ -902,6 +908,113 @@ describe("executeText structured verification gate", () => {
     const result = await devinExec(svc, { verificationProbe: true });
     expect(result.ok).toBe(true);
     expect(result.structuredStrategy).toBe("PROMPT_AND_VALIDATE");
+  });
+
+  it("grok: overlays PENDING as eligible, probes streaming & structured once, caches PASS", async () => {
+    const GROK_EXE = "C:\\Users\\u\\.grok\\bin\\grok.exe";
+    const cache = createCapabilityCache({});
+    backend.resolveTicket.mockResolvedValue(
+      resolveOk({
+        backendKind: "GROK_RUNTIME",
+        connection: connectionRow({
+          id: "conn-grok",
+          backendKind: "GROK_RUNTIME",
+          provider: "XAI",
+          displayName: "Grok",
+        }),
+      }),
+    );
+    let streamRuns = 0;
+    let structRuns = 0;
+    const grokRunner = vi.fn(async (inv) => {
+      invocations.push(inv);
+      const isStream = inv.args.includes("streaming-messages-json");
+      const isStruct = inv.args.includes("--json-schema");
+      if (isStream) {
+        streamRuns += 1;
+        const text = streamRuns === 1 ? PROBE_OK : "Hello from Grok";
+        const ndjson =
+          JSON.stringify({
+            type: "stream_event",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text } },
+          }) +
+          "\n" +
+          JSON.stringify({ type: "result", result: text, is_error: false }) +
+          "\n";
+        inv.onStdout?.(Buffer.from(ndjson));
+        return { exitCode: 0, stdout: ndjson, stderr: "" };
+      }
+      if (isStruct) {
+        structRuns += 1;
+        const text = structRuns === 1 ? PROBE_OK : '{"name":"grok"}';
+        return { exitCode: 0, stdout: JSON.stringify({ text }), stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const svc = createConnectionService({
+      profilesRoot,
+      smokeWorkRoot,
+      execWorkRoot,
+      backend,
+      deps: {
+        platform: "win32",
+        env: { PATH: "C:\\Windows", USERPROFILE: "C:\\Users\\u" },
+        existsSyncImpl: (p) => p === GROK_EXE,
+        spawnSyncImpl: (cmd) =>
+          cmd === "where.exe"
+            ? { status: 0, stdout: `${GROK_EXE}\r\n` }
+            : { status: 0, stdout: "grok 1.0.92\n", stderr: "" },
+        runner: grokRunner,
+        capabilityCache: cache,
+      },
+    });
+
+    const before = svc.runtimeState({ backendKind: "GROK_RUNTIME", accountProvider: "XAI" });
+    expect(before.ok).toBe(true);
+    expect(before.capabilities.execution.streaming).toBe(true);
+    expect(before.capabilities.execution.streamingVerification).toBe("PASS");
+    expect(before.capabilities.execution.streamingVerifiedRuntimeVersion).toBe("1.0.92");
+    expect(before.capabilities.structuredOutput.verification).toBe("PASS");
+    expect(before.capabilities.structuredOutput.verifiedRuntimeVersion).toBe("1.0.92");
+    expect(before.capabilities.capabilityProbe).toMatchObject({
+      version: "1.0.92",
+      streaming: "PENDING",
+      structured: "PENDING",
+    });
+
+    const firstStream = await svc.executeTextStream({
+      ticket: "t",
+      connectionId: "conn-grok",
+      model: "grok-4.7",
+      prompt: "Hi Grok",
+    });
+    expect(firstStream.ok).toBe(true);
+    expect(firstStream.text).toBe("Hello from Grok");
+    expect(streamRuns).toBe(2);
+    expect(cache.verdict("GROK_RUNTIME", "1.0.92", "streaming")).toBe("PASS");
+    expect(cache.verdict("GROK_RUNTIME", "1.0.92", "structured")).toBeNull();
+
+    const secondStream = await svc.executeTextStream({
+      ticket: "t",
+      connectionId: "conn-grok",
+      model: "grok-4.7",
+      prompt: "Again",
+    });
+    expect(secondStream.ok).toBe(true);
+    expect(streamRuns).toBe(3);
+
+    const firstStruct = await svc.executeText({
+      ticket: "t",
+      connectionId: "conn-grok",
+      model: "grok-4.7",
+      prompt: "Extract JSON",
+      structuredOutput: STRUCTURED,
+    });
+    expect(firstStruct.ok).toBe(true);
+    expect(firstStruct.text).toBe('{"name":"grok"}');
+    expect(firstStruct.structuredStrategy).toBe("NATIVE_JSON_SCHEMA");
+    expect(structRuns).toBe(2);
+    expect(cache.verdict("GROK_RUNTIME", "1.0.92", "structured")).toBe("PASS");
   });
 
   it("unverified runtimes still serve plain TEXT_ONLY requests", async () => {

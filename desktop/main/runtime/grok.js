@@ -683,11 +683,13 @@ function parseGrokPrintResult({ stdout, stderr }) {
   }
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const text =
-      typeof parsed.text === "string"
-        ? parsed.text
-        : typeof parsed.error === "string"
-          ? parsed.error
-          : "";
+      parsed.structured_output && typeof parsed.structured_output === "object"
+        ? JSON.stringify(parsed.structured_output)
+        : typeof parsed.text === "string"
+          ? parsed.text
+          : typeof parsed.error === "string"
+            ? parsed.error
+            : "";
     const reportedError =
       parsed.is_error === true ||
       (typeof parsed.error === "string" && parsed.error.length > 0) ||

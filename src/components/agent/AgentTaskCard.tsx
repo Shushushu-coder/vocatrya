@@ -3,48 +3,67 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Circle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { listAgentTaskCards, type AgentTaskCardDTO } from "@/actions/agentTask.actions";
+import {
+  abandonAgentTask,
+  listAgentTaskCards,
+  type AgentTaskCardDTO,
+} from "@/actions/agentTask.actions";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { useOpenAgentTask } from "@/components/agent/useOpenAgentTask";
 import { useI18n } from "@/i18n";
+import { toastError, toastSuccess } from "@/lib/toast";
 
 /**
  * Task progress card (card E). Lives at the top right of the Agent window and
- * only renders when the user has an in-progress task. Collapsed: name, stage,
- * done count. Expanded: acceptance items, blocked reason, next step and
- * "继续任务". A dropdown switches between tasks (at most one live task per
- * job). All state shown here is derived server-side from domain evidence.
+ * only renders inside the conversation bound to that live task (`activeTaskId`).
+ * Unrelated or new conversations stay clean. Collapsed: name, stage, done count.
+ * Expanded: acceptance items, blocked reason, next step, "继续任务" and
+ * confirmed "结束任务" (abandon). All state shown here is derived server-side
+ * from domain evidence.
  */
 export function AgentTaskCard() {
   const { t } = useI18n();
-  const { isOpen, conversationId, activeTaskId, selectedTaskId, setSelectedTaskId, status } = useAgentChat();
+  const { isOpen, conversationId, activeTaskId, status } = useAgentChat();
   const { openTask, pendingTaskId } = useOpenAgentTask();
   const [cards, setCards] = useState<AgentTaskCardDTO[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [confirmingAbandon, setConfirmingAbandon] = useState(false);
+  const [abandoning, setAbandoning] = useState(false);
 
   const refresh = useCallback(async () => {
+    if (!activeTaskId) {
+      setCards([]);
+      return;
+    }
     try {
       const result = await listAgentTaskCards();
       if (result.success && result.data) setCards(result.data);
     } catch {
       // The card is supplementary; a failed refresh keeps the last view.
     }
-  }, []);
+  }, [activeTaskId]);
 
-  // Reload when the window opens, the open conversation changes, or a turn
-  // settles (progress is persisted by then).
+  useEffect(() => {
+    setExpanded(false);
+    setConfirmingAbandon(false);
+  }, [activeTaskId, conversationId]);
+
+  // Reload when the window opens, the bound task conversation changes, or a
+  // turn settles (progress is persisted by then).
   useEffect(() => {
     if (!isOpen) return;
+    if (!activeTaskId) {
+      setCards([]);
+      return;
+    }
     if (status === "submitted" || status === "streaming") return;
     void refresh();
   }, [isOpen, conversationId, activeTaskId, status, refresh]);
 
-  // A manual pick wins until the open conversation's bound task changes
-  // (the provider resets it); otherwise the bound task, then the first.
-  const current =
-    cards.find((card) => card.task.id === selectedTaskId) ??
-    cards.find((card) => card.task.id === activeTaskId) ??
-    cards[0];
+  // Strictly scoped to the open conversation's bound task — never leak a task
+  // card into unrelated or newly created conversations.
+  if (!activeTaskId) return null;
+  const current = cards.find((card) => card.task.id === activeTaskId);
   if (!current) return null;
 
   const { task, nextAction } = current;
@@ -54,6 +73,26 @@ export function AgentTaskCard() {
     ? t(`agentTask.blocked.${task.blockedReason}`)
     : null;
   const pending = pendingTaskId === task.id;
+  const busy = pending || abandoning || status === "submitted" || status === "streaming";
+
+  const handleAbandon = async () => {
+    setAbandoning(true);
+    try {
+      const result = await abandonAgentTask(task.id);
+      if (!result.success) {
+        toastError(t("agentTask.abandonFailed"));
+        return;
+      }
+      setCards((prev) => prev.filter((card) => card.task.id !== task.id));
+      setConfirmingAbandon(false);
+      setExpanded(false);
+      toastSuccess(t("agentTask.abandoned"));
+    } catch {
+      toastError(t("agentTask.abandonFailed"));
+    } finally {
+      setAbandoning(false);
+    }
+  };
 
   return (
     <div
@@ -61,25 +100,9 @@ export function AgentTaskCard() {
       className="ml-auto w-full max-w-sm rounded-md border bg-card text-xs shadow-sm"
     >
       <div className="flex items-center gap-2 px-2.5 py-1.5">
-        {cards.length > 1 ? (
-          <select
-            aria-label={t("agentTask.switchTask")}
-            data-testid="agent-task-switch"
-            className="min-w-0 max-w-[45%] shrink truncate rounded-sm border bg-background px-1 py-0.5 text-xs"
-            value={task.id}
-            onChange={(event) => setSelectedTaskId(event.target.value)}
-          >
-            {cards.map((card) => (
-              <option key={card.task.id} value={card.task.id}>
-                {card.task.title}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className="min-w-0 flex-1 truncate font-medium" title={task.title}>
-            {task.title}
-          </span>
-        )}
+        <span className="min-w-0 flex-1 truncate font-medium" title={task.title}>
+          {task.title}
+        </span>
         <span className="shrink-0 text-muted-foreground" data-testid="agent-task-stage">
           {t(`agentTask.milestone.${task.milestone}`)}
         </span>
@@ -126,15 +149,55 @@ export function AgentTaskCard() {
             <span className="font-medium text-muted-foreground">{t("agentTask.nextStep")}: </span>
             {nextAction ?? t("agentTask.noNextStep")}
           </p>
-          <Button
-            data-testid="agent-task-continue"
-            className="h-7 w-full text-xs"
-            disabled={pending || status === "submitted" || status === "streaming"}
-            onClick={() => void openTask(task.id).then(() => refresh())}
-            size="sm"
-          >
-            {pending ? t("agentTask.continuing") : t("agentTask.continueTask")}
-          </Button>
+          {confirmingAbandon ? (
+            <div className="space-y-1.5 rounded-sm border border-destructive/30 bg-destructive/5 p-2" data-testid="agent-task-abandon-confirm">
+              <p className="text-[11px] leading-snug text-foreground">{t("agentTask.abandonConfirm")}</p>
+              <div className="flex gap-1.5">
+                <Button
+                  data-testid="agent-task-abandon-yes"
+                  className="h-7 flex-1 text-xs"
+                  disabled={busy}
+                  onClick={() => void handleAbandon()}
+                  size="sm"
+                  variant="destructive"
+                >
+                  {abandoning ? t("agentTask.abandoning") : t("agentTask.confirmAbandon")}
+                </Button>
+                <Button
+                  data-testid="agent-task-abandon-cancel"
+                  className="h-7 text-xs"
+                  disabled={abandoning}
+                  onClick={() => setConfirmingAbandon(false)}
+                  size="sm"
+                  variant="outline"
+                >
+                  {t("agentTask.cancelAbandon")}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex gap-1.5">
+              <Button
+                data-testid="agent-task-continue"
+                className="h-7 flex-1 text-xs"
+                disabled={busy}
+                onClick={() => void openTask(task.id).then(() => refresh())}
+                size="sm"
+              >
+                {pending ? t("agentTask.continuing") : t("agentTask.continueTask")}
+              </Button>
+              <Button
+                data-testid="agent-task-abandon"
+                className="h-7 shrink-0 text-xs text-muted-foreground hover:text-destructive"
+                disabled={busy}
+                onClick={() => setConfirmingAbandon(true)}
+                size="sm"
+                variant="outline"
+              >
+                {t("agentTask.abandonTask")}
+              </Button>
+            </div>
+          )}
         </div>
       ) : null}
     </div>

@@ -141,3 +141,76 @@ describe("evaluateDevinProbe", () => {
     expect(evaluateDevinProbe({ chunks: [], exitCode: 0 })).toEqual({ streaming: "FAIL", structured: "FAIL" });
   });
 });
+
+describe("multi-runtime capability cache coverage", () => {
+  it("manages all six streaming-capable account runtimes and overlays PENDING/FAIL cleanly", async () => {
+    const c = createCapabilityCache({});
+    for (const kind of [
+      "CODEX_RUNTIME",
+      "DEVIN_RUNTIME",
+      "GROK_RUNTIME",
+      "CLAUDE_RUNTIME",
+      "CURSOR_RUNTIME",
+      "OPENCODE_RUNTIME",
+    ]) {
+      expect(c.manages(kind), kind).toBe(true);
+    }
+    expect(c.manages("COPILOT_RUNTIME")).toBe(false);
+    expect(c.verdict("CODEX_RUNTIME", "0.165.0", "streaming")).toBe("PASS");
+    expect(c.verdict("CODEX_RUNTIME", "0.165.0", "structured")).toBe("PASS");
+
+    const grokBase = {
+      backendKind: "GROK_RUNTIME",
+      execution: {
+        streaming: false,
+        streamingVerification: "PENDING",
+        streamingMechanism: "grok -p --output-format streaming-messages-json",
+        streamingVerifiedRuntimeVersion: null,
+      },
+      structuredOutput: {
+        strategy: "NATIVE_JSON_SCHEMA",
+        verification: "PENDING",
+        verifiedRuntimeVersion: null,
+      },
+    };
+    const pending = c.overlayDescriptor(grokBase, "1.0.92");
+    expect(pending.execution.streaming).toBe(true);
+    expect(pending.execution.streamingVerification).toBe("PASS");
+    expect(pending.execution.streamingVerifiedRuntimeVersion).toBe("1.0.92");
+    expect(pending.structuredOutput.verification).toBe("PASS");
+    expect(pending.structuredOutput.verifiedRuntimeVersion).toBe("1.0.92");
+
+    // Partial streaming-only verdict leaves structured unjudged (PENDING).
+    await c.ensure("GROK_RUNTIME", "1.0.92", "streaming", async () => ({
+      streaming: "PASS",
+    }));
+    expect(c.verdict("GROK_RUNTIME", "1.0.92", "streaming")).toBe("PASS");
+    expect(c.verdict("GROK_RUNTIME", "1.0.92", "structured")).toBeNull();
+
+    // FAIL keeps execution.streaming=true so callers see STREAMING_NOT_VERIFIED
+    // instead of misleading STREAMING_NOT_SUPPORTED.
+    await c.ensure("GROK_RUNTIME", "1.0.93", "streaming", async () => ({
+      streaming: "FAIL",
+    }));
+    const failed = c.overlayDescriptor(grokBase, "1.0.93");
+    expect(failed.execution.streaming).toBe(true);
+    expect(failed.execution.streamingVerifiedRuntimeVersion).not.toContain("1.0.93");
+    expect(failed.capabilityProbe.streaming).toBe("FAIL");
+  });
+
+  it("probing(kind, version) reports true while an ensure call is inflight", async () => {
+    const c = createCapabilityCache({});
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    const p = c.ensure("GROK_RUNTIME", "1.0.99", "streaming", async () => {
+      await gate;
+      return { streaming: "PASS" };
+    });
+    expect(c.probing("GROK_RUNTIME", "1.0.99")).toBe(true);
+    release();
+    expect(await p).toBe("PASS");
+    expect(c.probing("GROK_RUNTIME", "1.0.99")).toBe(false);
+  });
+});

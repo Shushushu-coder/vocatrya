@@ -123,16 +123,44 @@ export function TodayPlanEntry({ variant = "ghost", className }: { variant?: "gh
       </div>
     </div>)}</ul>
   </section>;
+  const hasItems = view
+    ? view.buckets.overdue.length +
+        view.buckets.today.length +
+        view.buckets.tomorrow.length +
+        view.buckets.later.length +
+        view.buckets.history.length >
+      0
+    : false;
+  const sessionTitle = view?.conversationTitle?.trim() || t("todayPlan.untitled");
   return <Popover onOpenChange={open => { if (open) void reload(); }}>
     <PopoverTrigger asChild><Button variant={variant} size="icon" className={cn("relative", className)} aria-label={t("todayPlan.triggerLabel")} title={t("todayPlan.triggerTooltip")}>
       <ListTodo className="h-4 w-4" />{view && view.buckets.today.length > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-primary px-1 text-[10px] text-primary-foreground">{view.buckets.today.filter(i => i.completed).length}/{view.buckets.today.length}</span>}
     </Button></PopoverTrigger>
     <PopoverContent align="end" className="w-80 max-w-[calc(100vw-1rem)] p-0">
       <div className="max-h-96 overflow-y-auto">
-        <div className="px-3 py-2 text-sm">{view?.conversationTitle ?? t("todayPlan.untitled")} {view?.today}</div>
-        {loading && <p role="status" className="px-3">{t("todayPlan.loading")}</p>}
-        {error && <div role="alert" className="px-3 text-sm text-destructive">{error}<button type="button" onClick={() => void reload()}>{t("todayPlan.retry")}</button></div>}
-        {!conversationId && <p className="px-3 py-2 text-sm">{t("todayPlan.empty")}</p>}
+        <div className="border-b bg-muted/30 px-3 py-2" data-testid="today-plan-header">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">{t("todayPlan.title")}</span>
+            {view?.today && <span className="text-xs tabular-nums text-muted-foreground">{view.today}</span>}
+          </div>
+          {conversationId && (
+            <p
+              className="mt-0.5 truncate text-[11px] text-muted-foreground"
+              title={sessionTitle}
+              data-testid="today-plan-session-scope"
+            >
+              {t("todayPlan.sessionScope", { title: sessionTitle })}
+            </p>
+          )}
+        </div>
+        {loading && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">{t("todayPlan.loading")}</p>}
+        {error && <div role="alert" className="px-3 py-2 text-sm text-destructive">{error}<button type="button" className="ml-2 underline" onClick={() => void reload()}>{t("todayPlan.retry")}</button></div>}
+        {!conversationId && <p className="px-3 py-3 text-xs text-muted-foreground">{t("todayPlan.empty")}</p>}
+        {view && !loading && !error && !hasItems && (
+          <p className="px-3 py-3 text-xs text-muted-foreground" data-testid="today-plan-empty-session">
+            {t("todayPlan.emptySession")}
+          </p>
+        )}
         {view && <>{section(t("todayPlan.overdue"), view.buckets.overdue)}{section(t("todayPlan.today"), view.buckets.today, "today")}{section(t("todayPlan.tomorrow"), view.buckets.tomorrow, "tomorrow")}{section(t("todayPlan.later"), view.buckets.later)}{section(t("todayPlan.history"), view.buckets.history)}</>}
         <form className="flex gap-2 border-t px-3 py-2" onSubmit={async e => {
           e.preventDefault(); const title = adding.trim(); if (!title) return;

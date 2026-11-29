@@ -41,7 +41,7 @@ const {
   streamingRuntimeVersionMatches,
 } = require("./capabilities");
 const { getCapabilityCache } = require("./runtime-capability-cache");
-const { runDevinCapabilityProbe } = require("./devin-capability-probe");
+const { runRuntimeCapabilityProbe } = require("./runtime-capability-probe");
 const { CODEX_BACKEND_KIND, codexAdapter } = require("./codex");
 const {
   createCodexPersistentRuntimeManager,
@@ -286,8 +286,8 @@ function createConnectionService({
   // verified for exactly this installed build, else the failure code.
   // PASS -> allow (fast path, no spawn). FAIL/UNVERIFIED -> refuse
   // ("runtime self-check failed"). Never judged -> run the one-time probe
-  // (a single minimal `devin -p` call), cache the verdict, then decide.
-  // Runtimes the cache does not manage keep their static gates.
+  // through the adapter's production streaming/structured invocation, cache
+  // the verdict, then decide. Runtimes outside the cache keep static gates.
   async function capabilityGate({
     adapter,
     runtime,
@@ -298,7 +298,17 @@ function createConnectionService({
     signal,
   }) {
     if (!capabilityCache.manages(adapter.backendKind)) return null;
-    if (typeof adapter.buildCapabilityProbeInvocation !== "function") {
+    const canProbeStreaming =
+      typeof adapter.buildStreamingInvocation === "function" &&
+      typeof adapter.createStreamParser === "function";
+    const canProbeStructured =
+      typeof adapter.buildStructuredInvocation === "function"
+        ? typeof adapter.extractText === "function"
+        : canProbeStreaming;
+    if (
+      (dimension === "streaming" && !canProbeStreaming) ||
+      (dimension === "structured" && !canProbeStructured)
+    ) {
       return notVerifiedCode;
     }
     const verdict = await capabilityCache.ensure(
@@ -312,8 +322,9 @@ function createConnectionService({
           path.join(probeRoot, `${adapter.backendKind.toLowerCase()}-probe-`),
         );
         try {
-          const verdicts = await runDevinCapabilityProbe({
+          const verdicts = await runRuntimeCapabilityProbe({
             adapter,
+            dimension,
             runner,
             executablePath: runtime.executable,
             profileDir,
@@ -327,8 +338,9 @@ function createConnectionService({
             operation: "capabilityProbe",
             backendKind: adapter.backendKind,
             version: runtime.version,
-            streaming: verdicts?.streaming ?? "ABORTED",
-            structured: verdicts?.structured ?? "ABORTED",
+            dimension,
+            streaming: verdicts?.streaming ?? (verdicts === null ? "ABORTED" : "UNPROBED"),
+            structured: verdicts?.structured ?? (verdicts === null ? "ABORTED" : "UNPROBED"),
           });
           return verdicts;
         } finally {
@@ -1054,12 +1066,15 @@ function createConnectionService({
       const structuredCaps = structuredOutput
         ? execCaps?.structuredOutput
         : null;
+      const structuredByCache =
+        Boolean(structuredOutput) &&
+        capabilityCache.manages(adapter.backendKind);
       if (
         structuredOutput &&
         verificationProbe !== true &&
         (!structuredCaps ||
           structuredCaps.strategy === "UNSUPPORTED" ||
-          structuredCaps.verification !== "PASS")
+          (!structuredByCache && structuredCaps.verification !== "PASS"))
       ) {
         return fail(CONNECTION_OP_CODES.STRUCTURED_OUTPUT_NOT_VERIFIED);
       }
@@ -1073,12 +1088,9 @@ function createConnectionService({
       // The verified structured contract is bound to the probed version —
       // a different installed version is an unverified surface, never a
       // silent accept and never an automatic update.
-      // Cache-managed runtimes (Devin) are gated by the per-version
-      // capability snapshot after the profile/model are ready (below);
-      // every other runtime keeps the exact-version binding.
-      const structuredByCache =
-        Boolean(structuredOutput) &&
-        capabilityCache.manages(adapter.backendKind);
+      // Cache-managed runtimes are gated by the per-version capability
+      // snapshot after the profile/model are ready (below); every other
+      // runtime keeps the exact-version binding.
       if (
         structuredOutput &&
         !structuredByCache &&
@@ -1426,8 +1438,12 @@ function createConnectionService({
       // Business gate (verificationProbe bypasses — in-process only, same
       // contract as the structured-output probe): streaming must be a
       // verified capability of the runtime version actually installed.
+      // Cache-managed runtimes are verified per installed version via
+      // capabilityGate below rather than static matrix flags.
+      const streamingByCache = capabilityCache.manages(adapter.backendKind);
       if (
         verificationProbe !== true &&
+        !streamingByCache &&
         (execCaps.execution.streaming !== true ||
           execCaps.execution.streamingVerification !== "PASS")
       ) {
@@ -1439,9 +1455,6 @@ function createConnectionService({
 
       const runtime = resolveRuntime(adapter, "exec");
       if (runtime.error) return runtime.error;
-      // Cache-managed runtimes (Devin) are gated by the per-version
-      // capability snapshot once the profile/model are ready (below).
-      const streamingByCache = capabilityCache.manages(adapter.backendKind);
       if (
         verificationProbe !== true &&
         !streamingByCache &&
@@ -1505,7 +1518,20 @@ function createConnectionService({
           notVerifiedCode: "STREAMING_NOT_VERIFIED",
           signal: controller.signal,
         });
-        if (code) return fail(code);
+        if (code) {
+          if (
+            codexPersistentRuntime &&
+            adapter.backendKind === CODEX_BACKEND_KIND &&
+            connection.userId
+          ) {
+            codexPersistentRuntime.retireVersionSkew({
+              userId: connection.userId,
+              connectionId: connection.id,
+              runtimeVersion: runtime.version,
+            });
+          }
+          return fail(code);
+        }
       }
 
       const execRoot = execWorkRoot || smokeWorkRoot;

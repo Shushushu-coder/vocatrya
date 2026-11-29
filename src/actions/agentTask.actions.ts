@@ -116,6 +116,25 @@ export async function pauseAgentTask(
   }
 }
 
+export async function abandonAgentTask(
+  taskId: string,
+): Promise<ActionResult<AgentTaskDTO>> {
+  try {
+    const user = await requireUser();
+    if (typeof taskId !== "string" || !taskId.trim()) {
+      return { success: false, message: "taskId is required", code: "INVALID_INPUT" };
+    }
+    const data = await transitionAgentTaskStatus(prisma, {
+      userId: user.id,
+      taskId,
+      to: AGENT_TASK_STATUS.ABANDONED,
+    });
+    return { success: true, data };
+  } catch (error) {
+    return actionError(error, "Failed to abandon the task.");
+  }
+}
+
 /**
  * 继续任务: re-activate a paused/blocked task, claim ONE Pilot session for it
  * and return what the UI needs to open it.

@@ -768,13 +768,19 @@ function listAccountRuntimeCapabilities() {
 }
 
 // Factory-default seeds for the per-version capability cache
-// (runtime-capability-cache.js). The gates no longer treat version
-// membership as the verdict: the cache is, and these hand-verified builds
-// are merely pre-filled PASS so they never cost a probe. A version absent
-// here is probed once at first use (devin-capability-probe.js) and the
-// result is cached; a probe result overrides a seed. Adding a version here
-// is an optimization, never a requirement.
+// (runtime-capability-cache.js). The gates no longer treat hardcoded version
+// lists or manual static matrix flips as the verdict: the cache is, and
+// these hand-verified builds are merely pre-filled PASS so they never cost a
+// probe. Every runtime registered here with an implemented streaming +
+// structured adapter is probed once per installed build on first use
+// (runtime-capability-probe.js) and the PASS verdict is cached on disk.
 const CAPABILITY_CACHE_SEEDS = Object.freeze({
+  CODEX_RUNTIME: Object.freeze({
+    "0.165.0": Object.freeze({
+      streaming: "PASS",
+      structured: "PASS",
+    }),
+  }),
   DEVIN_RUNTIME: Object.freeze(
     Object.fromEntries(
       DEVIN_STREAMING_VERIFIED_VERSIONS.map((version) => [
@@ -792,6 +798,12 @@ const CAPABILITY_CACHE_SEEDS = Object.freeze({
       ]),
     ),
   ),
+  // Runtimes with implemented streaming + structured adapters whose installed
+  // binary earns PASS via the per-version dynamic probe on first use.
+  GROK_RUNTIME: Object.freeze({}),
+  CLAUDE_RUNTIME: Object.freeze({}),
+  CURSOR_RUNTIME: Object.freeze({}),
+  OPENCODE_RUNTIME: Object.freeze({}),
 });
 
 module.exports = {
