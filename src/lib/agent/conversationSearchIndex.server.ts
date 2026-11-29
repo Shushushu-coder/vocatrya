@@ -23,7 +23,6 @@ import "server-only";
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { UIMessage } from "ai";
-import prisma from "@/lib/db";
 import { decodeHistory } from "./historyCodec";
 import { referencedHistoryJobs } from "./historyMaintenance";
 
@@ -353,10 +352,11 @@ export async function backfillUserSearchIndex(
  * without touching their stored bytes.
  */
 export async function backfillSearchIndexTick(
-  db: Db = prisma,
+  db?: Db,
   limitPerKind = BACKFILL_USER_BATCH,
 ): Promise<number> {
-  const users = await db.$queryRaw<Array<{ userId: string }>>`
+  const client: Db = db ?? (await import("@/lib/db")).default;
+  const users = await client.$queryRaw<Array<{ userId: string }>>`
     SELECT c."userId" FROM "ChatConversation" c
     LEFT JOIN "ConversationSearchMirror" m ON m."docId" = 'conv:' || c.id
     WHERE m."docId" IS NULL AND c."archivedAt" IS NULL
@@ -370,7 +370,7 @@ export async function backfillSearchIndexTick(
     LIMIT ${BACKFILL_TICK_USERS}`;
   let indexed = 0;
   for (const { userId } of users) {
-    indexed += await backfillUserSearchIndex(db, userId, limitPerKind);
+    indexed += await backfillUserSearchIndex(client, userId, limitPerKind);
   }
   return indexed;
 }

@@ -1,6 +1,5 @@
 import "server-only";
 import type { PrismaClient, Prisma } from "@prisma/client";
-import prisma from "@/lib/db";
 import { readAgentPreferences } from "./preferences";
 import { compressHistory, decodeHistory } from "./historyCodec";
 import { parseConversationContext } from "./conversationContext";
@@ -30,9 +29,10 @@ export function hasUnfinishedApproval(messages: string): boolean {
 }
 
 /** Storage-only maintenance never changes conversation activity timestamps. */
-export async function maintainChatHistory(db: PrismaClient = prisma, now = new Date(), onlyUserId?: string) {
+export async function maintainChatHistory(db?: PrismaClient, now = new Date(), onlyUserId?: string) {
+  const client = db ?? (await import("@/lib/db")).default;
   let archived = 0, compressed = 0;
-  const users = await db.userSettings.findMany({ where: onlyUserId ? { userId: onlyUserId } : {}, select: { userId: true, settings: true } });
+  const users = await client.userSettings.findMany({ where: onlyUserId ? { userId: onlyUserId } : {}, select: { userId: true, settings: true } });
   for (const user of users) {
     let document: unknown;
     try { document = JSON.parse(user.settings); } catch { continue; }
@@ -42,7 +42,7 @@ export async function maintainChatHistory(db: PrismaClient = prisma, now = new D
     let cursor: string | undefined = continuation.get(user.userId);
     // Bounded pages, so protected rows do not starve the next page.
     for (let page = 0; page < 10; page++) {
-      const rows = await db.chatConversation.findMany({
+      const rows = await client.chatConversation.findMany({
         where: { userId: user.userId, updatedAt: { lt: new Date(now.getTime() - ageDays * DAY) }, activeRequestId: null },
         select: { id: true, userId: true, messages: true, context: true, revision: true, updatedAt: true, archivedAt: true },
         orderBy: { id: "asc" }, take: 100, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
@@ -53,7 +53,7 @@ export async function maintainChatHistory(db: PrismaClient = prisma, now = new D
       for (const row of rows) {
         try {
           if (hasUnfinishedApproval(row.messages)) continue;
-          const result = await db.$transaction(async tx => {
+          const result = await client.$transaction(async tx => {
             // Recheck everything inside the write transaction, including a
             // settings change that disables maintenance after discovery.
             const settings = await tx.userSettings.findUnique({ where: { userId: row.userId }, select: { settings: true } });

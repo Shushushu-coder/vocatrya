@@ -221,6 +221,7 @@ describe("add_job agent tool", () => {
       "generate_cover_letter",
       "today_plan_read",
       "today_plan",
+      "search_past_conversations",
     ]);
   });
 });
