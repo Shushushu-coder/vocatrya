@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.3.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.3.0-rc...v1.3.0) (2026-11-29)
+
+
+### Features
+
+* switch Codex accounts to default native path (1A) and update 1.3.0 release notes
+* titlebar version entry with one-click SHA256-verified self-update (UPD-ENTRY/UPD-ENGINE/UPD-SAFETY)
+* add ceramic companion styles and linked journey board palettes
+* redesign role avatars in Grok Bot style with motion states
+* add Codex native image input (data URL) and read_webpage MCP bridge (1B)
+
+### Bug Fixes
+
+* lazy-load db in M3 index modules and align M3 tool list expectations
+* type GET route handlers with required NextRequest for Next 15 build
+* scope task card, refine today plan header, and generalize runtime capability probe
+
+### Other Changes
+
+* align stale assertions and migration timeout for 1.3.0 release verify
+* add curated bilingual release notes for 1.3.0
+
+
 ## [1.2.3](https://github.com/Shushushu-coder/vocatrya/compare/v1.2.0-beta.1...v1.2.3) (2026-11-23)
 
 
