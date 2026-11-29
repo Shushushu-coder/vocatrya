@@ -40,6 +40,12 @@ const { createZoomController, registerZoomIpc, ZOOM_FILE_NAME } = require("./zoo
 const { registerInputPreferencesIpc } = require("./input-preferences");
 const { registerResumePreviewPreferencesIpc } = require("./resume-preview-preferences");
 const { registerAgentRoleSlotsIpc, AGENT_ROLE_SLOTS_FILE_NAME } = require("./agent-role-slots");
+const {
+  createAppUpdateService,
+  createUpdateChannelStore,
+  registerAppUpdateIpc,
+  CHANNEL_FILE_NAME: UPDATE_CHANNEL_FILE_NAME,
+} = require("./app-update");
 const { createDesktopLifecycle, shouldQuitWhenAllWindowsClosed } = require("./lifecycle");
 const { resolveColdStartEntry } = require("./cold-start");
 const { isNavigationAbortError, waitForAllowedNavigation } = require("./navigation-settle");
@@ -586,6 +592,32 @@ if (!singleInstance) {
       registerAgentRoleSlotsIpc({
         ipcMain,
         filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), AGENT_ROLE_SLOTS_FILE_NAME),
+        getWindow: () => mainWindow,
+        getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
+      });
+      // Self-update (Route A): release resolution, whitelisted HTTPS
+      // download, mandatory SHA256SUMS verification, and the NSIS handoff
+      // all live in the main process. The renderer's bridge can only pick
+      // a channel and start/cancel/install — no paths or URLs cross it.
+      const appUpdateService = createAppUpdateService({
+        app,
+        cacheDir: path.join(foundationLayout ? foundationLayout.tmpDir : path.join(stateRoot(), "tmp"), "updates"),
+        channelStore: createUpdateChannelStore({
+          filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), UPDATE_CHANNEL_FILE_NAME),
+        }),
+        emitState: (snapshot) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("appUpdate:progress", snapshot);
+          }
+        },
+        // The verified handoff quits through the shared lifecycle path so
+        // the quit coordinator drains hooks and kills the backend tree
+        // before the staged NSIS process takes over.
+        requestQuit: () => desktopLifecycle.quit(),
+        logger: console,
+      });
+      registerAppUpdateIpc(ipcMain, {
+        service: appUpdateService,
         getWindow: () => mainWindow,
         getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
       });

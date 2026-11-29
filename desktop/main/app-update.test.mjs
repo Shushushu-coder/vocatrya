@@ -1,0 +1,511 @@
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+
+const {
+  compareVersions,
+  createAppUpdateService,
+  createUpdateChannelStore,
+  expectedInstallerName,
+  isNewerVersion,
+  parseSha256Sums,
+} = createRequire(import.meta.url)("./app-update.js");
+
+const INSTALLER_NAME = expectedInstallerName("1.4.0");
+const INSTALLER_BODY = Buffer.from(`fake-nsis-payload-${"x".repeat(512)}`);
+const INSTALLER_SHA = crypto.createHash("sha256").update(INSTALLER_BODY).digest("hex");
+
+function makeRoot() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "vocatrya-update-"));
+}
+
+function makeStore(root, initial) {
+  const filePath = path.join(root, "config", "update-channel.json");
+  const store = createUpdateChannelStore({ filePath });
+  if (initial) store.write(initial);
+  return store;
+}
+
+// A controllable loopback server standing in for api.github.com and the
+// asset CDN. `allowedHttpHosts: ["127.0.0.1"]` scopes plain HTTP to this
+// test rig only — the real whitelist stays HTTPS.
+async function startServer(handler) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  return {
+    server,
+    base: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function releasePayload({ tag = "v1.4.0", installerName = INSTALLER_NAME, withSums = true, base }) {
+  const assets = [
+    {
+      name: installerName,
+      browser_download_url: `${base}/assets/${installerName}`,
+      size: INSTALLER_BODY.length,
+    },
+  ];
+  if (withSums) {
+    assets.push({
+      name: "SHA256SUMS.txt",
+      browser_download_url: `${base}/assets/SHA256SUMS.txt`,
+      size: 100,
+    });
+  }
+  return { tag_name: tag, html_url: `${base}/releases/${tag}`, draft: false, assets, body: "notes" };
+}
+
+function standardHandler({ base, payload, sumsBody, installerBody = INSTALLER_BODY }) {
+  return (req, res) => {
+    const url = new URL(req.url, base);
+    if (url.pathname.endsWith("/releases/latest")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(payload));
+      return;
+    }
+    if (url.pathname.includes("/releases") && !url.pathname.includes("/assets")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(Array.isArray(payload) ? payload : [payload]));
+      return;
+    }
+    if (url.pathname === "/assets/SHA256SUMS.txt") {
+      if (sumsBody == null) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(sumsBody);
+      return;
+    }
+    if (url.pathname.startsWith("/assets/")) {
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": installerBody.length });
+      res.end(installerBody);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  };
+}
+
+function makeService(root, { apiBaseUrl, channel = "stable", spawnImpl, requestQuit, isPackaged = true, platform = "win32", appVersion = "1.0.0", snapshots } = {}) {
+  return createAppUpdateService({
+    isPackaged,
+    platform,
+    appVersion,
+    apiBaseUrl,
+    allowedHttpHosts: ["127.0.0.1"],
+    cacheDir: path.join(root, "updates"),
+    channelStore: makeStore(root, channel),
+    emitState: snapshots ? (s) => snapshots.push(s) : undefined,
+    requestQuit,
+    spawnImpl,
+    execPath: "C:\\Apps\\Vocatrya\\Vocatrya.exe",
+    pid: 4242,
+    powershellExe: "powershell.exe",
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+}
+
+const validSums = () => `${INSTALLER_SHA}  ${INSTALLER_NAME}\n`;
+
+describe("parseSha256Sums", () => {
+  it("parses sha256sum-format lines into a name→hash map", () => {
+    const text = `${INSTALLER_SHA}  ${INSTALLER_NAME}\n${"a".repeat(64)}  other.zip\n`;
+    const entries = parseSha256Sums(text);
+    expect(entries.get(INSTALLER_NAME)).toBe(INSTALLER_SHA);
+    expect(entries.get("other.zip")).toBe("a".repeat(64));
+  });
+
+  it("returns null for empty or malformed manifests", () => {
+    expect(parseSha256Sums("")).toBeNull();
+    expect(parseSha256Sums("not a checksum file")).toBeNull();
+    expect(parseSha256Sums("zzzz  file.exe")).toBeNull();
+    expect(parseSha256Sums(null)).toBeNull();
+  });
+});
+
+describe("compareVersions / isNewerVersion", () => {
+  it("orders numeric cores and ranks stable above prerelease", () => {
+    expect(compareVersions("1.4.0", "1.3.0")).toBe(1);
+    expect(compareVersions("v1.4.0-rc", "1.4.0")).toBe(-1);
+    expect(isNewerVersion("1.4.0", "1.3.0")).toBe(true);
+    expect(isNewerVersion("1.3.0", "1.3.0")).toBe(false);
+    expect(isNewerVersion("1.4.0-beta.2", "1.4.0-beta.10")).toBe(false);
+    expect(isNewerVersion("garbage", "1.0.0")).toBe(false);
+  });
+});
+
+describe("update channel store", () => {
+  it("defaults to stable and round-trips rc", () => {
+    const root = makeRoot();
+    const store = makeStore(root);
+    expect(store.read()).toBe("stable");
+    store.write("rc");
+    expect(createUpdateChannelStore({ filePath: store.filePath }).read()).toBe("rc");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("rejects invalid channels and falls back to stable on a corrupt file", () => {
+    const root = makeRoot();
+    const store = makeStore(root);
+    expect(() => store.write("nightly")).toThrow(/stable or rc/);
+    fs.mkdirSync(path.dirname(store.filePath), { recursive: true });
+    fs.writeFileSync(store.filePath, "{oops", "utf8");
+    expect(store.read()).toBe("stable");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("assertAllowedUrl", () => {
+  const service = () =>
+    createAppUpdateService({
+      isPackaged: true,
+      platform: "win32",
+      appVersion: "1.0.0",
+      cacheDir: path.join(makeRoot(), "u"),
+      allowedHttpHosts: [],
+    });
+
+  it("accepts whitelisted HTTPS hosts", () => {
+    const s = service();
+    expect(s.assertAllowedUrl("https://api.github.com/x").hostname).toBe("api.github.com");
+    expect(s.assertAllowedUrl("https://objects.githubusercontent.com/y").hostname).toBe(
+      "objects.githubusercontent.com",
+    );
+    expect(s.assertAllowedUrl("https://github.com/z").hostname).toBe("github.com");
+  });
+
+  it("rejects non-whitelisted hosts, subdomains, and plain http", () => {
+    const s = service();
+    const codeOf = (fn) => {
+      try {
+        fn();
+        return null;
+      } catch (error) {
+        return error.code;
+      }
+    };
+    expect(codeOf(() => s.assertAllowedUrl("https://evil.example.com/x"))).toBe("URL_NOT_ALLOWED");
+    expect(codeOf(() => s.assertAllowedUrl("https://github.com.evil.example.com/x"))).toBe("URL_NOT_ALLOWED");
+    expect(codeOf(() => s.assertAllowedUrl("http://github.com/x"))).toBe("URL_NOT_ALLOWED");
+    expect(codeOf(() => s.assertAllowedUrl("not-a-url"))).toBe("URL_NOT_ALLOWED");
+  });
+});
+
+describe("startDownload pipeline", () => {
+  it("downloads, verifies, and stages the installer on the happy path", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
+    });
+    const snapshots = [];
+    const service = makeService(root, { apiBaseUrl: rig.base, snapshots });
+    const result = await service.startDownload();
+    expect(result.ok).toBe(true);
+
+    const state = service.getState();
+    expect(state.operation.phase).toBe("ready");
+    expect(state.operation.version).toBe("1.4.0");
+    const staged = path.join(root, "updates", "1.4.0", INSTALLER_NAME);
+    expect(fs.existsSync(staged)).toBe(true);
+    expect(fs.readFileSync(staged)).toEqual(INSTALLER_BODY);
+    // Internal-only fields never reach the renderer snapshot.
+    expect(state.operation.filePath).toBeUndefined();
+    expect(state.operation.expectedHex).toBeUndefined();
+    expect(snapshots.some((s) => s.operation?.phase === "downloading")).toBe(true);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("refuses to run when the build is not a packaged Windows install", async () => {
+    const root = makeRoot();
+    const service = makeService(root, { isPackaged: false });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "UPDATE_NOT_SUPPORTED" });
+    const linux = makeService(root, { platform: "linux" });
+    await expect(linux.startDownload()).rejects.toMatchObject({ code: "UPDATE_NOT_SUPPORTED" });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails closed when SHA256SUMS.txt is missing from the release", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base, withSums: false }), sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "CHECKSUM_MISSING" });
+    expect(service.getState().operation.phase).toBe("error");
+    expect(fs.existsSync(path.join(root, "updates", "1.4.0", INSTALLER_NAME))).toBe(false);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails closed when the checksum manifest cannot be fetched or is malformed", async () => {
+    for (const sumsBody of [null, "total garbage\n"]) {
+      const root = makeRoot();
+      const rig = await startServer((req, res) => {
+        const base = `http://127.0.0.1:${rig.server.address().port}`;
+        standardHandler({ base, payload: releasePayload({ base }), sumsBody })(req, res);
+      });
+      const service = makeService(root, { apiBaseUrl: rig.base });
+      await expect(service.startDownload()).rejects.toMatchObject({ code: "CHECKSUM_MISSING" });
+      expect(fs.existsSync(path.join(root, "updates", "1.4.0", INSTALLER_NAME))).toBe(false);
+      await rig.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed and deletes the package when the hash does not match", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({
+        base,
+        payload: releasePayload({ base }),
+        sumsBody: `${"0".repeat(64)}  ${INSTALLER_NAME}\n`,
+      })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "CHECKSUM_MISMATCH" });
+    // The mismatched payload is deleted — nothing unverified is retained.
+    expect(fs.existsSync(path.join(root, "updates", "1.4.0"))).toBe(false);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails closed when the manifest has no entry for the installer", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({
+        base,
+        payload: releasePayload({ base }),
+        sumsBody: `${INSTALLER_SHA}  different-file.exe\n`,
+      })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "CHECKSUM_ENTRY_MISSING" });
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("blocks asset downloads to non-whitelisted hosts", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      const payload = releasePayload({ base });
+      payload.assets[0].browser_download_url = "https://evil.example.com/installer.exe";
+      standardHandler({ base, payload, sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "URL_NOT_ALLOWED" });
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("rejects a redirect that leaves the whitelist", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const url = new URL(req.url, "http://x");
+      if (url.pathname.endsWith("/releases/latest")) {
+        const base = `http://127.0.0.1:${rig.server.address().port}`;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(releasePayload({ base })));
+        return;
+      }
+      if (url.pathname === "/assets/SHA256SUMS.txt") {
+        res.writeHead(302, { location: "https://evil.example.com/sums.txt" });
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+    // The redirect target is rejected outright — a whitelisted entry point
+    // can never bounce the download onto an arbitrary host.
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "URL_NOT_ALLOWED" });
+    expect(service.getState().operation.phase).toBe("error");
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("rejects plain-http asset URLs outside the loopback whitelist", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      const payload = releasePayload({ base });
+      payload.assets[0].browser_download_url = "http://github.com/installer.exe";
+      standardHandler({ base, payload, sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "URL_NOT_ALLOWED" });
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("cancels an in-flight download and deletes the partial package", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const url = new URL(req.url, "http://x");
+      if (url.pathname.endsWith("/releases/latest")) {
+        const base = `http://127.0.0.1:${rig.server.address().port}`;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(releasePayload({ base })));
+        return;
+      }
+      if (url.pathname === "/assets/SHA256SUMS.txt") {
+        res.writeHead(200);
+        res.end(validSums());
+        return;
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        // Drip one chunk then stall — the cancel must tear the socket down.
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": INSTALLER_BODY.length });
+        res.write(INSTALLER_BODY.subarray(0, 64));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const snapshots = [];
+    const service = makeService(root, { apiBaseUrl: rig.base, snapshots });
+    const pending = service.startDownload();
+    // Attach the rejection expectation before cancelling — the pipeline
+    // unwinds asynchronously and must never look like an unhandled rejection.
+    const rejection = expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+    await vi.waitFor(() => {
+      const last = snapshots.at(-1);
+      expect(last?.operation?.phase).toBe("downloading");
+    });
+    const cancelResult = await service.cancelDownload();
+    expect(cancelResult.cancelled).toBe(true);
+    await rejection;
+    expect(service.getState().operation.phase).toBe("cancelled");
+    expect(fs.existsSync(path.join(root, "updates", "1.4.0"))).toBe(false);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("reports NOT_NEWER when the release does not outrank the running build", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base, tag: "v1.0.0" }), sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base, appVersion: "1.0.0" });
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "NOT_NEWER" });
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("resolves the highest semver across prereleases on the rc channel", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const url = new URL(req.url, "http://x");
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      if (url.pathname.endsWith("/releases")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([
+            releasePayload({ base, tag: "v1.3.0" }),
+            releasePayload({ base, tag: "v1.5.0-rc.2" }),
+            releasePayload({ base, tag: "v1.5.0-rc.10" }),
+          ]),
+        );
+        return;
+      }
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: `${"b".repeat(64)}  ${INSTALLER_NAME}` })(req, res);
+    });
+    const snapshots = [];
+    const service = makeService(root, { apiBaseUrl: rig.base, channel: "rc", snapshots });
+    // rc.10 wins the pick; its staged installer then fails the (deliberately
+    // wrong) checksum — the downloading snapshot still proves which tag
+    // the pipeline resolved.
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "CHECKSUM_MISMATCH" });
+    expect(
+      snapshots.some(
+        (s) => s.operation?.phase === "downloading" && s.operation?.version === "1.5.0-rc.10",
+      ),
+    ).toBe(true);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("install handoff", () => {
+  it("spawns the staged PowerShell handoff and quits through the lifecycle", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
+    });
+    const spawnImpl = vi.fn(() => ({ unref: vi.fn() }));
+    const requestQuit = vi.fn();
+    const service = makeService(root, { apiBaseUrl: rig.base, spawnImpl, requestQuit });
+    await service.startDownload();
+    const result = await service.install();
+    expect(result.ok).toBe(true);
+
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    const [exe, args, options] = spawnImpl.mock.calls[0];
+    expect(exe).toBe("powershell.exe");
+    expect(args).toContain("-NoProfile");
+    const scriptPath = args[args.indexOf("-File") + 1];
+    expect(options.detached).toBe(true);
+    const script = fs.readFileSync(scriptPath, "utf8");
+    expect(script).toContain("Wait-Process -Id 4242");
+    expect(script).toContain(INSTALLER_NAME);
+    expect(script).toContain("/S");
+    expect(script).toContain("Vocatrya.exe");
+    expect(requestQuit).toHaveBeenCalledOnce();
+    expect(service.getState().operation.phase).toBe("installing");
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("re-verifies the staged file before launch and refuses tampering", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
+    });
+    const spawnImpl = vi.fn(() => ({ unref: vi.fn() }));
+    const service = makeService(root, { apiBaseUrl: rig.base, spawnImpl, requestQuit: vi.fn() });
+    await service.startDownload();
+    // Tamper with the staged file after verification — install must fail closed.
+    const staged = path.join(root, "updates", "1.4.0", INSTALLER_NAME);
+    fs.writeFileSync(staged, "tampered");
+    await expect(service.install()).rejects.toMatchObject({ code: "CHECKSUM_MISMATCH" });
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(fs.existsSync(staged)).toBe(false);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("refuses install without a verified staged installer", async () => {
+    const root = makeRoot();
+    const service = makeService(root, { spawnImpl: vi.fn(), requestQuit: vi.fn() });
+    await expect(service.install()).rejects.toMatchObject({ code: "UPDATE_NOT_READY" });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("surfaces a previous install's failure exit code once, then clears it", async () => {
+    const root = makeRoot();
+    const service = makeService(root, {});
+    fs.mkdirSync(path.join(root, "updates"), { recursive: true });
+    fs.writeFileSync(path.join(root, "updates", "install-result.txt"), "2", "utf8");
+    expect(service.getState().lastInstall).toEqual({ exitCode: 2 });
+    expect(service.getState().lastInstall).toBeNull();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});

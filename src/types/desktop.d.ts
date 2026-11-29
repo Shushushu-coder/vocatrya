@@ -259,6 +259,59 @@ interface VocatryaDesktopBridge {
   onZoomFactor(callback: (factor: number) => void): () => void;
 }
 
+/**
+ * Route A self-update surface (window.vocatryaUpdate, desktop/main/
+ * app-update.js + preload.js). The bridge carries only the channel enum
+ * and operation snapshots — release URLs, staged paths, and checksum
+ * details never cross it.
+ */
+type VocatryaUpdateChannel = "stable" | "rc";
+
+type VocatryaUpdateOperationPhase =
+  | "resolving"
+  | "downloading"
+  | "verifying"
+  | "ready"
+  | "installing"
+  | "cancelled"
+  | "error";
+
+interface VocatryaUpdateOperation {
+  phase: VocatryaUpdateOperationPhase;
+  channel?: VocatryaUpdateChannel;
+  tag?: string;
+  version?: string;
+  releaseUrl?: string | null;
+  receivedBytes?: number | null;
+  totalBytes?: number | null;
+  error?: { code: string };
+}
+
+interface VocatryaUpdateState {
+  /** True only on a packaged Windows install — every other host degrades. */
+  supported: boolean;
+  reason: "ok" | "unpackaged" | "platform";
+  channel: VocatryaUpdateChannel;
+  currentVersion: string;
+  operation: VocatryaUpdateOperation | null;
+  /** Exit code of the last install attempt, reported once then cleared. */
+  lastInstall: { exitCode: number } | null;
+}
+
+type VocatryaUpdateOpResult =
+  | { ok: true; version?: string; cancelled?: boolean }
+  | { ok: false; code: string };
+
+interface VocatryaUpdateBridge {
+  getState(): Promise<VocatryaUpdateState>;
+  setChannel(channel: VocatryaUpdateChannel): Promise<VocatryaUpdateState>;
+  startDownload(): Promise<VocatryaUpdateOpResult>;
+  cancelDownload(): Promise<{ ok: boolean; cancelled: boolean }>;
+  install(): Promise<VocatryaUpdateOpResult>;
+  /** Operation snapshots emitted while a pipeline runs. Unsubscribe fn. */
+  onProgress(callback: (state: VocatryaUpdateState) => void): () => void;
+}
+
 interface Window {
   vocatryaInputPreferences?: {
     read(): string | null;
@@ -294,4 +347,5 @@ interface Window {
   vocatryaRuntime?: VocatryaRuntimeBridge;
   vocatryaAi?: VocatryaAiBridge;
   vocatryaDesktop?: VocatryaDesktopBridge;
+  vocatryaUpdate?: VocatryaUpdateBridge;
 }

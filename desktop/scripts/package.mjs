@@ -125,7 +125,11 @@ const buildInfo = {
   migrationCount: assembly.prismaRuntime.migrationCount,
   migrationNamesSha256: migrationNamesSha256(assembly.prismaRuntime.migrationNames || []),
   codeSigning: "NOT_IMPLEMENTED",
-  autoUpdate: "NOT_IMPLEMENTED",
+  // Route A in-app update (desktop/main/app-update.js): whitelisted HTTPS
+  // download + mandatory SHA256SUMS verification + NSIS /S handoff.
+  // Installer binaries remain unsigned — the status names the mechanism,
+  // not a signing guarantee.
+  autoUpdate: "SELF_UPDATE_SHA256_VERIFIED",
 };
 fs.writeFileSync(
   path.join(stageRoot, "resources", "build-info.json"),

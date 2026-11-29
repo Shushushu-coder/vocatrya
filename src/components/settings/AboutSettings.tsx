@@ -7,6 +7,7 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import { toastError } from "@/lib/toast";
 import { isDesktopShell } from "../desktop/desktopShell";
 import { Button } from "../ui/button";
+import UpdateChannelSettings from "./UpdateChannelSettings";
 
 type RuntimeListEntry = Awaited<
   ReturnType<VocatryaRuntimeBridge["list"]>
@@ -184,6 +185,8 @@ function AboutSettings() {
           testId="about-license"
         />
       </dl>
+
+      <UpdateChannelSettings />
 
       <div className="space-y-2">
         <p className="text-sm font-medium leading-none">
