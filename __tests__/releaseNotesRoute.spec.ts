@@ -25,7 +25,8 @@ vi.mock("@/lib/releaseNotes", async (importOriginal) => ({
 }));
 
 const mockFetchLatest = vi.fn();
-vi.mock("@/lib/latestRelease", () => ({
+vi.mock("@/lib/latestRelease", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/latestRelease")>()),
   fetchLatestRelease: () => mockFetchLatest(),
 }));
 

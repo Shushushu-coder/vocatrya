@@ -1,0 +1,911 @@
+// Route A self-update engine for the packaged Windows desktop install.
+//
+// The renderer never supplies URLs, paths, or commands across the bridge:
+// it can only ask for state, pick the release channel, start/cancel the
+// pipeline, or confirm an install. Everything security-relevant resolves
+// here — the GitHub release record, the installer + SHA256SUMS asset URLs,
+// the HTTPS host whitelist, the byte-exact sha256 comparison, and the NSIS
+// launch. Any checksum gap fails closed: the partial or mismatched package
+// is deleted and nothing is ever executed unverified.
+"use strict";
+
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
+
+const UPDATE_CHANNELS = Object.freeze({
+  getState: "appUpdate:getState",
+  setChannel: "appUpdate:setChannel",
+  startDownload: "appUpdate:startDownload",
+  cancelDownload: "appUpdate:cancelDownload",
+  install: "appUpdate:install",
+  progress: "appUpdate:progress",
+});
+
+const CHANNEL_FILE_NAME = "update-channel.json";
+const CHANNELS = Object.freeze(["stable", "rc"]);
+
+// Default HTTPS whitelist: the GitHub API host the release record comes
+// from and the two CDN hosts release downloads redirect to. An optional
+// mirror (VOCATRYA_UPDATE_MIRROR_URL) adds exactly one configured host —
+// never a free-form value from the renderer.
+const DEFAULT_ALLOWED_HOSTS = Object.freeze([
+  "github.com",
+  "api.github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
+
+const UPDATE_MIRROR_ENV = "VOCATRYA_UPDATE_MIRROR_URL";
+const GITHUB_REPO = "Shushushu-coder/vocatrya";
+const INSTALLER_NAME_PATTERN = /^Vocatrya-Setup-.+-x64\.exe$/;
+const SUMS_FILE_NAME = "SHA256SUMS.txt";
+const INSTALL_RESULT_FILE_NAME = "install-result.txt";
+const MAX_REDIRECTS = 5;
+const REQUEST_TIMEOUT_MS = 30_000;
+const JSON_BODY_MAX_BYTES = 4 * 1024 * 1024;
+const SUMS_MAX_BYTES = 64 * 1024;
+const INSTALLER_MAX_BYTES = 512 * 1024 * 1024;
+
+class UpdateError extends Error {
+  constructor(code, message) {
+    super(message || code);
+    this.code = code;
+  }
+}
+
+function updateError(code, message) {
+  return new UpdateError(code, message);
+}
+
+// Semver compare kept in lockstep with src/lib/version.ts: the numeric core
+// decides first; a stable core outranks every prerelease; prerelease
+// identifiers follow semver ordering (numeric < alphanumeric, longer list
+// wins on ties). Build metadata is ignored.
+function parseVersion(value) {
+  const trimmed = String(value || "").trim().replace(/^v/i, "").split("+")[0];
+  const dash = trimmed.indexOf("-");
+  const main = dash === -1 ? trimmed : trimmed.slice(0, dash);
+  const pre = dash === -1 ? null : trimmed.slice(dash + 1) || null;
+  if (!/^\d+(\.\d+)*$/.test(main)) return null;
+  return { core: main.split(".").map(Number), pre: pre ? pre.split(".") : null };
+}
+
+function comparePrerelease(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i] === undefined) return -1;
+    if (b[i] === undefined) return 1;
+    const aNumeric = /^\d+$/.test(a[i]);
+    const bNumeric = /^\d+$/.test(b[i]);
+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+    if (aNumeric && Number(a[i]) !== Number(b[i])) return Number(a[i]) < Number(b[i]) ? -1 : 1;
+    if (!aNumeric && a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
+    const diff = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  if (pa.pre === null && pb.pre === null) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+  return comparePrerelease(pa.pre, pb.pre);
+}
+
+function isNewerVersion(latest, current) {
+  return compareVersions(latest, current) > 0;
+}
+
+function tagVersion(tag) {
+  return String(tag || "").trim().replace(/^v/i, "");
+}
+
+function expectedInstallerName(version) {
+  return `Vocatrya-Setup-${version}-x64.exe`;
+}
+
+// sha256sum output: "<64-hex><spaces><filename>" per line. A file that
+// parses to zero entries is malformed — callers treat it as tampered, not
+// as "no entry found".
+function parseSha256Sums(text) {
+  if (typeof text !== "string") return null;
+  const entries = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(\S+)\s*$/);
+    if (match) entries.set(match[2], match[1].toLowerCase());
+  }
+  return entries.size > 0 ? entries : null;
+}
+
+// The update channel preference is device state: a tiny validated JSON
+// document beside desktop-settings.json. Anything unreadable or unknown
+// falls back to the stable channel — RC is strictly opt-in.
+function createUpdateChannelStore({ filePath, fsImpl = fs } = {}) {
+  if (typeof filePath !== "string" || !filePath.trim()) {
+    throw new Error("Update channel file path is required");
+  }
+  function read() {
+    let raw;
+    try {
+      raw = fsImpl.readFileSync(filePath, "utf8");
+    } catch {
+      return "stable";
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.channel === "rc" ? "rc" : "stable";
+    } catch {
+      return "stable";
+    }
+  }
+  function write(channel) {
+    if (!CHANNELS.includes(channel)) {
+      throw updateError("INVALID_CHANNEL", "Update channel must be stable or rc");
+    }
+    fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
+    const temporary = `${filePath}.${process.pid}.tmp`;
+    try {
+      fsImpl.writeFileSync(temporary, `${JSON.stringify({ channel }, null, 2)}\n`, "utf8");
+      fsImpl.renameSync(temporary, filePath);
+    } catch (error) {
+      try {
+        fsImpl.rmSync(temporary, { force: true });
+      } catch {
+        // The temporary file may never have been created.
+      }
+      throw error;
+    }
+    return channel;
+  }
+  return { filePath, read, write };
+}
+
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function createAppUpdateService({
+  app,
+  fsImpl = fs,
+  httpImpl = http,
+  httpsImpl = https,
+  spawnImpl = spawn,
+  cacheDir,
+  channelStore,
+  emitState,
+  requestQuit,
+  githubRepo = GITHUB_REPO,
+  apiBaseUrl = "https://api.github.com",
+  mirrorBaseUrl = process.env[UPDATE_MIRROR_ENV] || "",
+  // Loopback HTTP is never acceptable for real downloads; this whitelist
+  // exists so isolated tests can exercise the full pipeline on 127.0.0.1.
+  allowedHttpHosts = [],
+  platform = process.platform,
+  execPath = process.execPath,
+  pid = process.pid,
+  powershellExe = "powershell.exe",
+  isPackaged = undefined,
+  appVersion = undefined,
+  logger = console,
+} = {}) {
+  if (!cacheDir) throw new Error("update cacheDir is required");
+  const packaged = typeof isPackaged === "boolean" ? isPackaged : Boolean(app && app.isPackaged);
+  const currentVersion =
+    typeof appVersion === "string" && appVersion.trim()
+      ? appVersion.trim()
+      : app && typeof app.getVersion === "function"
+        ? app.getVersion()
+        : "0.0.0";
+
+  const allowedHosts = new Set(DEFAULT_ALLOWED_HOSTS);
+  let mirror = null;
+  if (typeof mirrorBaseUrl === "string" && mirrorBaseUrl.trim()) {
+    try {
+      const candidate = new URL(mirrorBaseUrl.trim());
+      if (candidate.protocol === "https:") {
+        allowedHosts.add(candidate.hostname);
+        mirror = candidate;
+      }
+    } catch {
+      // An unparsable or non-HTTPS mirror is ignored, not honored.
+    }
+  }
+  const httpHostWhitelist = new Set(allowedHttpHosts);
+
+  let operation = null;
+  let aborted = false;
+  let activeRequest = null;
+  let activeStream = null;
+
+  function emit() {
+    if (typeof emitState === "function") {
+      try {
+        emitState(getState());
+      } catch {
+        // Event delivery must never break the pipeline itself.
+      }
+    }
+  }
+
+  function setOperation(next) {
+    operation = next;
+    emit();
+  }
+
+  function isSupported() {
+    return packaged && platform === "win32";
+  }
+
+  function supportReason() {
+    if (!packaged) return "unpackaged";
+    if (platform !== "win32") return "platform";
+    return "ok";
+  }
+
+  // HTTPS only, exact-host whitelist. A renderer can never reach this —
+  // every URL is resolved here from the release record or the configured
+  // mirror. `allowedHttpHosts` is empty outside isolated loopback tests.
+  function assertAllowedUrl(rawUrl) {
+    let parsed;
+    try {
+      parsed = new URL(String(rawUrl));
+    } catch {
+      throw updateError("URL_NOT_ALLOWED", `Unparsable update URL: ${String(rawUrl).slice(0, 64)}`);
+    }
+    if (parsed.protocol === "https:" && allowedHosts.has(parsed.hostname)) return parsed;
+    if (parsed.protocol === "http:" && httpHostWhitelist.has(parsed.hostname)) return parsed;
+    throw updateError("URL_NOT_ALLOWED", `Blocked update URL host: ${parsed.hostname || "unknown"}`);
+  }
+
+  function transportFor(parsedUrl) {
+    if (parsedUrl.protocol === "https:") return httpsImpl;
+    if (parsedUrl.protocol === "http:") return httpImpl;
+    throw updateError("URL_NOT_ALLOWED", `Blocked update URL scheme: ${parsedUrl.protocol}`);
+  }
+
+  // One GET with manual redirect handling: each hop is re-validated through
+  // the same whitelist so a whitelisted entry point can never bounce the
+  // download onto an arbitrary host or downgrade to plain http.
+  function requestOnce(url, { headers = {}, signal } = {}) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let request;
+      // A no-op until the request exists — a blocked URL fails before any
+      // socket is created and must still reach fail() cleanly.
+      let cleanup = () => {};
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const succeed = (response) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(response);
+      };
+      const onAbort = () => {
+        try {
+          request.destroy();
+        } catch {
+          // The request may already be gone.
+        }
+        fail(updateError("CANCELLED", "Update download was cancelled"));
+      };
+      try {
+        request = transportFor(assertAllowedUrl(url)).get(url, { headers }, succeed);
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      cleanup = () => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        request.setTimeout(0);
+        request.removeListener("error", fail);
+        activeRequest = null;
+      };
+      activeRequest = request;
+      request.setTimeout(REQUEST_TIMEOUT_MS, () => {
+        request.destroy();
+        fail(updateError("DOWNLOAD_TIMEOUT", "Update request timed out"));
+      });
+      request.once("error", (error) => {
+        fail(updateError("DOWNLOAD_FAILED", `Update request failed: ${error.code || error.message}`));
+      });
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  }
+
+  async function requestWithRedirects(url, options = {}, redirectsLeft = MAX_REDIRECTS) {
+    const response = await requestOnce(url, options);
+    const status = response.statusCode || 0;
+    if ([301, 302, 303, 307, 308].includes(status)) {
+      const location = response.headers.location;
+      response.resume();
+      if (!location) {
+        throw updateError("DOWNLOAD_FAILED", `Redirect without location (HTTP ${status})`);
+      }
+      if (redirectsLeft <= 0) {
+        throw updateError("DOWNLOAD_FAILED", "Update download exceeded the redirect limit");
+      }
+      // Resolve relative redirects, then re-validate the next hop — never
+      // follow blindly.
+      let next;
+      try {
+        next = assertAllowedUrl(new URL(location, url).toString());
+      } catch (error) {
+        if (error instanceof UpdateError) throw error;
+        throw updateError("DOWNLOAD_FAILED", "Update redirect target was unparsable");
+      }
+      return requestWithRedirects(next.toString(), options, redirectsLeft - 1);
+    }
+    return response;
+  }
+
+  async function downloadToString(url, { signal, maxBytes = JSON_BODY_MAX_BYTES } = {}) {
+    const response = await requestWithRedirects(url, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "vocatrya-update" },
+      signal,
+    });
+    const status = response.statusCode || 0;
+    if (status !== 200) {
+      response.resume();
+      throw updateError("DOWNLOAD_FAILED", `Update metadata returned HTTP ${status}`);
+    }
+    // While the body streams, the cancellable unit is the response — the
+    // request object was already retired when headers arrived.
+    activeRequest = response;
+    // A cancel landing in the header/body handoff gap must still abort.
+    if (aborted) response.destroy();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (error, text) => {
+        if (settled) return;
+        settled = true;
+        activeRequest = null;
+        response.removeAllListeners();
+        error ? reject(error) : resolve(text);
+      };
+      const chunks = [];
+      let size = 0;
+      response.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > maxBytes) {
+          response.destroy();
+          done(updateError("DOWNLOAD_FAILED", "Update metadata exceeded the size bound"));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.once("end", () => done(null, Buffer.concat(chunks).toString("utf8")));
+      response.once("error", (error) =>
+        done(updateError("DOWNLOAD_FAILED", `Update metadata failed: ${error.message}`)),
+      );
+      response.once("close", () => {
+        if (!settled) {
+          done(
+            aborted
+              ? updateError("CANCELLED", "Update download was cancelled")
+              : updateError("DOWNLOAD_FAILED", "Update metadata stream closed early"),
+          );
+        }
+      });
+    });
+  }
+
+  async function fetchJson(url, options = {}) {
+    const text = await downloadToString(url, options);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw updateError("RELEASE_NOT_FOUND", "Update metadata was not valid JSON");
+    }
+  }
+
+  function releaseApiUrl(channel) {
+    const base = String(apiBaseUrl).replace(/\/+$/, "");
+    if (channel === "rc") {
+      return `${base}/repos/${githubRepo}/releases?per_page=20`;
+    }
+    return `${base}/repos/${githubRepo}/releases/latest`;
+  }
+
+  // The mirror is a preconfigured flat HTTPS host that serves the same
+  // asset names (installer + SHA256SUMS.txt). It replaces only the asset
+  // download base — release resolution still reads GitHub so tags and
+  // checksums keep one authority.
+  function assetDownloadUrl(asset) {
+    if (!mirror) return asset.url;
+    const base = mirror.toString().replace(/\/+$/, "");
+    return `${base}/${encodeURIComponent(asset.name)}`;
+  }
+
+  function pickReleaseForChannel(channel, payload) {
+    if (channel !== "rc") return payload && typeof payload === "object" ? payload : null;
+    if (!Array.isArray(payload)) return null;
+    let best = null;
+    for (const candidate of payload) {
+      if (!candidate || candidate.draft === true || typeof candidate.tag_name !== "string") continue;
+      if (!parseVersion(candidate.tag_name)) continue;
+      if (!best || compareVersions(candidate.tag_name, best.tag_name) > 0) best = candidate;
+    }
+    return best;
+  }
+
+  function selectAssets(release) {
+    const assets = Array.isArray(release?.assets) ? release.assets : [];
+    const version = tagVersion(release.tag_name);
+    const expectedName = expectedInstallerName(version);
+    let installer = assets.find((a) => a && a.name === expectedName);
+    if (!installer) {
+      const candidates = assets.filter((a) => a && typeof a.name === "string" && INSTALLER_NAME_PATTERN.test(a.name));
+      if (candidates.length === 1) installer = candidates[0];
+    }
+    const sums = assets.find((a) => a && a.name === SUMS_FILE_NAME);
+    const toAsset = (a) =>
+      a && typeof a.browser_download_url === "string"
+        ? { name: a.name, url: a.browser_download_url, size: typeof a.size === "number" ? a.size : null }
+        : null;
+    return { installer: toAsset(installer), sums: toAsset(sums) };
+  }
+
+  async function resolveTargetRelease(channel, signal) {
+    const payload = await fetchJson(releaseApiUrl(channel), { signal });
+    const release = pickReleaseForChannel(channel, payload);
+    if (!release || typeof release.tag_name !== "string" || !parseVersion(release.tag_name)) {
+      throw updateError("RELEASE_NOT_FOUND", "No usable release was found");
+    }
+    if (!isNewerVersion(release.tag_name, currentVersion)) {
+      throw updateError("NOT_NEWER", `Release ${release.tag_name} is not newer than ${currentVersion}`);
+    }
+    const { installer, sums } = selectAssets(release);
+    if (!installer) {
+      throw updateError("ASSET_NOT_FOUND", `Release ${release.tag_name} carries no x64 installer asset`);
+    }
+    if (!sums) {
+      throw updateError("CHECKSUM_MISSING", `Release ${release.tag_name} carries no ${SUMS_FILE_NAME}`);
+    }
+    return {
+      tag: release.tag_name,
+      version: tagVersion(release.tag_name),
+      releaseUrl: typeof release.html_url === "string" ? release.html_url : null,
+      installer,
+      sums,
+    };
+  }
+
+  async function downloadFile(url, destPath, { signal, onProgress, maxBytes = INSTALLER_MAX_BYTES } = {}) {
+    const response = await requestWithRedirects(url, {
+      headers: { Accept: "application/octet-stream", "User-Agent": "vocatrya-update" },
+      signal,
+    });
+    const status = response.statusCode || 0;
+    if (status !== 200) {
+      response.resume();
+      throw updateError("DOWNLOAD_FAILED", `Installer download returned HTTP ${status}`);
+    }
+    const total = Number(response.headers["content-length"] || 0) || null;
+    if (total !== null && total > maxBytes) {
+      response.resume();
+      throw updateError("DOWNLOAD_FAILED", "Installer exceeds the size bound");
+    }
+    const partPath = `${destPath}.part`;
+    await fsImpl.promises.mkdir(path.dirname(destPath), { recursive: true });
+    const stream = fsImpl.createWriteStream(partPath);
+    activeStream = stream;
+    // While the body streams, the cancellable unit is the response — the
+    // request object was already retired when headers arrived.
+    activeRequest = response;
+    // A cancel landing in the header/body handoff gap must still abort.
+    if (aborted) response.destroy();
+    let received = 0;
+    try {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        // "end" resolves through the write stream's flush callback; the
+        // response's own "close" can fire first on a normal completion —
+        // only an early close (before "end") is an abort/failure.
+        let ended = false;
+        const done = (error) => {
+          if (settled) return;
+          settled = true;
+          response.removeAllListeners();
+          stream.removeAllListeners();
+          activeStream = null;
+          activeRequest = null;
+          error ? reject(error) : resolve();
+        };
+        response.on("data", (chunk) => {
+          received += chunk.length;
+          if (received > maxBytes) {
+            response.destroy();
+            stream.destroy();
+            done(updateError("DOWNLOAD_FAILED", "Installer exceeds the size bound"));
+            return;
+          }
+          if (typeof onProgress === "function") {
+            try {
+              onProgress(received, total);
+            } catch {
+              // Progress reporting never affects the transfer.
+            }
+          }
+          if (!stream.write(chunk)) {
+            response.pause();
+            stream.once("drain", () => response.resume());
+          }
+        });
+        response.once("end", () => {
+          ended = true;
+          stream.end(() => done(null));
+        });
+        response.once("error", (error) => {
+          stream.destroy();
+          done(updateError("DOWNLOAD_FAILED", `Installer stream failed: ${error.message}`));
+        });
+        response.once("close", () => {
+          if (!settled && !ended) {
+            stream.destroy();
+            done(
+              aborted
+                ? updateError("CANCELLED", "Update download was cancelled")
+                : updateError("DOWNLOAD_FAILED", "Installer stream closed early"),
+            );
+          }
+        });
+        stream.once("error", (error) => {
+          response.destroy();
+          done(updateError("DOWNLOAD_FAILED", `Installer write failed: ${error.message}`));
+        });
+      });
+      await fsImpl.promises.rename(partPath, destPath);
+      return { filePath: destPath, receivedBytes: received, totalBytes: total };
+    } catch (error) {
+      try {
+        stream.destroy();
+      } catch {
+        // Already gone.
+      }
+      try {
+        await fsImpl.promises.rm(partPath, { force: true });
+      } catch {
+        // Cleanup failure must not mask the real error.
+      }
+      throw error;
+    }
+  }
+
+  async function sha256File(filePath) {
+    return new Promise((resolve, reject) => {
+      const hash = crypto.createHash("sha256");
+      const stream = fsImpl.createReadStream(filePath);
+      stream.on("data", (chunk) => hash.update(chunk));
+      stream.once("end", () => resolve(hash.digest("hex")));
+      stream.once("error", (error) => reject(updateError("DOWNLOAD_FAILED", `Checksum read failed: ${error.message}`)));
+    });
+  }
+
+  async function removeDirQuietly(dir) {
+    try {
+      await fsImpl.promises.rm(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup; failures stay visible in the error path.
+    }
+  }
+
+  function cancelActiveTransfer() {
+    if (activeRequest) {
+      try {
+        activeRequest.destroy();
+      } catch {
+        // Already closed.
+      }
+    }
+    if (activeStream) {
+      try {
+        activeStream.destroy();
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  async function runPipeline(channel) {
+    const snapshot = { phase: "resolving", channel };
+    setOperation(snapshot);
+    const release = await resolveTargetRelease(channel, null);
+    const tagDir = path.join(cacheDir, release.version);
+    await fsImpl.promises.mkdir(tagDir, { recursive: true });
+    const installerPath = path.join(tagDir, release.installer.name);
+
+    // Checksum manifest first: a release that cannot prove its hashes is a
+    // release we never download the body of.
+    if (aborted) throw updateError("CANCELLED", "Update download was cancelled");
+    let sumsText;
+    try {
+      sumsText = await downloadToString(assetDownloadUrl(release.sums), {
+        signal: null,
+        maxBytes: SUMS_MAX_BYTES,
+      });
+    } catch (error) {
+      if (aborted) throw updateError("CANCELLED", "Update download was cancelled");
+      if (error instanceof UpdateError && error.code !== "DOWNLOAD_FAILED") throw error;
+      throw updateError("CHECKSUM_MISSING", `${SUMS_FILE_NAME} could not be fetched`);
+    }
+    const entries = parseSha256Sums(sumsText);
+    if (!entries) {
+      throw updateError("CHECKSUM_MISSING", `${SUMS_FILE_NAME} was empty or malformed`);
+    }
+    const expectedHex = entries.get(release.installer.name);
+    if (!expectedHex) {
+      throw updateError("CHECKSUM_ENTRY_MISSING", `${SUMS_FILE_NAME} has no entry for ${release.installer.name}`);
+    }
+
+    setOperation({ ...snapshot, phase: "downloading", tag: release.tag, version: release.version, receivedBytes: 0, totalBytes: null });
+    const result = await downloadFile(assetDownloadUrl(release.installer), installerPath, {
+      signal: null,
+      onProgress: (receivedBytes, totalBytes) => {
+        if (operation && operation.phase === "downloading") {
+          setOperation({ ...operation, receivedBytes, totalBytes });
+        }
+      },
+    });
+
+    setOperation({ ...operation, phase: "verifying", tag: release.tag, version: release.version });
+    const actualHex = await sha256File(result.filePath);
+    if (actualHex !== expectedHex) {
+      await removeDirQuietly(tagDir);
+      throw updateError("CHECKSUM_MISMATCH", "Installer hash does not match the release manifest");
+    }
+    // Housekeeping: drop installers staged for other versions so the cache
+    // cannot accumulate one NSIS payload per attempted update.
+    try {
+      for (const entry of await fsImpl.promises.readdir(cacheDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name !== release.version) {
+          await removeDirQuietly(path.join(cacheDir, entry.name));
+        }
+      }
+    } catch {
+      // Pruning failure never fails a verified update.
+    }
+
+    setOperation({
+      phase: "ready",
+      tag: release.tag,
+      version: release.version,
+      releaseUrl: release.releaseUrl,
+      filePath: result.filePath,
+      expectedHex,
+      receivedBytes: result.receivedBytes,
+      totalBytes: result.totalBytes,
+    });
+    return { ok: true, version: release.version };
+  }
+
+  async function startDownload() {
+    if (!isSupported()) {
+      throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged Windows install");
+    }
+    if (operation && ["resolving", "downloading", "verifying", "installing"].includes(operation.phase)) {
+      throw updateError("UPDATE_BUSY", "An update operation is already running");
+    }
+    aborted = false;
+    const channel = channelStore ? channelStore.read() : "stable";
+    try {
+      return await runPipeline(channel);
+    } catch (error) {
+      const code = aborted ? "CANCELLED" : error instanceof UpdateError ? error.code : "DOWNLOAD_FAILED";
+      if (code === "CANCELLED") {
+        setOperation({ phase: "cancelled", channel });
+      } else {
+        setOperation({ phase: "error", channel, error: { code } });
+      }
+      throw error;
+    }
+  }
+
+  async function cancelDownload() {
+    aborted = true;
+    cancelActiveTransfer();
+    const cancelled = Boolean(operation && ["resolving", "downloading", "verifying"].includes(operation.phase));
+    if (cancelled && operation) {
+      if (typeof operation.version === "string" && operation.version) {
+        await removeDirQuietly(path.join(cacheDir, operation.version));
+      }
+      setOperation({ phase: "cancelled", channel: operation.channel });
+    }
+    return { ok: true, cancelled };
+  }
+
+  function buildInstallScript({ installerPath, resultPath }) {
+    const lines = [
+      "# Vocatrya in-app update: wait for the app to exit, run the NSIS",
+      "# silent install over the recorded install directory, relaunch on success.",
+      "$ErrorActionPreference = 'Continue'",
+      `try { Wait-Process -Id ${pid} -Timeout 90 -ErrorAction SilentlyContinue } catch {}`,
+      `& ${psQuote(installerPath)} /S | Out-Null`,
+      "$code = $LASTEXITCODE",
+      `Set-Content -Path ${psQuote(resultPath)} -Value $code -Encoding ascii`,
+      `if ($code -eq 0) { Start-Process -FilePath ${psQuote(execPath)} }`,
+      "",
+    ];
+    // BOM matters: Windows PowerShell reads UTF-8 only when the file says
+    // so, and install paths can carry non-ASCII user names.
+    return "\uFEFF" + lines.join("\r\n");
+  }
+
+  async function install() {
+    if (!isSupported()) {
+      throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged Windows install");
+    }
+    if (!operation || operation.phase !== "ready" || typeof operation.filePath !== "string") {
+      throw updateError("UPDATE_NOT_READY", "No verified installer is staged");
+    }
+    const { filePath, expectedHex } = operation;
+    // Re-hash right before launch: the staged file is the only thing the
+    // installer may ever run, and tampering after the first verify must
+    // still fail closed.
+    const recheck = await sha256File(filePath).catch(() => null);
+    if (!recheck || recheck !== expectedHex) {
+      await removeDirQuietly(path.dirname(filePath));
+      setOperation({ phase: "error", error: { code: "CHECKSUM_MISMATCH" } });
+      throw updateError("CHECKSUM_MISMATCH", "Staged installer failed its pre-launch check");
+    }
+    const resultPath = path.join(cacheDir, INSTALL_RESULT_FILE_NAME);
+    const scriptPath = path.join(cacheDir, "apply-update.ps1");
+    await fsImpl.promises.mkdir(cacheDir, { recursive: true });
+    await fsImpl.promises.writeFile(
+      scriptPath,
+      buildInstallScript({ installerPath: filePath, resultPath }),
+      "utf8",
+    );
+    const child = spawnImpl(
+      powershellExe,
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      { detached: true, stdio: "ignore", windowsHide: true },
+    );
+    if (child && typeof child.unref === "function") child.unref();
+    setOperation({ ...operation, phase: "installing" });
+    if (typeof requestQuit === "function") requestQuit();
+    return { ok: true };
+  }
+
+  function readInstallResult() {
+    const resultPath = path.join(cacheDir, INSTALL_RESULT_FILE_NAME);
+    let raw;
+    try {
+      raw = fsImpl.readFileSync(resultPath, "utf8");
+      fsImpl.rmSync(resultPath, { force: true });
+    } catch {
+      return null;
+    }
+    const code = Number.parseInt(String(raw).trim(), 10);
+    return Number.isFinite(code) ? { exitCode: code } : null;
+  }
+
+  function getState() {
+    const snapshot = operation ? { ...operation } : null;
+    if (snapshot) delete snapshot.filePath;
+    if (snapshot) delete snapshot.expectedHex;
+    return {
+      supported: isSupported(),
+      reason: supportReason(),
+      channel: channelStore ? channelStore.read() : "stable",
+      currentVersion,
+      operation: snapshot,
+      lastInstall: readInstallResult(),
+    };
+  }
+
+  function setChannel(channel) {
+    if (!channelStore) throw updateError("INVALID_CHANNEL", "No update channel store is configured");
+    const written = channelStore.write(channel);
+    emit();
+    return written;
+  }
+
+  return {
+    getState,
+    setChannel,
+    startDownload,
+    cancelDownload,
+    install,
+    // Exported for direct unit coverage of the resolution/parse seam.
+    resolveTargetRelease,
+    parseSha256Sums,
+    assertAllowedUrl,
+    compareVersions,
+    isNewerVersion,
+  };
+}
+
+function readChannelArgument(payload) {
+  const channel =
+    payload && typeof payload === "object" && !Array.isArray(payload) ? payload.channel : payload;
+  if (!CHANNELS.includes(channel)) {
+    throw updateError("INVALID_CHANNEL", "Update channel must be stable or rc");
+  }
+  return channel;
+}
+
+// Renderer-facing IPC: same trust contract as the lifecycle surface — only
+// the main window's own main frame on the backend origin may reach it.
+function registerAppUpdateIpc(ipcMain, { service, getWindow, getOrigin }) {
+  function assertTrustedSender(event) {
+    const win = typeof getWindow === "function" ? getWindow() : null;
+    const origin = typeof getOrigin === "function" ? getOrigin() : getOrigin;
+    if (!win || typeof origin !== "string" || !origin) {
+      throw new Error("Untrusted app-update sender");
+    }
+    if (
+      event.sender !== win.webContents ||
+      event.senderFrame !== win.webContents.mainFrame ||
+      new URL(event.senderFrame.url).origin !== origin
+    ) {
+      throw new Error("Untrusted app-update sender");
+    }
+  }
+  const handlers = {
+    [UPDATE_CHANNELS.getState]: () => service.getState(),
+    [UPDATE_CHANNELS.setChannel]: (_event, payload) => {
+      service.setChannel(readChannelArgument(payload));
+      return service.getState();
+    },
+    [UPDATE_CHANNELS.startDownload]: () => service.startDownload().then(
+      (result) => result,
+      (error) => ({ ok: false, code: error instanceof UpdateError ? error.code : "DOWNLOAD_FAILED" }),
+    ),
+    [UPDATE_CHANNELS.cancelDownload]: () => service.cancelDownload(),
+    [UPDATE_CHANNELS.install]: () =>
+      service.install().then(
+        (result) => result,
+        (error) => ({ ok: false, code: error instanceof UpdateError ? error.code : "INSTALL_FAILED" }),
+      ),
+  };
+  for (const [channel, handler] of Object.entries(handlers)) {
+    ipcMain.handle(channel, (event, payload) => {
+      assertTrustedSender(event);
+      return handler(event, payload);
+    });
+  }
+  return () => {
+    for (const channel of Object.keys(handlers)) {
+      ipcMain.removeHandler(channel);
+    }
+  };
+}
+
+module.exports = {
+  CHANNEL_FILE_NAME,
+  CHANNELS,
+  DEFAULT_ALLOWED_HOSTS,
+  GITHUB_REPO,
+  INSTALLER_NAME_PATTERN,
+  SUMS_FILE_NAME,
+  UPDATE_CHANNELS,
+  UPDATE_MIRROR_ENV,
+  UpdateError,
+  compareVersions,
+  createAppUpdateService,
+  createUpdateChannelStore,
+  expectedInstallerName,
+  isNewerVersion,
+  parseSha256Sums,
+  registerAppUpdateIpc,
+};

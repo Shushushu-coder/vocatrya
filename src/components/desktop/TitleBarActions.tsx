@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { CreateMenu } from "@/components/GlobalActions";
 import { AgentChatTrigger } from "@/components/AgentChatTrigger";
 import { TodayPlanEntry } from "@/components/todayPlan/TodayPlanEntry";
+import { VersionUpdateEntry } from "@/components/desktop/VersionUpdateEntry";
 import { isDesktopShell } from "@/components/desktop/desktopShell";
 
 // The desktop titlebar is mounted by the root layout, above the dashboard
@@ -34,6 +35,7 @@ export function TitleBarActions() {
       {rightSlot &&
         createPortal(
           <>
+            <VersionUpdateEntry />
             <TodayPlanEntry variant="ghost" className="h-7 w-7" />
             <AgentChatTrigger
               variant="ghost"

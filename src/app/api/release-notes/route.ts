@@ -1,8 +1,8 @@
 import { auth } from "@/auth";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getServerLocale } from "@/i18n/server";
 import { resolveAppVersion } from "@/lib/appVersion";
-import { fetchLatestRelease } from "@/lib/latestRelease";
+import { fetchLatestRelease, normalizeUpdateChannel } from "@/lib/latestRelease";
 import {
   extractReleaseNotesSection,
   loadReleaseNotesSource,
@@ -15,19 +15,20 @@ import { log } from "@/lib/telemetry";
 // page or two, and a pathological body must not bloat this response.
 const MAX_RELEASE_BODY_CHARS = 32_000;
 
-export async function GET() {
+export async function GET(req?: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
+  const channel = normalizeUpdateChannel(req?.nextUrl?.searchParams?.get("channel"));
   const locale = await getServerLocale();
   const current = resolveAppVersion();
   const source = await loadReleaseNotesSource(current);
 
   let release: Awaited<ReturnType<typeof fetchLatestRelease>> = null;
   try {
-    release = await fetchLatestRelease();
+    release = await fetchLatestRelease({ channel });
   } catch (error) {
     // Same policy as /api/version: an offline or rate-limited check degrades
     // silently — the current-version notes still render.

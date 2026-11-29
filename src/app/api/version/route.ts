@@ -1,16 +1,20 @@
 import { auth } from "@/auth";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { isNewerVersion } from "@/lib/version";
 import { AppVersionInfo } from "@/models/version.model";
 import { resolveAppVersion } from "@/lib/appVersion";
-import { fetchLatestRelease } from "@/lib/latestRelease";
+import { fetchLatestRelease, normalizeUpdateChannel } from "@/lib/latestRelease";
 import { log } from "@/lib/telemetry";
 
-export async function GET() {
+export async function GET(req?: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
+
+  // Release channel is a plain query flag (?channel=rc); anything unknown
+  // resolves to the stable channel — RC is strictly opt-in.
+  const channel = normalizeUpdateChannel(req?.nextUrl?.searchParams?.get("channel"));
 
   // resolveAppVersion lets the packaged desktop supply the installer's
   // Electron version so the reported version always matches the installer,
@@ -19,7 +23,7 @@ export async function GET() {
   let release: Awaited<ReturnType<typeof fetchLatestRelease>> = null;
 
   try {
-    release = await fetchLatestRelease();
+    release = await fetchLatestRelease({ channel });
   } catch (error) {
     log.error("[Version] Update check failed", { error: String(error) });
   }

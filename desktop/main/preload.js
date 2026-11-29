@@ -58,6 +58,40 @@ contextBridge.exposeInMainWorld("vocatryaWindow", {
   setTheme: (theme, preference) => ipcRenderer.invoke("window:setTheme", theme, preference),
 });
 
+// Route A self-update surface: the renderer may read state, pick the
+// release channel ("stable" | "rc"), start/cancel the staged download, or
+// confirm an install. URLs, file paths, and commands never cross this
+// bridge — the main process resolves and verifies everything itself.
+const APP_UPDATE_CHANNELS = Object.freeze({
+  getState: "appUpdate:getState",
+  setChannel: "appUpdate:setChannel",
+  startDownload: "appUpdate:startDownload",
+  cancelDownload: "appUpdate:cancelDownload",
+  install: "appUpdate:install",
+  progress: "appUpdate:progress",
+});
+
+contextBridge.exposeInMainWorld("vocatryaUpdate", {
+  getState: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.getState),
+  // Channel enum is validated main-side ("stable" | "rc"); anything else
+  // is rejected rather than silently coerced.
+  setChannel: (channel) =>
+    ipcRenderer.invoke(APP_UPDATE_CHANNELS.setChannel, { channel }),
+  startDownload: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.startDownload),
+  cancelDownload: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.cancelDownload),
+  install: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.install),
+  // Main → renderer operation snapshots (phase, progress bytes, errors).
+  // Returns an unsubscribe function.
+  onProgress: (callback) => {
+    const listener = (_event, snapshot) => {
+      if (snapshot && typeof snapshot === "object") callback(snapshot);
+    };
+    ipcRenderer.on(APP_UPDATE_CHANNELS.progress, listener);
+    return () =>
+      ipcRenderer.removeListener(APP_UPDATE_CHANNELS.progress, listener);
+  },
+});
+
 contextBridge.exposeInMainWorld("vocatryaAgentSlots", {
   read: (userId) => {
     const result = ipcRenderer.sendSync("agentRoleSlots:read", userId);
