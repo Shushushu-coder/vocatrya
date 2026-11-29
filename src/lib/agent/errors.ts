@@ -232,10 +232,15 @@ export function agentErrorCode(error: unknown): string {
 export function agentErrorEnvelope(
   error: unknown,
   context: ErrorContext = {},
-): { error: string; code: string } {
+): { error: string; code: string; details?: unknown } {
+  const details =
+    error instanceof AIBusinessError && error.details !== undefined
+      ? error.details
+      : undefined;
   return {
     error: mapAgentError(error, context),
     code: agentErrorCode(error),
+    ...(details !== undefined ? { details } : {}),
   };
 }
 

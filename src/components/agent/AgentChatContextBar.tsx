@@ -43,7 +43,6 @@ export function AgentChatContextBar() {
     removeFileChip,
     imageChips,
     removeImageChip,
-    nativeSession,
   } = useAgentChat();
 
   if (
@@ -95,10 +94,10 @@ export function AgentChatContextBar() {
           onRemove={() => removeImageChip(chip.id)}
         />
       ))}
-      {/* Step-4 1B: the image goes only to the native role receiving this
+      {/* Step-4 1B / 1A: the image goes only to the native role receiving this
           turn — sibling roles on a unified conversation see the text
           placeholder, so say so once instead of implying wider visibility. */}
-      {nativeSession && imageChips.length > 0 ? (
+      {imageChips.length > 0 ? (
         <span className="w-full basis-full text-[11px] text-muted-foreground">
           {t("agent.imageRoleScope")}
         </span>

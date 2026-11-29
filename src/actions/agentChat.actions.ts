@@ -216,6 +216,8 @@ export const listChatConversations = async (): Promise<{
 export const createChatConversation = async (input?: {
   executionPath?: "APP_ORCHESTRATED" | "NATIVE_CODEX_V1";
   chatMode?: "UNIFIED" | "LEGACY_ROLE_BOUND";
+  /** Explicit diagnostic fallback: run Codex roles via APP_ORCHESTRATED. */
+  forceAppOrchestrated?: boolean;
   permissionMode?: PermissionMode;
   messages?: UIMessage[];
   context?: ContextItemRequest[];
@@ -244,6 +246,9 @@ export const createChatConversation = async (input?: {
       return { success: false, code: "INVALID_PERMISSION_MODE", message: "Invalid permission mode" };
     }
     context.permissionMode = input?.permissionMode ?? (await loadAgentPreferences(user.id)).defaultPermission;
+    if (input?.forceAppOrchestrated === true) {
+      context.forceAppOrchestrated = true;
+    }
     const row = await createChatConversationRecord({
       executionPath: input?.executionPath,
       chatMode: input?.chatMode,

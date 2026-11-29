@@ -256,10 +256,15 @@ export async function updateOwnedChatConversationContext(
   const previous = await getOwnedChatConversation(userId, conversationId);
   if (!previous) throw new ChatConversationNotFoundError();
   const updated = await prisma.$transaction(async (tx) => {
+    const previousParsed = parseConversationContext(previous.context);
     const result = await tx.chatConversation.updateMany({
       where: { id: conversationId, userId, archivedAt: null, context: previous.context },
       data: { context: withRestoredJobReferences(
-        serializeConversationContext({ ...context, permissionMode: permissionModeOfContext(previous.context) }), restoredJobReferences(previous.context),
+        serializeConversationContext({
+          ...context,
+          permissionMode: permissionModeOfContext(previous.context),
+          ...(previousParsed.forceAppOrchestrated === true ? { forceAppOrchestrated: true } : {}),
+        }), restoredJobReferences(previous.context),
       ) },
     });
     if (result.count === 1) {

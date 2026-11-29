@@ -151,10 +151,17 @@ function AgentChatComposer() {
       }
       if (files.length > 0) {
         event.preventDefault();
-        // Native sessions take images only — the picker/paste path is the
-        // same user-explicit attach the frozen contract allows.
-        if (nativeSession) addImages(files);
-        else addFiles(files);
+        // Legacy standalone native sessions take images only; unified sessions
+        // split pasted images (for 1A/1B default-native Codex) from regular
+        // document attachments.
+        if (nativeSession) {
+          addImages(files);
+        } else {
+          const images = files.filter((file) => file.type.startsWith("image/"));
+          const others = files.filter((file) => !file.type.startsWith("image/"));
+          if (images.length > 0) addImages(images);
+          if (others.length > 0) addFiles(others);
+        }
         return;
       }
     }
@@ -364,6 +371,7 @@ function ChatErrorBanner() {
     preflight,
     messages,
     regenerate,
+    nativeSession,
     startNewConversation,
     startNativeConversation,
     requestModelPicker,
@@ -383,7 +391,7 @@ function ChatErrorBanner() {
   const showRaw = raw.length > 0 && !raw.trim().startsWith("{") && code === "GENERIC";
   const nativeDetails =
     category === "native-unavailable"
-      ? ((actionError?.details ?? null) as NativeDetails | null)
+      ? ((actionError?.details ?? parsed?.details ?? null) as NativeDetails | null)
       : null;
   const canUpdateCli =
     nativeDetails?.reason === "RUNTIME_VERSION_MISMATCH" &&
@@ -402,7 +410,7 @@ function ChatErrorBanner() {
       });
       if (result.ok) {
         clearError();
-        void startNativeConversation();
+        if (nativeSession) void startNativeConversation();
       } else {
         setCliUpdateError(
           t("nativeSession.updateFailed", { code: result.code }),
@@ -455,7 +463,10 @@ function ChatErrorBanner() {
               className="h-7 px-2 text-xs"
               onClick={() => {
                 clearError();
-                void startNewConversation();
+                void startNewConversation({
+                  forceAppOrchestrated: true,
+                  carry: true,
+                });
               }}
               size="sm"
               type="button"

@@ -1,0 +1,209 @@
+// @vitest-environment node
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { AIBusinessError, BYOK_BACKEND_KIND } from "@/lib/ai/connections";
+import {
+  parseConversationContext,
+  serializeConversationContext,
+} from "@/lib/agent/conversationContext";
+import { agentErrorEnvelope } from "@/lib/agent/errors";
+import {
+  humanizeChatTransportError,
+  readAgentChatError,
+} from "@/lib/agent/chatTransport";
+
+const mock = vi.hoisted(() => ({
+  resolveBusinessAIConfig: vi.fn(),
+  nativeReadinessReport: vi.fn(),
+  checkStreamingTurnReadiness: vi.fn(),
+  findConnection: vi.fn(),
+}));
+
+vi.mock("@/lib/ai/assignments", () => ({
+  resolveBusinessAIConfig: (...a: unknown[]) => mock.resolveBusinessAIConfig(...a),
+}));
+vi.mock("@/lib/agent/nativeSession.server", () => ({
+  APP_PATH: "APP_ORCHESTRATED",
+  NATIVE_PATH: "NATIVE_CODEX_V1",
+  nativeReadinessReport: (...a: unknown[]) => mock.nativeReadinessReport(...a),
+}));
+vi.mock("@/lib/ai/streaming-execution", () => ({
+  checkStreamingTurnReadiness: (...a: unknown[]) =>
+    mock.checkStreamingTurnReadiness(...a),
+}));
+
+import { resolveUnifiedStepConfig } from "@/lib/agent/unifiedModelResolver.server";
+
+const fakeDb = {
+  aIConnection: {
+    findFirst: (...a: unknown[]) => mock.findConnection(...a),
+  },
+} as never;
+
+describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mock.checkStreamingTurnReadiness.mockResolvedValue(undefined);
+    mock.resolveBusinessAIConfig.mockResolvedValue({
+      status: "RESOLVED",
+      source: "GLOBAL_DEFAULT",
+      connectionId: "conn-codex",
+      model: "gpt-6-luna",
+      provider: "OPENAI",
+      backendKind: "CODEX_RUNTIME",
+    });
+    mock.findConnection.mockResolvedValue({
+      id: "conn-codex",
+      status: "CONNECTED",
+      backendKind: "CODEX_RUNTIME",
+      provider: "OPENAI",
+      authType: "ACCOUNT_LOGIN",
+      credentialRef: null,
+      runtimeProfileRef: "rp_11111111-1111-4111-8111-111111111111",
+      accountIdentity: "user@example.com",
+      archivedAt: null,
+    });
+  });
+
+  it("defaults Codex ACCOUNT_LOGIN roles to NATIVE_CODEX_V1 without opt-in flags", async () => {
+    mock.nativeReadinessReport.mockResolvedValue({
+      ok: true,
+      connection: { id: "conn-codex" },
+      runtimeVersion: "0.170.0",
+      configHash: "abc",
+    });
+    const target = await resolveUnifiedStepConfig(
+      "u1",
+      { role: "pilot", objective: "Add job" },
+      { conversationId: "c1" },
+      fakeDb,
+    );
+    expect(target.executionPath).toBe("NATIVE_CODEX_V1");
+    expect(mock.nativeReadinessReport).toHaveBeenCalledWith(
+      "u1",
+      "conn-codex",
+      "gpt-6-luna",
+      fakeDb,
+    );
+    expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
+  });
+
+  it("fails closed with NATIVE_SESSION_UNAVAILABLE and details when Codex runtime is unready — never silently downgrades", async () => {
+    const details = {
+      reason: "RUNTIME_VERSION_MISMATCH",
+      runtimeVersion: "0.160.0",
+      requiredVersion: "0.165.0",
+      model: "gpt-6-luna",
+      models: ["gpt-6-luna"],
+      verifiedVersions: ["0.170.0"],
+    };
+    mock.nativeReadinessReport.mockResolvedValue({ ok: false, details });
+
+    await expect(
+      resolveUnifiedStepConfig(
+        "u1",
+        { role: "insight", objective: "Review resume" },
+        { conversationId: "c1" },
+        fakeDb,
+      ),
+    ).rejects.toMatchObject({
+      code: "NATIVE_SESSION_UNAVAILABLE",
+      details,
+    });
+    expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
+  });
+
+  it("surfaces REAUTH_REQUIRED and CONNECTION_DISCONNECTED honestly instead of downgrading", async () => {
+    mock.findConnection.mockResolvedValueOnce({
+      id: "conn-codex",
+      status: "REAUTH_REQUIRED",
+      backendKind: "CODEX_RUNTIME",
+      provider: "OPENAI",
+      authType: "ACCOUNT_LOGIN",
+      credentialRef: null,
+      runtimeProfileRef: "rp_11111111-1111-4111-8111-111111111111",
+      accountIdentity: "user@example.com",
+      archivedAt: null,
+    });
+    await expect(
+      resolveUnifiedStepConfig(
+        "u1",
+        { role: "pilot", objective: "Hi" },
+        { conversationId: "c1" },
+        fakeDb,
+      ),
+    ).rejects.toMatchObject({ code: "REAUTH_REQUIRED" });
+    expect(mock.nativeReadinessReport).not.toHaveBeenCalled();
+    expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
+  });
+
+  it("honors explicit diagnostic forceAppOrchestrated opt-out to run Codex via APP_ORCHESTRATED", async () => {
+    const target = await resolveUnifiedStepConfig(
+      "u1",
+      { role: "pilot", objective: "Fallback check" },
+      { conversationId: "c1", forceAppOrchestrated: true },
+      fakeDb,
+    );
+    expect(target.executionPath).toBe("APP_ORCHESTRATED");
+    expect(mock.nativeReadinessReport).not.toHaveBeenCalled();
+    expect(mock.checkStreamingTurnReadiness).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps BYOK and non-Codex connections on APP_ORCHESTRATED in mixed-role conversations", async () => {
+    mock.resolveBusinessAIConfig.mockResolvedValue({
+      status: "RESOLVED",
+      source: "BUSINESS_ASSIGNMENT",
+      connectionId: "conn-deepseek",
+      model: "deepseek-chat",
+      provider: "DEEPSEEK",
+      backendKind: BYOK_BACKEND_KIND,
+    });
+    mock.findConnection.mockResolvedValue({
+      id: "conn-deepseek",
+      status: "CONNECTED",
+      backendKind: BYOK_BACKEND_KIND,
+      provider: "DEEPSEEK",
+      authType: "API_KEY",
+      credentialRef: "11111111-1111-4111-8111-111111111111",
+      runtimeProfileRef: null,
+      accountIdentity: null,
+      archivedAt: null,
+    });
+    const target = await resolveUnifiedStepConfig(
+      "u1",
+      { role: "reflect", objective: "Debrief interview" },
+      { conversationId: "c1" },
+      fakeDb,
+    );
+    expect(target.executionPath).toBe("APP_ORCHESTRATED");
+    expect(mock.nativeReadinessReport).not.toHaveBeenCalled();
+    expect(mock.checkStreamingTurnReadiness).toHaveBeenCalledTimes(1);
+  });
+
+  it("persists forceAppOrchestrated through conversation context serialization and preserves error details over transport", () => {
+    const raw = serializeConversationContext({
+      version: 1,
+      items: [],
+      permissionMode: "rules",
+      forceAppOrchestrated: true,
+    });
+    expect(parseConversationContext(raw)).toEqual({
+      version: 1,
+      items: [],
+      permissionMode: "rules",
+      forceAppOrchestrated: true,
+    });
+
+    const err = new AIBusinessError(
+      "NATIVE_SESSION_UNAVAILABLE",
+      "unavailable",
+      undefined,
+      { reason: "RUNTIME_NOT_READY", requiredVersion: "0.165.0" },
+    );
+    const wire = JSON.stringify(agentErrorEnvelope(err));
+    const humanized = humanizeChatTransportError(new Error(wire));
+    expect(readAgentChatError(humanized)).toMatchObject({
+      code: "NATIVE_SESSION_UNAVAILABLE",
+      details: { reason: "RUNTIME_NOT_READY", requiredVersion: "0.165.0" },
+    });
+  });
+});

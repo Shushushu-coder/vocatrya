@@ -3,10 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Lock, ChevronDown } from "lucide-react";
-import {
-  getNativeChatEntry,
-  listEligibleChatModels,
-} from "@/actions/agentChat.actions";
+import { listEligibleChatModels } from "@/actions/agentChat.actions";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,13 +15,14 @@ import { useI18n } from "@/i18n";
 import type {
   EligibleChatModel,
   ExplicitModelSelection,
-  NativeChatEntry,
-  NativeUnavailableDetails,
 } from "@/lib/agent/chatTypes";
 
 // Lives in the composer toolbar (AWU-MODEL). The popover opens upward, and a
 // pick on an existing conversation starts a new draft carrying the composer's
 // draft text, MANUAL context and paste chip (D1) — never a silent resend.
+// Under 1A, Codex accounts automatically use NATIVE_CODEX_V1 by default so the
+// old dual-track "Start Codex native" button is retired in favor of a compact
+// diagnostic fallback to APP_ORCHESTRATED when needed.
 export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
   const {
@@ -32,15 +30,13 @@ export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
     identity,
     setDraftModel,
     startNewConversation,
-    startNativeConversation,
     nativeSession,
-    explicit,
+    forceAppOrchestrated,
     modelPickerNonce,
   } = useAgentChat();
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [models, setModels] = useState<EligibleChatModel[]>([]);
-  const [nativeEntry, setNativeEntry] = useState<NativeChatEntry | null>(null);
 
   // Same mount-vs-bump rule as AgentAddContextMenu: the nonce outlives the
   // toolbar remount that carries it, so the value at mount is already seen.
@@ -59,14 +55,10 @@ export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
       if (cancelled || !result.success || !result.data) return;
       setModels(result.data);
     });
-    void getNativeChatEntry({ preferred: explicit }).then((result) => {
-      if (cancelled || !result.success || !result.data) return;
-      setNativeEntry(result.data);
-    });
     return () => {
       cancelled = true;
     };
-  }, [open, nativeSession, explicit]);
+  }, [open, nativeSession]);
 
   const locked = Boolean(conversationId) && identity.locked;
   const legacy = Boolean(conversationId) && identity.persistedLegacy;
@@ -82,25 +74,6 @@ export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
           connection: identity.displayName,
         })
       : (identity.model ?? t(identity.code === "AI_NOT_CONFIGURED" ? "agent.configureAi" : "agent.selectModel"));
-
-  const nativeReasonText = (details: NativeUnavailableDetails | undefined) => {
-    switch (details?.reason) {
-      case "CONNECTION_INELIGIBLE":
-        return t("nativeSession.entryConnection");
-      case "RUNTIME_NOT_READY":
-        return t("nativeSession.entryRuntime");
-      case "RUNTIME_VERSION_MISMATCH":
-        return t("nativeSession.entryVersion", {
-          required: details.requiredVersion ?? "",
-          actual: details.runtimeVersion ?? t("nativeSession.unknownVersion"),
-          verified: (details.verifiedVersions ?? (details.requiredVersion ? [details.requiredVersion] : [])).join(", "),
-        });
-      case "MODEL_UNSUPPORTED":
-        return t("nativeSession.entryModel");
-      default:
-        return t("nativeSession.unavailable");
-    }
-  };
 
   const choose = (model: EligibleChatModel) => {
     const selection: ExplicitModelSelection = {
@@ -208,50 +181,45 @@ export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
               </Button>
             )}
             <div className="border-t pt-2">
-              {nativeEntry === null ? (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                  {t("settings.checking")}
-                </p>
-              ) : nativeEntry.ok ? (
+              {forceAppOrchestrated ? (
+                <div className="space-y-1.5 px-2 py-1" data-testid="agent-app-fallback-status">
+                  <p className="text-xs text-muted-foreground">
+                    {t("nativeSession.appFallbackActive")}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() => {
+                      setOpen(false);
+                      setPicking(false);
+                      void startNewConversation({ carry: true });
+                    }}
+                  >
+                    {t("nativeSession.backToDefault")}
+                  </Button>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  data-testid="agent-native-entry"
+                  data-testid="agent-app-orchestrated-fallback"
                   className="block w-full rounded-sm px-2 py-1.5 text-left hover:bg-muted"
                   onClick={() => {
                     setOpen(false);
                     setPicking(false);
-                    void startNativeConversation({
-                      connectionId: nativeEntry.connectionId,
-                      model: nativeEntry.model,
+                    void startNewConversation({
+                      forceAppOrchestrated: true,
+                      carry: true,
                     });
                   }}
                 >
-                  <span className="block truncate text-sm">
-                    {t("nativeSession.entry")}
+                  <span className="block truncate text-xs font-medium text-foreground">
+                    {t("nativeSession.useAppFallback")}
                   </span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {t("nativeSession.textOnly")} · {nativeEntry.model}
+                  <span className="block truncate text-[11px] text-muted-foreground">
+                    {t("nativeSession.appFallbackHint")}
                   </span>
                 </button>
-              ) : (
-                <div className="px-2 py-1.5">
-                  <p className="text-sm text-muted-foreground">
-                    {t("nativeSession.entry")}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {nativeReasonText(nativeEntry.details)}
-                  </p>
-                  <Button
-                    asChild
-                    size="sm"
-                    variant="link"
-                    className="h-auto px-0 text-xs"
-                  >
-                    <Link href="/dashboard/settings?section=ai-services">
-                      {t("agent.goToAiSettings")}
-                    </Link>
-                  </Button>
-                </div>
               )}
             </div>
           </>

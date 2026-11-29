@@ -9,22 +9,25 @@ import { parseAgentStreamError } from "./streamError";
 
 export class AgentChatClientError extends Error {
   readonly code: string;
+  readonly details?: unknown;
 
-  constructor(message: string, code: string) {
+  constructor(message: string, code: string, details?: unknown) {
     super(message);
     this.name = "AgentChatClientError";
     this.code = code;
+    this.details = details;
   }
 }
 
-function envelopeOf(raw: string): { message: string; code: string } | null {
+function envelopeOf(raw: string): { message: string; code: string; details?: unknown } | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith("{") || !trimmed.includes('"error"')) return null;
   try {
-    const body = JSON.parse(trimmed) as { error?: unknown; code?: unknown };
+    const body = JSON.parse(trimmed) as { error?: unknown; code?: unknown; details?: unknown };
     return {
       message: typeof body.error === "string" ? body.error : "",
       code: typeof body.code === "string" && body.code ? body.code : "GENERIC",
+      ...(body.details !== undefined ? { details: body.details } : {}),
     };
   } catch {
     return { message: "", code: "GENERIC" };
@@ -34,9 +37,14 @@ function envelopeOf(raw: string): { message: string; code: string } | null {
 export function readAgentChatError(error: unknown): {
   message: string;
   code: string;
+  details?: unknown;
 } {
   if (error instanceof AgentChatClientError) {
-    return { message: error.message, code: error.code };
+    return {
+      message: error.message,
+      code: error.code,
+      ...(error.details !== undefined ? { details: error.details } : {}),
+    };
   }
   const raw = error instanceof Error ? error.message : "";
   const parsed = parseAgentStreamError(raw);
@@ -48,7 +56,12 @@ export function readAgentChatError(error: unknown): {
     "code" in error &&
     typeof (error as { code?: unknown }).code === "string"
   ) {
-    return { message: raw, code: (error as { code: string }).code };
+    const details = (error as { details?: unknown }).details;
+    return {
+      message: raw,
+      code: (error as { code: string }).code,
+      ...(details !== undefined ? { details } : {}),
+    };
   }
   if (raw.trim().startsWith("{")) return { message: "", code: "GENERIC" };
   return { message: raw, code: "GENERIC" };
@@ -129,10 +142,11 @@ export function humanizeChatTransportError(error: unknown): unknown {
     const body = JSON.parse(message.slice(start, end + 1)) as {
       error?: unknown;
       code?: unknown;
+      details?: unknown;
     };
     if (typeof body.error === "string" && body.error.length > 0) {
       const code = typeof body.code === "string" && body.code ? body.code : "GENERIC";
-      return new AgentChatClientError(body.error, code);
+      return new AgentChatClientError(body.error, code, body.details);
     }
   } catch {
     // Malformed — keep the original message.

@@ -64,6 +64,7 @@ import {
   runCareerDialogueTurn,
 } from "./careerDialogueTurn";
 import {
+  APP_PATH,
   executeNativeTurn,
   NATIVE_PATH,
 } from "./nativeSession.server";
@@ -325,7 +326,13 @@ export async function unifiedChatResponse(input: {
     normalizeAgentRole(conversation.agentRole);
   const hasHistory = messages.some((m) => m.role === "assistant");
   const userText = lastUserTextOf(messages);
-  const preferNative = conversation.executionPath === NATIVE_PATH;
+  // 1A: Unified conversations default Codex ACCOUNT_LOGIN roles to
+  // NATIVE_CODEX_V1 unless explicitly opted into diagnostic app orchestration
+  // (`forceAppOrchestrated`) or continuing a legacy APP_ORCHESTRATED row.
+  const forceAppOrchestrated =
+    conversationContext.forceAppOrchestrated === true ||
+    (conversation.chatMode === "LEGACY_ROLE_BOUND" &&
+      conversation.executionPath === APP_PATH);
 
   // --- Operation: retry_step safety check & state load (D05/D06/D07) ---
   let existingRetryTurn: {
@@ -425,7 +432,7 @@ export async function unifiedChatResponse(input: {
       precheckedLayer0Steps = await precheckUnifiedPlanSteps(
         userId,
         layer0.plan.steps,
-        { conversationId, preferNative },
+        { conversationId, forceAppOrchestrated },
       );
     } catch (error) {
       return NextResponse.json(agentErrorEnvelope(error), { status: 503 });
@@ -535,7 +542,7 @@ export async function unifiedChatResponse(input: {
         lockedSteps = await precheckUnifiedPlanSteps(
           userId,
           plan.steps,
-          { conversationId, preferNative },
+          { conversationId, forceAppOrchestrated },
         );
       }
 

@@ -157,20 +157,25 @@ export async function resolveUnifiedRouterConfig(
 }
 
 /**
- * Resolves and pre-validates one role step (D07 + D08-Q3):
+ * Resolves and pre-validates one role step (D07 + D08-Q3 + 1A):
  * AGENT_<ROLE> -> GLOBAL_DEFAULT -> read-only legacy CAREER_DIALOGUE.
  * Explicit broken binding fails closed with the stable business error code.
  *
- * Respects `defaultPathSwitchGate` (HARNESS_OPTIMIZATION_ROADMAP): Codex
- * account connections stay APP_ORCHESTRATED by default until native Slice 2
- * desktop acceptance passes; when `preferNative === true` (e.g. a native
- * conversation) and native readiness passes, executes as NATIVE_CODEX_V1.
+ * 1A default-native path (HARNESS_OPTIMIZATION_ROADMAP): Codex ACCOUNT_LOGIN
+ * connections automatically execute as NATIVE_CODEX_V1 by default unless the
+ * caller explicitly opted into the diagnostic/legacy app-orchestrated path
+ * (`forceAppOrchestrated: true`). When Codex native readiness fails (CLI
+ * missing, version mismatch, model unsupported, auth expired/disconnected),
+ * this throws honestly and NEVER silently downgrades to APP_ORCHESTRATED.
  */
 export async function resolveUnifiedStepConfig(
   userId: string,
   step: PlannedRouteStep,
   options: {
     conversationId: string;
+    /** Explicit diagnostic or legacy opt-out to run Codex via APP_ORCHESTRATED. */
+    forceAppOrchestrated?: boolean;
+    /** @deprecated Legacy alias; false maps to forceAppOrchestrated. */
     preferNative?: boolean;
   },
   db: PrismaClient = prisma,
@@ -219,20 +224,40 @@ export async function resolveUnifiedStepConfig(
   }
 
   let executionPath: typeof APP_PATH | typeof NATIVE_PATH = APP_PATH;
+  const useAppFallback =
+    options.forceAppOrchestrated === true || options.preferNative === false;
   if (
-    options.preferNative === true &&
+    !useAppFallback &&
     cls === "ACCOUNT_LOGIN" &&
     connection.backendKind === "CODEX_RUNTIME"
   ) {
+    if (connection.status === "REAUTH_REQUIRED") {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.REAUTH_REQUIRED,
+        `Codex connection for ${step.role} requires re-authentication.`,
+      );
+    }
+    if (connection.status === "DISCONNECTED") {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.CONNECTION_DISCONNECTED,
+        `Codex connection for ${step.role} is disconnected.`,
+      );
+    }
     const report = await nativeReadinessReport(
       userId,
       connection.id,
       resolution.model,
       db,
     );
-    if (report.ok) {
-      executionPath = NATIVE_PATH;
+    if (!report.ok) {
+      throw new AIBusinessError(
+        "NATIVE_SESSION_UNAVAILABLE",
+        "Native Codex session is not available for this connection, model or runtime version",
+        undefined,
+        report.details,
+      );
     }
+    executionPath = NATIVE_PATH;
   }
 
   // Pre-validate streaming readiness for non-native steps before starting Step 1 (D07 fail-fast).
@@ -281,6 +306,7 @@ export async function precheckUnifiedPlanSteps(
   steps: readonly PlannedRouteStep[],
   options: {
     conversationId: string;
+    forceAppOrchestrated?: boolean;
     preferNative?: boolean;
   },
   db: PrismaClient = prisma,

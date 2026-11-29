@@ -7,10 +7,9 @@ const state = vi.hoisted(() => ({
   conversationId: null as string | null,
   setDraftModel: vi.fn(),
   startNewConversation: vi.fn(),
-  startNativeConversation: vi.fn(),
   nativeSession: false,
+  forceAppOrchestrated: false,
   models: [] as any[],
-  nativeEntry: null as any,
 }));
 vi.mock("@/components/agent/AgentChatProvider", () => ({
   useAgentChat: () => ({
@@ -19,14 +18,12 @@ vi.mock("@/components/agent/AgentChatProvider", () => ({
     modelPickerNonce: 0,
     setDraftModel: state.setDraftModel,
     startNewConversation: state.startNewConversation,
-    startNativeConversation: state.startNativeConversation,
     nativeSession: state.nativeSession,
-    explicit: null,
+    forceAppOrchestrated: state.forceAppOrchestrated,
   }),
 }));
 vi.mock("@/actions/agentChat.actions", () => ({
   listEligibleChatModels: async () => ({ success: true, data: state.models }),
-  getNativeChatEntry: async () => ({ success: true, data: state.nativeEntry }),
 }));
 
 it("shows configuration guidance when no AI model exists", async () => {
@@ -74,31 +71,34 @@ it("carries the composer state when a locked conversation picks another model", 
   });
 });
 
-// The Codex native entry passes the server-resolved pair straight to the
-// provider — it never reuses the generic chat lock or the draft's pick.
-it("creates a native conversation with the server-resolved Codex pair", async () => {
+// 1A: Codex runs natively by default so the old dual-track native button is
+// faded out, replaced by an explicit diagnostic fallback to app orchestration.
+it("exposes an explicit diagnostic app-orchestrated fallback instead of the old dual-track native entry", async () => {
   state.conversationId = null;
   state.nativeSession = false;
-  state.nativeEntry = { ok: true, connectionId: "conn-codex", model: "gpt-5.4", displayName: "ChatGPT via Codex" };
-  state.startNativeConversation.mockClear();
+  state.forceAppOrchestrated = false;
+  state.startNewConversation.mockClear();
   render(<AgentChatIdentity />);
   await userEvent.click(screen.getByTestId("agent-identity"));
-  await userEvent.click(await screen.findByTestId("agent-native-entry"));
-  expect(state.startNativeConversation).toHaveBeenCalledWith({
-    connectionId: "conn-codex",
-    model: "gpt-5.4",
+  expect(screen.queryByTestId("agent-native-entry")).not.toBeInTheDocument();
+  await userEvent.click(await screen.findByTestId("agent-app-orchestrated-fallback"));
+  expect(state.startNewConversation).toHaveBeenCalledWith({
+    forceAppOrchestrated: true,
+    carry: true,
   });
 });
 
-// An unavailable entry is grey with the specific blocker, not a click that
-// errors afterwards.
-it("greys the native entry with the specific blocker", async () => {
+it("shows the active app-orchestrated fallback notice with a way back to default mode", async () => {
+  state.conversationId = null;
   state.nativeSession = false;
-  state.nativeEntry = { ok: false, details: { reason: "RUNTIME_VERSION_MISMATCH", runtimeVersion: "0.165.0", requiredVersion: "0.170.0", model: null, models: ["gpt-5.4"], verifiedVersions: ["0.169.0", "0.170.0"] } };
+  state.forceAppOrchestrated = true;
+  state.startNewConversation.mockClear();
   render(<AgentChatIdentity />);
   await userEvent.click(screen.getByTestId("agent-identity"));
-  expect(await screen.findByText("Version 0.165.0 is not verified; verified: 0.169.0, 0.170.0")).toBeInTheDocument();
-  expect(screen.queryByTestId("agent-native-entry")).not.toBeInTheDocument();
+  expect(await screen.findByTestId("agent-app-fallback-status")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /back to default mode/i }));
+  expect(state.startNewConversation).toHaveBeenCalledWith({ carry: true });
+  state.forceAppOrchestrated = false;
 });
 
 // Native mode reads as a mode badge with a one-click exit to a regular

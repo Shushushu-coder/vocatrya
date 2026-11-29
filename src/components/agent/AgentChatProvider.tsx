@@ -338,6 +338,10 @@ function useAgentChatValue(
   );
   const [nativeStatus, setNativeStatus] = useState<"waiting" | "resumed" | "created">("waiting");
   const [nativeSession, setNativeSession] = useState(initial?.executionPath === "NATIVE_CODEX_V1");
+  const [forceAppOrchestrated, setForceAppOrchestrated] = useState(
+    Boolean(initial?.context?.forceAppOrchestrated),
+  );
+  const forceAppOrchestratedRef = useRef(Boolean(initial?.context?.forceAppOrchestrated));
   // Agent long-task binding of the open conversation (card E task card).
   const [taskBinding, setTaskBinding] = useState<{ conversationId: string; taskId: string } | null>(
     initial?.id && initial.agentTaskId ? { conversationId: initial.id, taskId: initial.agentTaskId } : null,
@@ -1335,6 +1339,9 @@ function useAgentChatValue(
       setConversationTitle(data.title ?? data.titleFallback ?? null);
       setNativeSession(data.executionPath === "NATIVE_CODEX_V1");
       setNativeStatus("waiting");
+      const forcedApp = Boolean(data.context?.forceAppOrchestrated);
+      forceAppOrchestratedRef.current = forcedApp;
+      setForceAppOrchestrated(forcedApp);
       setContext(data.context);
       contextRef.current = data.context;
       contextSettledRef.current = true;
@@ -1360,6 +1367,7 @@ function useAgentChatValue(
         firstUserText,
         chatMode: "UNIFIED",
         agentRole: role,
+        ...(forceAppOrchestratedRef.current ? { forceAppOrchestrated: true } : {}),
       });
       // A role or conversation selection supersedes this first send. The
       // created row remains available in history, but must not become the
@@ -1397,6 +1405,7 @@ function useAgentChatValue(
       context: AgentConversationContextV1;
       explicit: ExplicitModelSelection | null;
       contextSettled: boolean;
+      forceAppOrchestrated?: boolean;
       draft?: string | null;
       paste?: AgentPastePartData | null;
       files?: AgentFileChip[];
@@ -1415,6 +1424,9 @@ function useAgentChatValue(
       setConversationId(null);
       setConversationTitle(null);
       setNativeSession(false);
+      const forcedApp = Boolean(slot.forceAppOrchestrated ?? slot.context.forceAppOrchestrated);
+      forceAppOrchestratedRef.current = forcedApp;
+      setForceAppOrchestrated(forcedApp);
       explicitRef.current = slot.explicit;
       setExplicit(slot.explicit);
       chat.setMessages([]);
@@ -1440,6 +1452,8 @@ function useAgentChatValue(
        *  and unsent file cards into the new draft instead of starting empty.
        *  AUTO page context still re-resolves below. */
       carry?: boolean;
+      /** 1A explicit diagnostic fallback: run Codex roles via APP_ORCHESTRATED. */
+      forceAppOrchestrated?: boolean;
     }) => {
       const wasStreaming = streamingRef.current;
       const carried = options?.carry
@@ -1452,10 +1466,16 @@ function useAgentChatValue(
               : [],
           }
         : { draft: "", paste: null, files: [] as AgentFileChip[], manual: [] as AgentConversationContextItem[] };
+      const forcedApp = Boolean(options?.forceAppOrchestrated);
       enterDraft({
-        context: { version: 1, items: carried.manual },
+        context: {
+          version: 1,
+          items: carried.manual,
+          ...(forcedApp ? { forceAppOrchestrated: true } : {}),
+        },
         explicit: options?.explicit ?? null,
         contextSettled: Boolean(options?.carry) && contextSettledRef.current,
+        forceAppOrchestrated: forcedApp,
         draft: carried.draft,
         paste: carried.paste,
         files: carried.files,
@@ -1471,15 +1491,19 @@ function useAgentChatValue(
       });
       if (selectionEpochRef.current !== epoch || conversationIdRef.current) return;
       if (result?.success && result.data) {
-        const merged = options?.carry
+        const merged: AgentConversationContextV1 = options?.carry
           ? {
               version: 1 as const,
               items: dedupeContextItems([
                 ...result.data.items,
                 ...carried.manual,
               ]),
+              ...(forcedApp ? { forceAppOrchestrated: true } : {}),
             }
-          : result.data;
+          : {
+              ...result.data,
+              ...(forcedApp ? { forceAppOrchestrated: true } : {}),
+            };
         contextSettledRef.current = true;
         setContext(merged);
         contextRef.current = merged;
@@ -1548,6 +1572,9 @@ function useAgentChatValue(
       setTaskBinding(data.agentTaskId ? { conversationId: data.id, taskId: data.agentTaskId } : null);
       setNativeSession(data.executionPath === "NATIVE_CODEX_V1");
       setNativeStatus("waiting");
+      const forcedApp = Boolean(data.context?.forceAppOrchestrated);
+      forceAppOrchestratedRef.current = forcedApp;
+      setForceAppOrchestrated(forcedApp);
       setContext(data.context);
       contextRef.current = data.context;
       contextSettledRef.current = true;
@@ -2236,6 +2263,7 @@ function useAgentChatValue(
   return {
     nativeSession,
     nativeStatus,
+    forceAppOrchestrated,
     startNativeConversation,
     restartNativeSession,
     isOpen,

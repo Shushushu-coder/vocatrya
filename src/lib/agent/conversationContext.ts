@@ -19,6 +19,12 @@ export type AgentConversationContextV1 = {
   items: AgentConversationContextItem[];
   /** Creation-time choice; never updated by a model or context picker. */
   permissionMode?: PermissionMode;
+  /**
+   * 1A diagnostic/fallback opt-out: when explicitly true at creation time,
+   * Codex ACCOUNT_LOGIN roles run on APP_ORCHESTRATED instead of defaulting to
+   * NATIVE_CODEX_V1. Never flipped silently on runtime failures.
+   */
+  forceAppOrchestrated?: boolean;
 };
 
 export const EMPTY_CONVERSATION_CONTEXT: AgentConversationContextV1 = {
@@ -132,6 +138,7 @@ export function parseConversationContext(
       version?: unknown;
       items?: unknown;
       permissionMode?: unknown;
+      forceAppOrchestrated?: unknown;
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.items)) {
       return { version: 1, items: [] };
@@ -139,6 +146,7 @@ export function parseConversationContext(
     return {
       version: 1,
       ...(isPermissionMode(parsed.permissionMode) ? { permissionMode: parsed.permissionMode } : {}),
+      ...(parsed.forceAppOrchestrated === true ? { forceAppOrchestrated: true } : {}),
       items: parsed.items.filter(isContextItem).map((item) => ({
         kind: item.kind,
         entityId: item.entityId,
@@ -158,6 +166,7 @@ export function serializeConversationContext(
     version: AGENT_CONVERSATION_CONTEXT_VERSION,
     items: context.items,
     ...(isPermissionMode(context.permissionMode) ? { permissionMode: context.permissionMode } : {}),
+    ...(context.forceAppOrchestrated === true ? { forceAppOrchestrated: true } : {}),
   });
 }
 
