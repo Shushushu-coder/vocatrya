@@ -59,7 +59,7 @@ export function AgentChatEmptyState({ state = "idle" }: { state?: VocatryaMotion
       <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
         {AGENT_ROLES.map((role) => (
           <span key={role} className="inline-flex items-center gap-1.5">
-            <AgentRoleAvatar role={role} size={20} />
+            <AgentRoleAvatar role={role} size={20} motion="idle" />
             <span className="font-medium text-foreground">
               {copy(AGENT_ROLE_KEYS.name[role])}
             </span>

@@ -1,0 +1,210 @@
+.avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.avatar:hover {
+  transform: scale(1.07) rotate(-3deg);
+}
+
+.svg {
+  display: block;
+  overflow: visible;
+  transform-origin: 50% 68%;
+}
+
+.eyeTrack {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+}
+
+.eyeBlink {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Idle companion presence (empty state trio): staggered blink + rare micro-glance */
+.idle .eyeTrack {
+  animation: grok-bot-idle-gaze 9.2s ease-in-out infinite;
+  animation-delay: var(--avatar-blink-delay, 0s);
+}
+
+.idle .eyeBlink {
+  animation: grok-bot-blink 5.8s ease-in-out infinite;
+  animation-delay: var(--avatar-blink-delay, 0s);
+}
+
+/* Working / thinking / running tool: Grok Bot squish-sway + left-right eye scan */
+.working .svg {
+  animation: grok-bot-work-body 1.65s ease-in-out infinite;
+}
+
+.working .eyeTrack {
+  animation: grok-bot-work-gaze 2.2s ease-in-out infinite;
+}
+
+.working .eyeBlink {
+  animation: grok-bot-blink 3.2s ease-in-out infinite;
+}
+
+/* Streaming text response: gentler conversational sway + attentive glance */
+.responding .svg {
+  animation: grok-bot-respond-body 2.2s ease-in-out infinite;
+}
+
+.responding .eyeTrack {
+  animation: grok-bot-respond-gaze 3.4s ease-in-out infinite;
+}
+
+.responding .eyeBlink {
+  animation: grok-bot-blink 4.2s ease-in-out infinite;
+}
+
+/* Error / failed step: brief one-shot head-shake settling into downcast tilt */
+.error .svg {
+  transform: rotate(-5deg) translateY(0.4px);
+  animation: grok-bot-error-shake 460ms ease-out 1 both;
+}
+
+.error .eyeTrack {
+  transform: translateY(0.65px);
+}
+
+.error .eyeBlink {
+  transform: scaleY(0.72);
+}
+
+@keyframes grok-bot-blink {
+  0%,
+  90%,
+  100% {
+    transform: scaleY(1);
+  }
+  94.5% {
+    transform: scaleY(0.14);
+  }
+}
+
+@keyframes grok-bot-idle-gaze {
+  0%,
+  62%,
+  100% {
+    transform: translate(0, 0);
+  }
+  68%,
+  76% {
+    transform: translate(0.55px, -0.15px);
+  }
+  82%,
+  88% {
+    transform: translate(-0.45px, 0);
+  }
+}
+
+@keyframes grok-bot-work-body {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1.03, 0.96);
+  }
+  25% {
+    transform: translateY(-1.4px) rotate(-4.5deg) scale(0.97, 1.04);
+  }
+  50% {
+    transform: translateY(0.2px) rotate(0deg) scale(1.04, 0.95);
+  }
+  75% {
+    transform: translateY(-1.4px) rotate(4.5deg) scale(0.97, 1.04);
+  }
+}
+
+@keyframes grok-bot-work-gaze {
+  0%,
+  100% {
+    transform: translate(0, -0.25px);
+  }
+  22%,
+  34% {
+    transform: translate(-1.05px, -0.3px);
+  }
+  50% {
+    transform: translate(0, -0.45px);
+  }
+  68%,
+  80% {
+    transform: translate(1.05px, -0.3px);
+  }
+}
+
+@keyframes grok-bot-respond-body {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1.015, 0.985);
+  }
+  25% {
+    transform: translateY(-0.85px) rotate(-2.2deg) scale(0.99, 1.02);
+  }
+  50% {
+    transform: translateY(0) rotate(0deg) scale(1.015, 0.985);
+  }
+  75% {
+    transform: translateY(-0.85px) rotate(2.2deg) scale(0.99, 1.02);
+  }
+}
+
+@keyframes grok-bot-respond-gaze {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  30%,
+  42% {
+    transform: translate(0.6px, -0.15px);
+  }
+  70%,
+  80% {
+    transform: translate(-0.45px, -0.1px);
+  }
+}
+
+@keyframes grok-bot-error-shake {
+  0% {
+    transform: translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-1.4px) rotate(-8deg);
+  }
+  45% {
+    transform: translateX(1.2px) rotate(5deg);
+  }
+  70% {
+    transform: translateX(-0.7px) rotate(-6.5deg);
+  }
+  100% {
+    transform: translateY(0.4px) rotate(-5deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar {
+    transition: none;
+  }
+
+  .avatar:hover {
+    transform: none;
+  }
+
+  .idle .eyeTrack,
+  .idle .eyeBlink,
+  .working .svg,
+  .working .eyeTrack,
+  .working .eyeBlink,
+  .responding .svg,
+  .responding .eyeTrack,
+  .responding .eyeBlink,
+  .error .svg {
+    animation: none;
+  }
+}

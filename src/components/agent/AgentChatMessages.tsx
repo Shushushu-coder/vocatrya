@@ -15,7 +15,10 @@ import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
 import { AgentMatchContent } from "@/components/agent/AgentMatchContent";
 import { AgentResultCard } from "@/components/agent/AgentResultCard";
 import { AgentReviewContent } from "@/components/agent/AgentReviewContent";
-import { AgentRoleAvatar } from "@/components/agent/AgentRoleAvatar";
+import {
+  AgentRoleAvatar,
+  type AgentAvatarMotion,
+} from "@/components/agent/AgentRoleAvatar";
 import { ResumeEvidenceAssistantText } from "@/components/agent/ResumeEvidenceDraftCard";
 import {
   deriveResumeEvidenceSession,
@@ -177,6 +180,29 @@ export function AgentChatMessages() {
           const roleBadge = msgRole
             ? copy(AGENT_ROLE_KEYS.badge[msgRole])
             : null;
+          const isActiveTailMessage =
+            message.id === lastMessageId &&
+            message.role === "assistant" &&
+            (status === "streaming" || status === "submitted") &&
+            !approvalPending &&
+            unifiedStatus?.phase !== "routing" &&
+            unifiedStatus?.phase !== "step_handoff" &&
+            (!unifiedStatus?.role || unifiedStatus.role === msgRole);
+          const tailPart = message.parts[message.parts.length - 1];
+          const isRunningToolTail =
+            Boolean(tailPart) &&
+            ((isAgentNativeSearchPart(tailPart) &&
+              tailPart.data.status === "started") ||
+              (isAgentNativeToolPart(tailPart) &&
+                tailPart.data.status === "running") ||
+              (isStaticToolUIPart(tailPart) &&
+                (tailPart.state === "input-streaming" ||
+                  tailPart.state === "input-available")));
+          const avatarMotion: AgentAvatarMotion = isActiveTailMessage
+            ? thinking || isRunningToolTail
+              ? "working"
+              : "responding"
+            : "static";
           return (
             <div
               key={message.id}
@@ -194,6 +220,7 @@ export function AgentChatMessages() {
                     role={msgRole}
                     size={20}
                     label={roleDisplayName}
+                    motion={avatarMotion}
                   />
                   <span className="font-medium text-foreground">
                     {roleDisplayName}
@@ -368,7 +395,7 @@ export function AgentChatMessages() {
             data-testid="agent-step-failed-banner"
             className="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-foreground"
           >
-            <AgentRoleAvatar role={failedStep.role} size={18} />
+            <AgentRoleAvatar role={failedStep.role} size={18} motion="error" />
             <div className="min-w-0 flex-1">
               <p className="font-medium">
                 {t("agent.unifiedStepFailed", {
@@ -426,7 +453,7 @@ export function AgentChatMessages() {
           unifiedStatus.role &&
           thinking ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <AgentRoleAvatar role={unifiedStatus.role} size={18} />
+            <AgentRoleAvatar role={unifiedStatus.role} size={18} motion="working" />
             <AgentStatusRow
               label={t(
                 unifiedStatus.phase === "step_handoff"
