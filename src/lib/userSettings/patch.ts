@@ -2,6 +2,7 @@ import { AiProvider } from "@/models/ai.model";
 import { defaultUserSettings } from "@/models/userSettings.model";
 import { getInterviewConfig } from "@/lib/interview/interviewSettings";
 import { validateAgentPreferences } from "@/lib/agent/preferences";
+import { validateCompanionAppearancePatch } from "@/lib/appearance/companions";
 
 /**
  * C-01.P — atomic JSON patch primitive for `UserSettings.settings`.
@@ -65,7 +66,7 @@ type JsonObject = Record<string, unknown>;
 
 const BANNED_PATCH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const AI_PATCH_KEYS = new Set(["provider", "model", "interview"]);
-const DISPLAY_PATCH_KEYS = new Set(["theme"]);
+const DISPLAY_PATCH_KEYS = new Set(["theme", "companions"]);
 const DISPLAY_THEMES = new Set(["light", "dark", "system"]);
 const AI_PROVIDERS = new Set<string>(Object.values(AiProvider));
 
@@ -226,15 +227,27 @@ function prepareDisplayPatch(display: JsonObject): PreparedSettingsPatch {
       return invalid(`unsupported display key "${key}"`);
     }
     const value = display[key];
-    if (value === undefined) {
-      // Clears the key; readers fall back to the "system" default.
-      patch.theme = undefined;
-      continue;
+    if (key === "theme") {
+      if (value === undefined) {
+        // Clears the key; readers fall back to the "system" default.
+        patch.theme = undefined;
+        continue;
+      }
+      if (typeof value !== "string" || !DISPLAY_THEMES.has(value)) {
+        return invalid("display.theme must be light, dark or system");
+      }
+      patch.theme = value;
+    } else if (key === "companions") {
+      if (value === undefined) {
+        patch.companions = undefined;
+        continue;
+      }
+      const validated = validateCompanionAppearancePatch(value);
+      if (!validated.ok) {
+        return invalid(validated.reason);
+      }
+      patch.companions = validated.value;
     }
-    if (typeof value !== "string" || !DISPLAY_THEMES.has(value)) {
-      return invalid("display.theme must be light, dark or system");
-    }
-    patch.theme = value;
   }
   return { ok: true, patch };
 }

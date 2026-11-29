@@ -1,6 +1,7 @@
 import { AiProvider } from "./ai.model";
 import type { Locale } from "@/i18n/config";
 import type { DictationSettings } from "@/lib/dictation/config";
+import type { CompanionAppearancePatch } from "@/lib/appearance/companions";
 
 /**
  * Phase 2 interview adapter contract.
@@ -23,6 +24,8 @@ export interface AiSettings {
 
 export interface DisplaySettings {
   theme: "light" | "dark" | "system";
+  /** Optional per-role ceramic color & shape overrides (linked with homepage journey boards). */
+  companions?: CompanionAppearancePatch;
 }
 
 /**

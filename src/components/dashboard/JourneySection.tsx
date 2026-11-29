@@ -20,8 +20,13 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
+import { useCompanionAppearance } from "@/context/CompanionAppearanceContext";
 import { useI18n } from "@/i18n";
 import { copyFor, rosterAskLine } from "@/lib/agent/roleCopy";
+import {
+  COMPANION_COLORS,
+  JOURNEY_STAGE_TO_ROLE,
+} from "@/lib/appearance/companions";
 import { cn } from "@/lib/utils";
 import { journeyText, type JourneyCopySlot } from "./journeyCopy";
 
@@ -43,67 +48,12 @@ type JourneyStage = {
   entries: JourneyEntry[];
 };
 
-type JourneyTone = {
-  card: string;
-  title: string;
-  desc: string;
-  icon: string;
-  entry: string;
-  entryIcon: string;
-  chevron: string;
-  agent: string;
-};
-
-// UI-RC-OVERVIEW frozen palette: light stage tints with dark same-hue text.
-// Dark-mode variants keep the same hue family so the three stages stay
-// distinguishable inside the dark theme.
-const STAGE_TONE: Record<JourneyStage["key"], JourneyTone> = {
-  prepare: {
-    card: "border-blue-200/70 bg-blue-50 dark:border-blue-900/60 dark:bg-blue-950/30",
-    title: "text-blue-900 dark:text-blue-100",
-    desc: "text-blue-800/75 dark:text-blue-200/75",
-    icon: "text-blue-700 dark:text-blue-300",
-    entry:
-      "bg-blue-100/80 text-blue-950 hover:bg-blue-100 dark:bg-blue-900/40 dark:text-blue-50 dark:hover:bg-blue-900/70",
-    entryIcon: "text-blue-600 dark:text-blue-300",
-    chevron: "text-blue-400 dark:text-blue-500",
-    agent:
-      "text-blue-800/80 hover:bg-blue-100 hover:text-blue-900 dark:text-blue-200/75 dark:hover:bg-blue-900/70 dark:hover:text-blue-100",
-  },
-  act: {
-    card: "border-green-200/70 bg-green-50 dark:border-green-900/60 dark:bg-green-950/30",
-    title: "text-green-900 dark:text-green-100",
-    desc: "text-green-800/75 dark:text-green-200/75",
-    icon: "text-green-700 dark:text-green-300",
-    entry:
-      "bg-green-100/80 text-green-950 hover:bg-green-100 dark:bg-green-900/40 dark:text-green-50 dark:hover:bg-green-900/70",
-    entryIcon: "text-green-600 dark:text-green-300",
-    chevron: "text-green-500 dark:text-green-500",
-    agent:
-      "text-green-800/80 hover:bg-green-100 hover:text-green-900 dark:text-green-200/75 dark:hover:bg-green-900/70 dark:hover:text-green-100",
-  },
-  review: {
-    card: "border-purple-200/70 bg-purple-50 dark:border-purple-900/60 dark:bg-purple-950/30",
-    title: "text-purple-900 dark:text-purple-100",
-    desc: "text-purple-800/75 dark:text-purple-200/75",
-    icon: "text-purple-700 dark:text-purple-300",
-    entry:
-      "bg-purple-100/80 text-purple-950 hover:bg-purple-100 dark:bg-purple-900/40 dark:text-purple-50 dark:hover:bg-purple-900/70",
-    entryIcon: "text-purple-600 dark:text-purple-300",
-    chevron: "text-purple-400 dark:text-purple-500",
-    agent:
-      "text-purple-800/80 hover:bg-purple-100 hover:text-purple-900 dark:text-purple-200/75 dark:hover:bg-purple-900/70 dark:hover:text-purple-100",
-  },
-};
-
 // The Agent slot stays a single open() entry (frozen §9 D7) — with
 // multi-agent it passes the stage's role through the same call: prepare →
 // Insight, act → Pilot, review → Reflect. Still no send, no conversation.
-const STAGE_AGENT_ROLE = {
-  prepare: "insight",
-  act: "pilot",
-  review: "reflect",
-} as const;
+// Stage colors are driven by the shared companion appearance palette
+// (defaults match the original Blue / Green / Purple stage tints).
+const STAGE_AGENT_ROLE = JOURNEY_STAGE_TO_ROLE;
 
 // O1 welcome + O2 journey cards (frozen contract §2.1/§2.2, UI-RC-OVERVIEW
 // D2). The three stages map to real routes; gated entries follow the same
@@ -121,6 +71,7 @@ export default function JourneySection({
   const copy = copyFor(t, locale);
   const { open } = useAgentChat();
   const { jobMutationsEnabled, resumeV1Enabled } = useCareerSurfaces();
+  const { getRoleStyle } = useCompanionAppearance();
 
   const stages: JourneyStage[] = [
     {
@@ -237,13 +188,15 @@ export default function JourneySection({
       </div>
       <div className="grid min-w-0 grid-cols-1 items-start gap-4 @md/main:grid-cols-2 @3xl/main:grid-cols-3">
         {stages.map((stage) => {
-          const tone = STAGE_TONE[stage.key];
           const agentRole = STAGE_AGENT_ROLE[stage.key];
+          const roleStyle = getRoleStyle(agentRole);
+          const tone = COMPANION_COLORS[roleStyle.color].stageTone;
           const agentLabel = rosterAskLine(agentRole, copy);
           return (
             <Card
               key={stage.key}
               data-testid={`journey-stage-${stage.key}`}
+              data-stage-color={roleStyle.color}
               className={tone.card}
             >
               <CardContent className="flex flex-col gap-3 px-4 py-4">

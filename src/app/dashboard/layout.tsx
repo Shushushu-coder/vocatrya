@@ -17,6 +17,9 @@ import {
   isFreshNativeFullSurface,
 } from "@/lib/career/freshSurfacePolicy";
 import { CareerSurfacesProvider } from "@/context/CareerSurfacesContext";
+import { CompanionAppearanceProvider } from "@/context/CompanionAppearanceContext";
+import { getUserSettings } from "@/actions/userSettings.actions";
+import { normalizeCompanionAppearance } from "@/lib/appearance/companions";
 import { isLegacyResumeEditorReadOnly } from "@/lib/career/capabilities";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { getCurrentUser } from "@/utils/user.utils";
@@ -53,11 +56,15 @@ export default async function RootLayout({
     APP_CONSTANTS.AGENT_CHAT_ACTIVE_CONVERSATION_KEY,
   )?.value;
   const conversation = await loadActiveChatConversation(activeId);
-  const [user, runtime] = await Promise.all([
+  const [user, runtime, userSettingsResult] = await Promise.all([
     getCurrentUser(),
     getCareerRuntimeSnapshot(),
+    getUserSettings(),
   ]);
   const freshNativeFull = isFreshNativeFullSurface(runtime);
+  const initialCompanionAppearance = normalizeCompanionAppearance(
+    userSettingsResult?.data?.settings?.display?.companions,
+  );
 
   const signOutAction = async () => {
     "use server";
@@ -80,7 +87,10 @@ export default async function RootLayout({
         !isLegacyResumeEditorReadOnly(runtime.mode, runtime.rolloutScope)
       }
     >
-      <SidebarProvider
+      <CompanionAppearanceProvider
+        initialAppearance={initialCompanionAppearance}
+      >
+        <SidebarProvider
         initialExpanded={initialExpanded}
         initialWidth={initialWidth}
       >
@@ -118,7 +128,8 @@ export default async function RootLayout({
             </SaveStatusProvider>
           </AgentChatProvider>
         </RightRailProvider>
-      </SidebarProvider>
+        </SidebarProvider>
+      </CompanionAppearanceProvider>
     </CareerSurfacesProvider>
   );
 }

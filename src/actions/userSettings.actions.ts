@@ -66,6 +66,10 @@ export const getUserSettings = async (): Promise<any | undefined> => {
         settings: {
           ...defaultUserSettings,
           ...settings,
+          display: {
+            ...defaultUserSettings.display,
+            ...settings.display,
+          },
           ai: mergedAi,
         },
       },
@@ -120,9 +124,9 @@ export const updateAiSettings = async (
 };
 
 export const updateDisplaySettings = async (
-  displaySettings: DisplaySettings,
+  displaySettings: Partial<DisplaySettings>,
 ): Promise<any | undefined> => {
-  return updateUserSettings({ display: displaySettings });
+  return updateUserSettings({ display: displaySettings as DisplaySettings });
 };
 
 /**

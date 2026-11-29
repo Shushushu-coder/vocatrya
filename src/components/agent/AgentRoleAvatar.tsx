@@ -2,6 +2,13 @@
 
 import { useId, type CSSProperties } from "react";
 import type { AgentRole } from "@/lib/agent/agentRoles";
+import {
+  COMPANION_COLORS,
+  COMPANION_SHAPES,
+  type CompanionColorId,
+  type CompanionShapeId,
+} from "@/lib/appearance/companions";
+import { useCompanionAppearance } from "@/context/CompanionAppearanceContext";
 import { cn } from "@/lib/utils";
 import styles from "./agent-role-avatar.module.css";
 
@@ -12,52 +19,17 @@ export type AgentAvatarMotion =
   | "responding"
   | "error";
 
-interface RoleAvatarSpec {
-  /** Solid organic-geometric silhouette path on a 24x24 viewBox. */
-  bodyPath: string;
-  /** Subtle top-left to bottom-right matte gradient stops. */
-  gradient: readonly [string, string];
-  /** Vertical capsule eyes: [leftX, rightX, y, height]. */
-  eyes: readonly [number, number, number, number];
-  /** Staggered blink phase so companion trios do not blink in lockstep. */
-  blinkDelay: string;
-}
-
-const EYE_WIDTH = 2.55;
+const EYE_WIDTH = 3.0;
 const EYE_RADIUS = EYE_WIDTH / 2;
-const EYE_FILL = "#14161A";
+const EYE_FILL = "#141722";
+const CATCHLIGHT_RADIUS = 0.82;
+const CATCHLIGHT_OFFSET_X = 1.05;
+const CATCHLIGHT_OFFSET_Y = 1.45;
 
-/**
- * Grok-Bot-inspired minimal geometric companion avatars (AUC-AVATARS).
- * Solid plump silhouettes paired with crisp dark capsule eyes — no busy thin
- * strokes, mouths, or outer ring cages — distinguishable at 18–30px by
- * silhouette alone as well as color:
- * - insight (职业顾问): plump superellipse squircle (calm, analytical)
- * - pilot   (执行助手): rounded gumdrop triangle (agile, forward-moving)
- * - reflect (复盘教练): soft 5-lobe blossom/star (warm, supportive)
- */
-const ROLE_SPECS: Record<AgentRole, RoleAvatarSpec> = {
-  insight: {
-    bodyPath:
-      "M 12 2.2 C 19.6 2.2 21.8 4.4 21.8 12 C 21.8 19.6 19.6 21.8 12 21.8 C 4.4 21.8 2.2 19.6 2.2 12 C 2.2 4.4 4.4 2.2 12 2.2 Z",
-    gradient: ["#B49AFF", "#8C68FB"],
-    eyes: [7.75, 13.7, 9.1, 5.4],
-    blinkDelay: "0.6s",
-  },
-  pilot: {
-    bodyPath:
-      "M 12 2.0 C 15.4 2.0 21.8 12.2 21.8 17.2 C 21.8 20.6 18.8 21.8 12 21.8 C 5.2 21.8 2.2 20.6 2.2 17.2 C 2.2 12.2 8.6 2.0 12 2.0 Z",
-    gradient: ["#5EC4FF", "#2893F6"],
-    eyes: [7.9, 13.55, 11.0, 5.0],
-    blinkDelay: "2.3s",
-  },
-  reflect: {
-    bodyPath:
-      "M 12 1.75 C 14.62 1.75 15.5 4.9 16.7 5.78 C 17.91 6.65 21.18 6.52 21.99 9.01 C 22.79 11.49 20.07 13.31 19.61 14.72 C 19.15 16.14 20.29 19.21 18.17 20.74 C 16.05 22.28 13.49 20.25 12 20.25 C 10.51 20.25 7.95 22.28 5.83 20.74 C 3.71 19.21 4.85 16.14 4.39 14.72 C 3.93 13.31 1.21 11.49 2.01 9.01 C 2.82 6.52 6.09 6.65 7.3 5.78 C 8.5 4.9 9.38 1.75 12 1.75 Z",
-    gradient: ["#5CE3AE", "#22BF86"],
-    eyes: [7.8, 13.65, 9.6, 5.0],
-    blinkDelay: "4.1s",
-  },
+const ROLE_BLINK_DELAY: Record<AgentRole, string> = {
+  insight: "0.6s",
+  pilot: "2.3s",
+  reflect: "4.1s",
 };
 
 const MOTION_CLASS: Record<AgentAvatarMotion, string | undefined> = {
@@ -68,24 +40,48 @@ const MOTION_CLASS: Record<AgentAvatarMotion, string | undefined> = {
   error: styles.error,
 };
 
+/**
+ * Original Vocatrya ceramic companion avatars (AUC-AVATARS).
+ * Dual-hue ceramic silhouette with soft radial upper-left sheen and glossy
+ * catchlight eyes — customizable across 10 curated palettes and 8 original
+ * shapes in Settings → Appearance, synchronized with the homepage journey boards.
+ */
 export function AgentRoleAvatar({
   role,
   size = 24,
   className,
   label,
   motion = "static",
+  colorOverride,
+  shapeOverride,
 }: {
   role: AgentRole | null | undefined;
   size?: number;
   className?: string;
   label?: string;
   motion?: AgentAvatarMotion;
+  colorOverride?: CompanionColorId;
+  shapeOverride?: CompanionShapeId;
 }) {
   const effective: AgentRole = role ?? "pilot";
-  const spec = ROLE_SPECS[effective];
+  const { getRoleStyle } = useCompanionAppearance();
+  const configured = getRoleStyle(effective);
+  const colorId = colorOverride ?? configured.color;
+  const shapeId = shapeOverride ?? configured.shape;
+
+  const colorSpec = COMPANION_COLORS[colorId];
+  const shapeSpec = COMPANION_SHAPES[shapeId];
+
   const rawId = useId();
-  const gradientId = `agent-avatar-grad-${effective}-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const [leftEyeX, rightEyeX, eyeY, eyeH] = spec.eyes;
+  const uid = `agent-avatar-${effective}-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const bodyGradId = `${uid}-body`;
+  const sheenGradId = `${uid}-sheen`;
+
+  const halfSpan = shapeSpec.eyeSpan / 2;
+  const leftEyeX = Number((12 - halfSpan - EYE_WIDTH / 2).toFixed(2));
+  const rightEyeX = Number((12 + halfSpan - EYE_WIDTH / 2).toFixed(2));
+  const eyeY = shapeSpec.eyeY;
+  const eyeH = shapeSpec.eyeH;
 
   return (
     <span
@@ -94,7 +90,7 @@ export function AgentRoleAvatar({
         {
           width: size,
           height: size,
-          "--avatar-blink-delay": spec.blinkDelay,
+          "--avatar-blink-delay": ROLE_BLINK_DELAY[effective],
         } as CSSProperties
       }
       role={label ? "img" : undefined}
@@ -102,6 +98,8 @@ export function AgentRoleAvatar({
       aria-hidden={label ? undefined : true}
       data-testid={`agent-avatar-${effective}`}
       data-avatar-motion={motion}
+      data-avatar-color={colorId}
+      data-avatar-shape={shapeId}
     >
       <svg
         className={styles.svg}
@@ -114,17 +112,22 @@ export function AgentRoleAvatar({
       >
         <defs>
           <linearGradient
-            id={gradientId}
-            x1="18%"
-            y1="8%"
-            x2="82%"
+            id={bodyGradId}
+            x1="15%"
+            y1="6%"
+            x2="85%"
             y2="94%"
           >
-            <stop offset="0%" stopColor={spec.gradient[0]} />
-            <stop offset="100%" stopColor={spec.gradient[1]} />
+            <stop offset="0%" stopColor={colorSpec.avatarGradient[0]} />
+            <stop offset="100%" stopColor={colorSpec.avatarGradient[1]} />
           </linearGradient>
+          <radialGradient id={sheenGradId} cx="32%" cy="22%" r="60%">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.34" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+          </radialGradient>
         </defs>
-        <path d={spec.bodyPath} fill={`url(#${gradientId})`} />
+        <path d={shapeSpec.bodyPath} fill={`url(#${bodyGradId})`} />
+        <path d={shapeSpec.bodyPath} fill={`url(#${sheenGradId})`} />
         <g className={styles.eyeTrack}>
           <g className={styles.eyeBlink}>
             <rect
@@ -142,6 +145,18 @@ export function AgentRoleAvatar({
               height={eyeH}
               rx={EYE_RADIUS}
               fill={EYE_FILL}
+            />
+            <circle
+              cx={Number((leftEyeX + CATCHLIGHT_OFFSET_X).toFixed(2))}
+              cy={Number((eyeY + CATCHLIGHT_OFFSET_Y).toFixed(2))}
+              r={CATCHLIGHT_RADIUS}
+              fill="#FFFFFF"
+            />
+            <circle
+              cx={Number((rightEyeX + CATCHLIGHT_OFFSET_X).toFixed(2))}
+              cy={Number((eyeY + CATCHLIGHT_OFFSET_Y).toFixed(2))}
+              r={CATCHLIGHT_RADIUS}
+              fill="#FFFFFF"
             />
           </g>
         </g>
