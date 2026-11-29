@@ -71,9 +71,11 @@ import { nativeBusinessAllowedTools } from "./nativeBusinessMcp.server";
 import {
   AGENT_NATIVE_SEARCH_PART_TYPE,
   AGENT_NATIVE_TOOL_PART_TYPE,
+  isAgentImagePart,
   type AgentNativeSearchPartData,
   type AgentNativeToolPartData,
 } from "@/models/agent.model";
+import { agentImagePlaceholder } from "./agentImages";
 import { agentErrorEnvelope, formatAgentStreamError } from "./errors";
 import type { TaskSessionContext } from "./task/agentTaskBootstrap";
 import { scheduleTaskHandoff } from "./task/agentTaskHandoffTrigger";
@@ -228,9 +230,18 @@ function buildNativeCrossRoleSyncPrefix(input: {
       .filter(Boolean)
       .join(" ")
       .slice(0, 600);
-    if (!text) continue;
+    // D08 image boundary: cross-role sync carries a text placeholder only —
+    // image bytes go to the receiving native role and no one else.
+    const imageNames = (m.parts ?? [])
+      .filter(isAgentImagePart)
+      .map((p) => p.data.name)
+      .slice(0, 4);
+    const imageSuffix = m.role === "user" && imageNames.length
+      ? ` ${imageNames.map(agentImagePlaceholder).join(" ")}`
+      : "";
+    if (!text && !imageSuffix) continue;
     if (m.role === "user") {
-      summaryLines.push(`User: ${text}`);
+      summaryLines.push(`User: ${text}${imageSuffix}`.trim());
     } else if (m.role === "assistant") {
       const r = readMessageAgentRole(m, input.fallbackRole);
       if (r === input.currentRole && input.lastSyncedMessageId) continue;
@@ -755,6 +766,10 @@ export async function unifiedChatResponse(input: {
               connectionId: step.connectionId,
               model: step.model,
               prompt: promptText,
+              // Images attached to this turn's user message go to the step
+              // receiving it (i === 0) and nowhere else — later steps see
+              // only the text placeholder in their sync prefix.
+              images: i === 0 ? request.nativeImages : undefined,
               instructions,
               signal: turnSignal,
               origin: req.nextUrl.origin,

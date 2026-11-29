@@ -2,6 +2,7 @@ import { createUIMessageStream, createUIMessageStreamResponse } from "ai";
 import type { UIMessage } from "ai";
 import { AIBusinessError } from "@/lib/ai/connections";
 import {
+  AGENT_IMAGE_PART_TYPE,
   AGENT_NATIVE_SEARCH_PART_TYPE,
   AGENT_NATIVE_TOOL_PART_TYPE,
   type AgentNativeSearchPartData,
@@ -112,7 +113,7 @@ export function nativeChatResponse(input: {
 }) {
   const { request, connectionId, model, instructions } = input;
   const current = request.messages.at(-1);
-  if (current?.role !== "user" || current.parts.some(part => part.type !== "text")) throw new AIBusinessError("NATIVE_TEXT_ONLY", "Native sessions currently accept plain text only");
+  if (current?.role !== "user" || current.parts.some(part => part.type !== "text" && part.type !== AGENT_IMAGE_PART_TYPE)) throw new AIBusinessError("NATIVE_TEXT_ONLY", "Native sessions currently accept plain text only");
   const prompt = current.parts.map(part => part.type === "text" ? part.text : "").join("\n");
   const controller = new AbortController();
   request.abort = () => controller.abort();
@@ -137,6 +138,7 @@ export function nativeChatResponse(input: {
         connectionId,
         model,
         prompt,
+        images: request.nativeImages,
         instructions,
         signal,
         origin: input.origin,

@@ -30,21 +30,28 @@ import {
 import { APP_CONSTANTS } from "@/lib/constants";
 import {
   AGENT_FILE_PART_TYPE,
+  AGENT_IMAGE_PART_TYPE,
   AGENT_PASTE_PART_TYPE,
   isAgentFilePart,
+  isAgentImagePart,
   isAgentPastePart,
   type AgentFilePart,
+  type AgentImagePart,
   type AgentPastePart,
 } from "@/models/agent.model";
 import {
   AGENT_FILE_ACCEPT,
   fileChipToPartData,
 } from "@/lib/agent/agentFiles";
+import {
+  AGENT_IMAGE_ACCEPT,
+  imageChipToPartData,
+} from "@/lib/agent/agentImages";
 import { insertDictationText } from "@/lib/dictation/insert";
 
 import { useI18n, type TranslateFn } from "@/i18n";
 
-type ComposerPart = TextUIPart | AgentPastePart | AgentFilePart;
+type ComposerPart = TextUIPart | AgentPastePart | AgentFilePart | AgentImagePart;
 
 // crypto.randomUUID is secure-context-only, so it is absent over plain http on
 // a LAN host and calling it drops the paste. The id only has to be unique
@@ -64,8 +71,10 @@ function queuedText(
   const text = parts.find((part) => part.type === "text");
   const chip = parts.find(isAgentPastePart);
   const file = parts.find(isAgentFilePart);
+  const image = parts.find(isAgentImagePart);
   if (text?.type === "text" && text.text) return text.text;
   if (chip) return chipLabel(chip.data, t, formatChars);
+  if (image) return t("agent.imageAttached", { name: image.data.name });
   return file ? file.data.name : "";
 }
 
@@ -99,6 +108,9 @@ function AgentChatComposer() {
     fileChips,
     addFiles,
     clearFileChips,
+    imageChips,
+    addImages,
+    clearImageChips,
     panelWidth,
     activeRole,
     conversationId,
@@ -139,7 +151,10 @@ function AgentChatComposer() {
       }
       if (files.length > 0) {
         event.preventDefault();
-        if (!nativeSession) addFiles(files);
+        // Native sessions take images only — the picker/paste path is the
+        // same user-explicit attach the frozen contract allows.
+        if (nativeSession) addImages(files);
+        else addFiles(files);
         return;
       }
     }
@@ -174,6 +189,17 @@ function AgentChatComposer() {
             data,
           }) satisfies AgentFilePart,
       );
+    const imageParts = imageChips
+      .map(imageChipToPartData)
+      .filter((data): data is NonNullable<typeof data> => data !== null)
+      .map(
+        (data) =>
+          ({
+            type: AGENT_IMAGE_PART_TYPE,
+            id: data.id,
+            data,
+          }) satisfies AgentImagePart,
+      );
     const parts: ComposerPart[] = [
       ...(trimmed ? [{ type: "text" as const, text: trimmed }] : []),
       ...(chip
@@ -186,6 +212,7 @@ function AgentChatComposer() {
           ]
         : []),
       ...fileParts,
+      ...imageParts,
     ];
     if (parts.length === 0) return;
     // Unconditional. Whether this goes out now or waits — for an approval, or
@@ -194,6 +221,7 @@ function AgentChatComposer() {
     sendMessage({ parts });
     setPasteChip(undefined);
     clearFileChips();
+    clearImageChips();
   };
 
   const onStop = useCallback(() => {
@@ -211,13 +239,16 @@ function AgentChatComposer() {
   // A file still extracting has nothing to send yet — send stays disabled
   // until every chip settles ready or is removed, so an expected attachment
   // can never be silently left out of the message.
-  const filesPending = fileChips.some((c) => c.status === "extracting");
+  const filesPending =
+    fileChips.some((c) => c.status === "extracting") ||
+    imageChips.some((c) => c.status === "reading");
   const canSend =
     preflight.ok &&
     !filesPending &&
     (text.trim().length > 0 ||
       !!chip ||
-      fileChips.some((c) => c.status === "ready"));
+      fileChips.some((c) => c.status === "ready") ||
+      imageChips.some((c) => c.status === "ready"));
   // Same breakpoint the panel header uses for its compact variant.
   const compact = panelWidth < 480;
 
@@ -259,9 +290,9 @@ function AgentChatComposer() {
           row and the textarea collapses to a ~24px sliver beside the footer. */}
       <PromptInput
         className="[&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:shadow-sm"
-        accept={AGENT_FILE_ACCEPT}
+        accept={nativeSession ? AGENT_IMAGE_ACCEPT : AGENT_FILE_ACCEPT}
         multiple
-        onFiles={nativeSession ? undefined : addFiles}
+        onFiles={nativeSession ? addImages : addFiles}
         onSubmit={(message) => submit(message.text)}
       >
         {/* Controlled through PromptInputProvider: value lives in the

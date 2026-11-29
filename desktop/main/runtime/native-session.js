@@ -95,9 +95,60 @@ const NATIVE_CATALOG = { models: NATIVE_MODELS.map(slug => ({
   base_instructions: "You are a career conversation assistant. Native web search is available when needed; no other tools are available.",
   support_verbosity: false, default_verbosity: null, apply_patch_tool_type: null,
   truncation_policy: { mode: "tokens", limit: 10000 }, supports_parallel_tool_calls: false,
-  experimental_supported_tools: [], supports_search_tool: true, input_modalities: ["text"],
+  experimental_supported_tools: [], supports_search_tool: true, input_modalities: ["text", "image"],
 })) };
 const NATIVE_CONFIG_HASH = createHash("sha256").update(JSON.stringify([NATIVE_CONFIG, NATIVE_CATALOG])).digest("hex");
+
+// Native image input (frozen 2026-11-27 contract): only strict
+// `data:image/(png|jpeg|webp);base64,` URLs ever reach turn/start. The
+// decoded bytes must fit the per-image budget and their magic bytes must
+// match the declared MIME — fileId, file://, remote http(s), a `detail`
+// field ("low" is pipeline-rejected upstream anyway), audio/localAudio/
+// skill/mention variants, and disguised non-image bytes all fail closed.
+// Bytes ride inside the data URL itself: nothing is ever staged to disk,
+// and no local path or username can leak through this channel.
+const NATIVE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+const NATIVE_IMAGE_MAX_PER_TURN = 4;
+// base64 of the per-image byte ceiling plus the fixed prefix, with slack.
+const NATIVE_IMAGE_MAX_URL_CHARS = 8 * 1024 * 1024;
+// A full-budget turn echoes its input back in one userMessage item line:
+// 4 images x ~7MB base64 plus framing needs a bounded buffer well past the
+// old 512KB text-only cap.
+const NATIVE_MAX_LINE_BUFFER_BYTES = 32 * 1024 * 1024;
+const NATIVE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+function sniffNativeImageMediaType(bytes) {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+  return null;
+}
+
+// Returns sanitized `{type:"image", url}` items for turn/start, or null —
+// fail-closed NATIVE_IMAGE_INPUT_INVALID. `detail` is never carried, which
+// keeps the pipeline's default (high) and blocks the rejected `low` tier.
+function sanitizeNativeImageInputs(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > NATIVE_IMAGE_MAX_PER_TURN) return null;
+  const items = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if (raw.type !== "image") return null;
+    const keys = Object.keys(raw);
+    if (!keys.every((key) => key === "type" || key === "url")) return null;
+    const url = raw.url;
+    if (typeof url !== "string" || url.length > NATIVE_IMAGE_MAX_URL_CHARS) return null;
+    const match = NATIVE_IMAGE_DATA_URL_RE.exec(url);
+    if (!match) return null;
+    const bytes = Buffer.from(match[2], "base64");
+    if (!bytes.length || bytes.length > NATIVE_IMAGE_MAX_BYTES) return null;
+    if (sniffNativeImageMediaType(bytes) !== `image/${match[1]}`) return null;
+    items.push({ type: "image", url });
+  }
+  return items;
+}
 
 const MAX_SEARCH_EVENTS_PER_TURN = 64;
 const MAX_TOOL_EVENTS_PER_TURN = 32;
@@ -297,7 +348,10 @@ function nativeSessionReady(version, model) {
   return isNativeVersionSupported(version) && NATIVE_MODELS.includes(model);
 }
 
-function createNativeSessionParser({ model, prompt, instructions, threadId, cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp }) {
+function createNativeSessionParser({ model, prompt, instructions, threadId, cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp, imageItems }) {
+  // Re-validate at the protocol boundary so a direct parser caller is just
+  // as fail-closed as runNativeSession: invalid input never spawns a turn.
+  const safeImageItems = sanitizeNativeImageInputs(imageItems);
   let stdin;
   let buffer = "";
   let sessionId = threadId || null;
@@ -415,7 +469,7 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
       sessionId = id;
       events.push({ type: "native-session", threadId: id, resumed: Boolean(threadId) });
       if (cancelled) { fail("NATIVE_CANCELLED"); return; }
-      request(3, "turn/start", { threadId: id, model, input: [{ type: "text", text: prompt }] });
+      request(3, "turn/start", { threadId: id, model, input: [...(prompt ? [{ type: "text", text: prompt }] : []), ...(safeImageItems ?? [])] });
     } else if (m.id === 3) {
       const responseTurn = m.result?.turn?.id;
       if (typeof responseTurn !== "string" || !responseTurn || (turnId && turnId !== responseTurn)) { fail("NATIVE_PROTOCOL_ERROR"); return; }
@@ -492,10 +546,10 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
     }
   };
   return {
-    attach(stream) { stdin = stream; stdin.on?.("error", () => fail("NATIVE_PROTOCOL_ERROR")); request(1, "initialize", { clientInfo: { name: "vocatrya-native", version: "1" }, capabilities: { experimentalApi: false } }); },
+    attach(stream) { stdin = stream; stdin.on?.("error", () => fail("NATIVE_PROTOCOL_ERROR")); if (safeImageItems === null) { fail("NATIVE_IMAGE_INPUT_INVALID"); return; } request(1, "initialize", { clientInfo: { name: "vocatrya-native", version: "1" }, capabilities: { experimentalApi: false } }); },
     push(chunk) {
       buffer += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      if (buffer.length > 512 * 1024) fail("NATIVE_PROTOCOL_ERROR");
+      if (buffer.length > NATIVE_MAX_LINE_BUFFER_BYTES) fail("NATIVE_PROTOCOL_ERROR");
       let index;
       while (!terminal && (index = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
@@ -508,14 +562,16 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
   };
 }
 
-async function runNativeSession({ allowedVersions, expectedVersion, invocation, model, prompt, instructions, threadId, profileDir, signal, timeoutMs, onEvent, nativeMcp: rawNativeMcp, runner = runRuntimeCommand }) {
+async function runNativeSession({ allowedVersions, expectedVersion, invocation, model, prompt, instructions, threadId, profileDir, signal, timeoutMs, onEvent, nativeMcp: rawNativeMcp, images, runner = runRuntimeCommand }) {
   const nativeMcp = sanitizeNativeMcpConfig(rawNativeMcp);
   // The bridge is mandatory for native sessions — a missing or malformed
   // descriptor must fail the boundary, never silently degrade to no tools.
   if (!nativeMcp) return { ok: false, code: "NATIVE_BOUNDARY_NOT_READY" };
+  const imageItems = sanitizeNativeImageInputs(images);
+  if (!imageItems) return { ok: false, code: "NATIVE_IMAGE_INPUT_INVALID" };
   const catalogFile = path.join(invocation.cwd, "native-model-catalog.json");
   fs.writeFileSync(catalogFile, JSON.stringify(NATIVE_CATALOG));
-  const parser = createNativeSessionParser({ model, prompt, instructions, threadId, cwd: invocation.cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp });
+  const parser = createNativeSessionParser({ model, prompt, instructions, threadId, cwd: invocation.cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp, imageItems });
   const controller = new AbortController();
   let grace;
   const abort = () => { parser.interrupt(); grace = setTimeout(() => controller.abort(), 1500); };
@@ -540,4 +596,4 @@ async function runNativeSession({ allowedVersions, expectedVersion, invocation, 
   } finally { clearTimeout(grace); signal?.removeEventListener("abort", abort); }
 }
 
-module.exports = { NATIVE_MIN_VERSION, NATIVE_VERIFIED_VERSIONS, parseSemver, compareSemver, isNativeVersionVerified, isNativeVersionSupported, reportedCodexVersion, NATIVE_VERSION, NATIVE_MODELS, NATIVE_CONFIG, NATIVE_CONFIG_HASH, NATIVE_CATALOG, NATIVE_MCP_SERVER_KEY, NATIVE_MCP_TOKEN_ENV, nativeSessionReady, sanitizeWebSearchUrl, sanitizeNativeMcpConfig, normalizeWebSearchItem, createNativeSessionParser, runNativeSession };
+module.exports = { NATIVE_MIN_VERSION, NATIVE_VERIFIED_VERSIONS, parseSemver, compareSemver, isNativeVersionVerified, isNativeVersionSupported, reportedCodexVersion, NATIVE_VERSION, NATIVE_MODELS, NATIVE_CONFIG, NATIVE_CONFIG_HASH, NATIVE_CATALOG, NATIVE_MCP_SERVER_KEY, NATIVE_MCP_TOKEN_ENV, NATIVE_IMAGE_MAX_BYTES, NATIVE_IMAGE_MAX_PER_TURN, NATIVE_IMAGE_MAX_URL_CHARS, NATIVE_MAX_LINE_BUFFER_BYTES, nativeSessionReady, sanitizeWebSearchUrl, sanitizeNativeMcpConfig, sanitizeNativeImageInputs, normalizeWebSearchItem, createNativeSessionParser, runNativeSession };

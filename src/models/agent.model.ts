@@ -77,6 +77,40 @@ export function isAgentFilePart(part: unknown): part is AgentFilePart {
   );
 }
 
+// A user-attached image for a native Codex step (Step-4 1B contract). The
+// PERSISTED part is metadata only — name/mediaType/size, no bytes. On the
+// send wire only, `dataUrl` rides inside `data` as a transient field that
+// conversationRequest validates and strips before anything is written;
+// backups, D08 cross-role sync and history therefore can never carry image
+// bytes.
+export const AGENT_IMAGE_PART_TYPE = "data-image";
+
+export type AgentImagePartData = {
+  id: string;
+  name: string;
+  mediaType: "image/png" | "image/jpeg" | "image/webp";
+  size: number;
+  /** Wire-only base64 data URL; never persisted. */
+  dataUrl?: string;
+};
+
+export type AgentImagePart = {
+  type: typeof AGENT_IMAGE_PART_TYPE;
+  id?: string;
+  data: AgentImagePartData;
+};
+
+export function isAgentImagePart(part: unknown): part is AgentImagePart {
+  const candidate = part as AgentImagePart | undefined;
+  return (
+    !!candidate &&
+    candidate.type === AGENT_IMAGE_PART_TYPE &&
+    typeof candidate.data?.name === "string" &&
+    typeof candidate.data?.mediaType === "string" &&
+    typeof candidate.data?.size === "number"
+  );
+}
+
 export type AgentResolvedEntity = {
   id: string;
   label: string;

@@ -12,6 +12,16 @@ const newUserMessage = z.object({
     z.object({ type: z.literal("text"), text: z.string() }).strict(),
     z.object({ type: z.literal("data-paste"), data: z.object({ text: z.string(), chars: z.number().optional(), consumed: z.boolean().optional() }).passthrough() }).passthrough(),
     z.object({ type: z.literal("data-file"), data: z.object({ name: z.string(), text: z.string() }).passthrough() }).passthrough(),
+    // Step-4 1B image input: the wire part carries the base64 data URL as a
+    // transient field; admission validates + strips it so nothing persisted
+    // ever holds image bytes. `data` is strict — no other keys may ride in.
+    z.object({ type: z.literal("data-image"), id: z.string().min(1).max(128).optional(), data: z.object({
+      id: z.string().min(1).max(128),
+      name: z.string().min(1).max(255),
+      mediaType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+      size: z.number().int().positive(),
+      dataUrl: z.string().optional(),
+    }).strict() }).strict(),
   ])),
 }).strict();
 export const AgentChatRequestSchema = z.discriminatedUnion("operation", [

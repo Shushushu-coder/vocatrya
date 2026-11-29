@@ -243,6 +243,12 @@ export const APP_CONSTANTS = {
   AGENT_FILE_MAX_BYTES: 10 * 1024 * 1024,
   AGENT_FILE_MAX_PER_MESSAGE: 3,
   AGENT_FILE_MAX_EXTRACTED_CHARS: 50_000,
+  // Native-session image inputs (frozen Step-4 1B contract): raw bytes per
+  // image, images per user message, and the per-conversation cumulative
+  // byte ceiling enforced at admission.
+  AGENT_IMAGE_MAX_BYTES: 5 * 1024 * 1024,
+  AGENT_IMAGE_MAX_PER_MESSAGE: 4,
+  AGENT_IMAGE_MAX_CONVERSATION_BYTES: 20 * 1024 * 1024,
   // Ceiling on the resume text a get_resume result carries. A preprocessed
   // resume runs 3-6k chars; this is headroom, not a normal-case trim. It
   // rides in the model window on every later turn, so it is bounded.

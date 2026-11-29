@@ -31,6 +31,13 @@ const chat = {
   clearFileChips: vi.fn(() => {
     chat.fileChips = [];
   }),
+  // And for unsent image cards (Step-4 1B, native sessions only).
+  imageChips: [] as any[],
+  addImages: vi.fn(),
+  removeImageChip: vi.fn(),
+  clearImageChips: vi.fn(() => {
+    chat.imageChips = [];
+  }),
   context: { version: 1, items: [] as any[] },
   addContextItem: vi.fn(),
   removeContextItem: vi.fn(),
@@ -105,6 +112,7 @@ describe("AgentChatInput", () => {
     chat.composerNonce = 0;
     chat.pasteChip = undefined;
     chat.fileChips = [];
+    chat.imageChips = [];
     chat.context = { version: 1, items: [] };
     chat.conversationId = null;
     chat.identity = {
