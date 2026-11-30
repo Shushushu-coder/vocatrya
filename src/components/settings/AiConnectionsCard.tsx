@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { AiServiceSlot, useAiServicesLayout } from "./AiServicesLayout";
 import AiServiceIcon from "./AiServiceIcon";
@@ -8,7 +8,7 @@ import AiServiceListItem from "./AiServiceListItem";
 import SettingsDrawer from "./SettingsDrawer";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "../ui/dropdown-menu";
 import { Button } from "../ui/button";
-import { toastSuccess, toastError } from "@/lib/toast";
+import { toastSuccess, toastError, toastInfo } from "@/lib/toast";
 import { useConditionNotice } from "@/components/common/useConditionNotice";
 import { useI18n } from "@/i18n";
 import {
@@ -199,6 +199,7 @@ const ERROR_KEY: Record<string, string> = {
   RUNTIME_BROKEN: "settings.aiConnErrRuntimeBroken",
   RUNTIME_UPDATE_REQUIRED: "settings.aiConnErrRuntimeUpdateRequired",
   LOGIN_ALREADY_IN_PROGRESS: "settings.aiConnErrInProgress",
+  CONNECTION_BUSY: "settings.aiConnErrConnectionBusy",
   LOGIN_CANCELLED: "settings.aiConnErrLoginCancelled",
   LOGIN_TIMEOUT: "settings.aiConnErrLoginTimeout",
   LOGIN_FAILED: "settings.aiConnErrLoginFailed",
@@ -221,6 +222,14 @@ const ERROR_KEY: Record<string, string> = {
   BACKEND_UNAVAILABLE: "settings.aiConnErrBackendUnavailable",
 };
 
+// Settings sections unmount this card freely. These module-level snapshots
+// are the paint-now cache only; the main-process operation list and a server
+// refresh below remain the authoritative state and replace them immediately.
+let cachedRuntimeInfo: Partial<Record<BackendKind, RuntimeListEntry>> = {};
+let cachedRuntimeStates: Partial<Record<BackendKind, RuntimeState>> = {};
+let cachedConnections: ConnectionSummary[] | null = null;
+let cachedOperations: AiConnectionOperationSnapshot[] = [];
+
 /**
  * Consolidated account-login surface for the ACCOUNT_LOGIN runtimes.
  * Renders only inside the desktop shell — without the vocatryaAi preload
@@ -236,10 +245,10 @@ function AiConnectionsCard() {
   );
   const [runtimeInfo, setRuntimeInfo] = useState<
     Partial<Record<BackendKind, RuntimeListEntry>>
-  >({});
+  >(cachedRuntimeInfo);
   const [runtimeStates, setRuntimeStates] = useState<
     Partial<Record<BackendKind, RuntimeState>>
-  >({});
+  >(cachedRuntimeStates);
   const [installInfo, setInstallInfo] = useState<
     Partial<Record<BackendKind, InstallMethod[]>>
   >({});
@@ -258,25 +267,41 @@ function AiConnectionsCard() {
   const [applyOutcome, setApplyOutcome] = useState<
     Partial<Record<BackendKind, { ok: boolean; text: string }>>
   >({});
-  const [connections, setConnections] = useState<ConnectionSummary[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [pendingTicket, setPendingTicket] = useState<string | null>(null);
+  const [connections, setConnections] = useState<ConnectionSummary[]>(
+    cachedConnections ?? [],
+  );
+  const [operations, setOperations] = useState<AiConnectionOperationSnapshot[]>(
+    cachedOperations,
+  );
+  const [busyByBackend, setBusyByBackend] = useState<
+    Partial<Record<BackendKind, string>>
+  >({});
+  const [pendingTickets, setPendingTickets] = useState<
+    Partial<Record<BackendKind, string>>
+  >({});
   const [oauthUrl, setOauthUrl] = useState<string | null>(null);
+  const opSeqRef = useRef(0);
+  const inFlightByBackendRef = useRef<
+    Partial<Record<BackendKind, { key: string; seq: number }>>
+  >({});
   const [models, setModels] = useState<Record<string, ModelEntry[]>>({});
   const [smokeText, setSmokeText] = useState<Record<string, string>>({});
 
-  // null until the first successful listAiConnections read.
-  const [connectionsChecked, setConnectionsChecked] = useState(false);
+  // false until the first successful listAiConnections read unless a module
+  // snapshot already survived an earlier mount of this settings section.
+  const [connectionsChecked, setConnectionsChecked] = useState(
+    cachedConnections !== null,
+  );
 
   const refresh = useCallback(async () => {
     const result = await listAiConnections();
     if (result.success && result.data) {
       setConnectionsChecked(true);
-      setConnections(
-        result.data.filter((c) =>
-          ACCOUNT_LOGIN_BACKENDS.some((b) => b.backendKind === c.backendKind),
-        ),
+      const filtered = result.data.filter((c) =>
+        ACCOUNT_LOGIN_BACKENDS.some((b) => b.backendKind === c.backendKind),
       );
+      cachedConnections = filtered;
+      setConnections(filtered);
     }
   }, []);
 
@@ -392,6 +417,7 @@ function AiConnectionsCard() {
             };
           }
         }
+        cachedRuntimeInfo = next;
         setRuntimeInfo(next);
       })
       .catch(() => undefined);
@@ -399,10 +425,14 @@ function AiConnectionsCard() {
       void window.vocatryaRuntime
         ?.detect(backend.backendKind)
         .then((status) => {
-          setRuntimeStates((prev) => ({
-            ...prev,
-            [backend.backendKind]: toRuntimeState(status),
-          }));
+          setRuntimeStates((prev) => {
+            const next = {
+              ...prev,
+              [backend.backendKind]: toRuntimeState(status),
+            };
+            cachedRuntimeStates = next;
+            return next;
+          });
           // Install metadata is fetched only when the runtime state needs
           // it — a READY runtime never pays for it.
           if (status.state === "NOT_INSTALLED" || status.state === "BROKEN") {
@@ -456,6 +486,29 @@ function AiConnectionsCard() {
     return () => unsubscribe?.();
   }, []);
 
+  useEffect(() => {
+    const ai = window.vocatryaAi;
+    if (!ai) return;
+    let disposed = false;
+    const applyOperations = (next: AiConnectionOperationSnapshot[]) => {
+      cachedOperations = next;
+      if (!disposed) setOperations(next);
+      if (!next.some((op) => op.operation === "login" || op.operation === "reconnect")) {
+        setOauthUrl(null);
+      }
+    };
+    if (typeof ai.getOperations === "function") {
+      void ai.getOperations().then(applyOperations).catch(() => undefined);
+    } else {
+      applyOperations([]);
+    }
+    const unsubscribe = ai.onOperationState?.(applyOperations);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, []);
+
   const mintTicket = useCallback(
     async (
       operation: string,
@@ -478,6 +531,43 @@ function AiConnectionsCard() {
     [t],
   );
 
+  const beginLocalOperation = useCallback(
+    (backendKind: BackendKind, key: string) => {
+      // Synchronous per-backend reentrancy lock: React has not necessarily
+      // painted the disabled button yet when a fast second click arrives,
+      // while unrelated runtimes stay interactive.
+      if (inFlightByBackendRef.current[backendKind]) return null;
+      const seq = ++opSeqRef.current;
+      inFlightByBackendRef.current[backendKind] = { key, seq };
+      setBusyByBackend((prev) => ({ ...prev, [backendKind]: key }));
+      return seq;
+    },
+    [],
+  );
+
+  const finishLocalOperation = useCallback(
+    (backendKind: BackendKind, key: string, seq: number) => {
+      const current = inFlightByBackendRef.current[backendKind];
+      if (!current || current.seq !== seq || current.key !== key) return;
+      delete inFlightByBackendRef.current[backendKind];
+      setBusyByBackend((prev) => {
+        const next = { ...prev };
+        delete next[backendKind];
+        return next;
+      });
+      setPendingTickets((prev) => {
+        if (!(backendKind in prev)) return prev;
+        const next = { ...prev };
+        delete next[backendKind];
+        return next;
+      });
+      if (Object.keys(inFlightByBackendRef.current).length === 0) {
+        setOauthUrl(null);
+      }
+    },
+    [],
+  );
+
   const connect = useCallback(
     async (
       backend: (typeof ACCOUNT_LOGIN_BACKENDS)[number],
@@ -485,39 +575,54 @@ function AiConnectionsCard() {
     ) => {
       const ai = window.vocatryaAi;
       if (!ai) return;
-      const ticket = await mintTicket(
-        "login",
-        backend.backendKind,
-        undefined,
-        accountProvider,
-      );
-      if (!ticket) return;
-      setPendingTicket(ticket);
-      setBusy(`connect:${backend.backendKind}`);
+      const key = `connect:${backend.backendKind}`;
+      const seq = beginLocalOperation(backend.backendKind, key);
+      if (seq === null) return;
       try {
+        const ticket = await mintTicket(
+          "login",
+          backend.backendKind,
+          undefined,
+          accountProvider,
+        );
+        if (
+          !ticket ||
+          inFlightByBackendRef.current[backend.backendKind]?.seq !== seq
+        ) {
+          return;
+        }
+        setPendingTickets((prev) => ({ ...prev, [backend.backendKind]: ticket }));
         const result = await ai.startLogin({
           backendKind: backend.backendKind,
           ticket,
         });
+        if (inFlightByBackendRef.current[backend.backendKind]?.seq !== seq) return;
         if (result.ok) {
           toastSuccess(t("settings.aiConnConnected"));
           await refresh();
+        } else if (result.code === "LOGIN_CANCELLED") {
+          toastInfo(t("settings.aiConnLoginCancelledNotice"));
         } else {
           toastError(errorMessage(result.code));
         }
       } finally {
-        setBusy(null);
-        setPendingTicket(null);
-        setOauthUrl(null);
+        finishLocalOperation(backend.backendKind, key, seq);
       }
     },
-    [mintTicket, refresh, errorMessage, t],
+    [beginLocalOperation, finishLocalOperation, mintTicket, refresh, errorMessage, t],
   );
 
-  const cancelLogin = useCallback(async () => {
-    if (!pendingTicket) return;
-    await window.vocatryaAi?.cancelOperation({ ticket: pendingTicket });
-  }, [pendingTicket]);
+  const cancelLogin = useCallback(
+    async ({ backendKind, connectionId }: { backendKind?: BackendKind; connectionId?: string } = {}) => {
+      const ticket = backendKind ? pendingTickets[backendKind] : undefined;
+      await window.vocatryaAi?.cancelOperation({
+        ticket: ticket ?? undefined,
+        backendKind,
+        connectionId,
+      });
+    },
+    [pendingTickets],
+  );
 
   const runConnectionOp = useCallback(
     async (
@@ -527,56 +632,76 @@ function AiConnectionsCard() {
     ) => {
       const ai = window.vocatryaAi;
       if (!ai) return;
-      const ticket = await mintTicket(operation, backendKind, connectionId);
-      if (!ticket) return;
-      setBusy(`${operation}:${connectionId}`);
+      const key = `${operation}:${connectionId}`;
+      const seq = beginLocalOperation(backendKind, key);
+      if (seq === null) return;
       try {
+        const ticket = await mintTicket(operation, backendKind, connectionId);
+        if (!ticket || inFlightByBackendRef.current[backendKind]?.seq !== seq) {
+          return;
+        }
+        if (operation === "reconnect") {
+          setPendingTickets((prev) => ({ ...prev, [backendKind]: ticket }));
+        }
         const result = await ai[operation]({ connectionId, ticket });
+        if (inFlightByBackendRef.current[backendKind]?.seq !== seq) return;
         if (result.ok) {
           toastSuccess(t(OP_DONE_KEY[operation]));
           await refresh();
+        } else if (result.code === "LOGIN_CANCELLED") {
+          toastInfo(t("settings.aiConnLoginCancelledNotice"));
+          if (result.connection) await refresh();
         } else {
           toastError(errorMessage(result.code));
           if (result.connection) await refresh();
         }
       } finally {
-        setBusy(null);
-        if (operation === "reconnect") setOauthUrl(null);
+        finishLocalOperation(backendKind, key, seq);
       }
     },
-    [mintTicket, refresh, errorMessage, t],
+    [beginLocalOperation, finishLocalOperation, mintTicket, refresh, errorMessage, t],
   );
 
   const loadModels = useCallback(
     async (connectionId: string, backendKind: BackendKind) => {
       const ai = window.vocatryaAi;
       if (!ai) return;
-      const ticket = await mintTicket("listModels", backendKind, connectionId);
-      if (!ticket) return;
-      setBusy(`models:${connectionId}`);
+      const key = `models:${connectionId}`;
+      const seq = beginLocalOperation(backendKind, key);
+      if (seq === null) return;
       try {
+        const ticket = await mintTicket("listModels", backendKind, connectionId);
+        if (!ticket || inFlightByBackendRef.current[backendKind]?.seq !== seq) {
+          return;
+        }
         const result = await ai.listModels({ connectionId, ticket });
+        if (inFlightByBackendRef.current[backendKind]?.seq !== seq) return;
         if (result.ok && result.models) {
           setModels((prev) => ({ ...prev, [connectionId]: result.models! }));
         } else {
           toastError(errorMessage(result.code));
         }
       } finally {
-        setBusy(null);
+        finishLocalOperation(backendKind, key, seq);
       }
     },
-    [mintTicket, errorMessage],
+    [beginLocalOperation, finishLocalOperation, mintTicket, errorMessage],
   );
 
   const runSmoke = useCallback(
     async (connectionId: string, backendKind: BackendKind) => {
       const ai = window.vocatryaAi;
       if (!ai) return;
-      const ticket = await mintTicket("smoke", backendKind, connectionId);
-      if (!ticket) return;
-      setBusy(`smoke:${connectionId}`);
+      const key = `smoke:${connectionId}`;
+      const seq = beginLocalOperation(backendKind, key);
+      if (seq === null) return;
       try {
+        const ticket = await mintTicket("smoke", backendKind, connectionId);
+        if (!ticket || inFlightByBackendRef.current[backendKind]?.seq !== seq) {
+          return;
+        }
         const result = await ai.runSmoke({ connectionId, ticket });
+        if (inFlightByBackendRef.current[backendKind]?.seq !== seq) return;
         if (result.ok && result.matched) {
           toastSuccess(t("settings.aiConnSmokePassed"));
           setSmokeText((prev) => ({ ...prev, [connectionId]: result.text! }));
@@ -584,10 +709,10 @@ function AiConnectionsCard() {
           toastError(errorMessage(result.code ?? "INFERENCE_FAILED"));
         }
       } finally {
-        setBusy(null);
+        finishLocalOperation(backendKind, key, seq);
       }
     },
-    [mintTicket, errorMessage, t],
+    [beginLocalOperation, finishLocalOperation, mintTicket, errorMessage, t],
   );
 
   if (!bridgeAvailable) return integrated ? (
@@ -615,15 +740,49 @@ function AiConnectionsCard() {
           (c) => c.backendKind === backend.backendKind,
         );
         const runtimeName = runtime?.displayName ?? backend.backendKind;
-        const isConnecting = busy === `connect:${backend.backendKind}`;
-        // A reconnect runs the same login process and can surface the same
-        // authorize URL / console hint — the oauthUrl block and the
-        // VISIBLE_CONSOLE hint must not hide just because busy is
-        // `reconnect:<id>` rather than `connect:<kind>`.
+        const backendBusy = busyByBackend[backend.backendKind] ?? null;
+        const backendHasRemoteOp = operations.some(
+          (op) =>
+            op.backendKind === backend.backendKind ||
+            (op.connectionId !== null &&
+              backendConnections.some((c) => c.id === op.connectionId)),
+        );
+        const backendActionLocked = backendBusy !== null || backendHasRemoteOp;
+        const connectOperation = operations.find(
+          (op) => op.operation === "login" && op.backendKind === backend.backendKind,
+        );
+        const reconnectOperations = operations.filter(
+          (op) =>
+            op.operation === "reconnect" &&
+            (op.backendKind === backend.backendKind ||
+              backendConnections.some((c) => c.id === op.connectionId)),
+        );
+        const isConnecting =
+          backendBusy === `connect:${backend.backendKind}` ||
+          Boolean(connectOperation);
         const isReconnecting = backendConnections.some(
-          (c) => busy === `reconnect:${c.id}`,
+          (c) =>
+            backendBusy === `reconnect:${c.id}` ||
+            reconnectOperations.some((op) => op.connectionId === c.id),
         );
         const loginInFlight = isConnecting || isReconnecting;
+        const loginOperation = connectOperation ?? reconnectOperations[0] ?? null;
+        const activeOAuthUrl = loginOperation
+          ? loginOperation.oauthUrl
+          : loginInFlight
+            ? oauthUrl
+            : null;
+        const loginPhaseKey = !loginOperation
+          ? "settings.aiConnLoginStarting"
+          : loginOperation.phase === "verifying"
+            ? "settings.aiConnVerifying"
+            : loginOperation.phase === "waiting_console"
+              ? "settings.aiConnConsoleLoginHint"
+              : loginOperation.browserOpened
+                ? "settings.aiConnBrowserOpened"
+                : loginOperation.phase === "waiting_browser"
+                  ? "settings.aiConnWaitingBrowser"
+                  : "settings.aiConnLoginStarting";
         const update = updateChecks[backend.backendKind];
         const updateChecking = updateBusy[backend.backendKind] === true;
         const updateFailed = updateIpcFailed[backend.backendKind] === true;
@@ -1005,15 +1164,12 @@ function AiConnectionsCard() {
 
             <div className="flex flex-wrap items-center gap-2">
               {isConnecting ? (
-                <>
-                  <Button variant="outline" onClick={cancelLogin}>
-                    {t("settings.aiConnCancelLogin")}
-                  </Button>
-                  <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    {t("settings.aiConnLoginInProgress")}
-                  </span>
-                </>
+                <Button
+                  variant="outline"
+                  onClick={() => void cancelLogin({ backendKind: backend.backendKind })}
+                >
+                  {t("settings.aiConnCancelLogin")}
+                </Button>
               ) : (
                 // A connect button always mints a NEW connection row — an
                 // existing row for the same account provider already covers
@@ -1029,7 +1185,7 @@ function AiConnectionsCard() {
                       key={option.accountProvider}
                       onClick={() => connect(backend, option.accountProvider)}
                       disabled={
-                        busy !== null || runtimeState?.state !== "READY"
+                        backendActionLocked || runtimeState?.state !== "READY"
                       }
                     >
                       {t(option.connectLabelKey)}
@@ -1043,24 +1199,40 @@ function AiConnectionsCard() {
                 visible console window tell the user where to look. */}
             {loginInFlight &&
               runtime?.capabilities.login.interaction ===
-                "VISIBLE_CONSOLE" && (
+                "VISIBLE_CONSOLE" &&
+              loginPhaseKey !== "settings.aiConnConsoleLoginHint" && (
                 <p className="text-sm text-muted-foreground">
                   {t("settings.aiConnConsoleLoginHint")}
                 </p>
               )}
 
-            {loginInFlight && oauthUrl && (
-              <div className="rounded-md border p-2 text-sm space-y-1">
-                <p className="text-muted-foreground">
-                  {t("settings.aiConnOAuthHint")}
+            {loginInFlight && (
+              <div className="rounded-md border p-2 text-sm space-y-2" data-testid="login-progress">
+                <p className="flex items-center gap-2 text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  {t(loginPhaseKey)}
                 </p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => window.open(oauthUrl, "_blank", "noopener")}
-                >
-                  {t("settings.aiConnOpenAuthPage")}
-                </Button>
+                {activeOAuthUrl && (
+                  <>
+                    <p className="break-all text-xs text-muted-foreground">{activeOAuthUrl}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => window.open(activeOAuthUrl, "_blank", "noopener")}
+                      >
+                        {t("settings.aiConnOpenAuthPage")}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void navigator.clipboard?.writeText(activeOAuthUrl)}
+                      >
+                        {t("settings.aiConnCopyAuthLink")}
+                      </Button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -1111,7 +1283,7 @@ function AiConnectionsCard() {
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={backendActionLocked}
                         onClick={() =>
                           runConnectionOp(
                             connection.id,
@@ -1120,15 +1292,31 @@ function AiConnectionsCard() {
                           )
                         }
                       >
-                        {busy === `reconnect:${connection.id}` && (
+                        {(backendBusy === `reconnect:${connection.id}` ||
+                          reconnectOperations.some((op) => op.connectionId === connection.id)) && (
                           <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                         )}
                         {t("settings.aiConnReconnect")}
                       </Button>
+                      {(backendBusy === `reconnect:${connection.id}` ||
+                        reconnectOperations.some((op) => op.connectionId === connection.id)) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            void cancelLogin({
+                              backendKind: backend.backendKind,
+                              connectionId: connection.id,
+                            })
+                          }
+                        >
+                          {t("settings.aiConnCancelLogin")}
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={backendActionLocked}
                         onClick={() =>
                           runConnectionOp(
                             connection.id,
@@ -1142,7 +1330,7 @@ function AiConnectionsCard() {
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={backendActionLocked}
                         onClick={() =>
                           runConnectionOp(
                             connection.id,
@@ -1151,7 +1339,7 @@ function AiConnectionsCard() {
                           )
                         }
                       >
-                        {busy === `verify:${connection.id}` ? (
+                        {backendBusy === `verify:${connection.id}` ? (
                           <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                         ) : (
                           <RefreshCw className="mr-1 h-3 w-3" />
@@ -1161,12 +1349,12 @@ function AiConnectionsCard() {
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={backendActionLocked}
                         onClick={() =>
                           loadModels(connection.id, backend.backendKind)
                         }
                       >
-                        {busy === `models:${connection.id}` && (
+                        {backendBusy === `models:${connection.id}` && (
                           <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                         )}
                         {t("settings.aiConnViewModels")}
@@ -1175,13 +1363,13 @@ function AiConnectionsCard() {
                         variant="ghost"
                         size="sm"
                         disabled={
-                          busy !== null || connection.status !== "CONNECTED"
+                          backendActionLocked || connection.status !== "CONNECTED"
                         }
                         onClick={() =>
                           runSmoke(connection.id, backend.backendKind)
                         }
                       >
-                        {busy === `smoke:${connection.id}` && (
+                        {backendBusy === `smoke:${connection.id}` && (
                           <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                         )}
                         {t("settings.aiConnRunSmoke")}
@@ -1209,7 +1397,7 @@ function AiConnectionsCard() {
           </section>
         );
         return (
-          <AiServiceSlot key={backend.backendKind} placement={backendConnections.length > 0 || isConnecting ? "account-connected" : "account-available"}>
+          <AiServiceSlot key={backend.backendKind} placement={backendConnections.length > 0 ? "account-connected" : "account-available"}>
             {compact ? <>
               <AiServiceListItem
                 icon={<AiServiceIcon name={backend.providerLabel} />}
@@ -1217,12 +1405,12 @@ function AiConnectionsCard() {
                 description={runtimeState?.state === "READY" ? runtimeName : runtimeState ? t(RUNTIME_STATE_KEY[runtimeState.state] ?? "settings.aiConnStatusError") : t("settings.checking")}
                 onDetails={() => setDetailBackend(backend.backendKind)}
                 action={backend.accountOptions.length === 1 ? (
-                  <Button size="sm" variant="secondary" className="h-8 rounded-full px-3 text-xs" aria-label={t(backend.accountOptions[0].connectLabelKey)} disabled={busy !== null || runtimeState?.state !== "READY"} onClick={() => { setDetailBackend(null); void connect(backend, backend.accountOptions[0].accountProvider); }}>
+                  <Button size="sm" variant="secondary" className="h-8 rounded-full px-3 text-xs" aria-label={t(backend.accountOptions[0].connectLabelKey)} disabled={backendActionLocked || runtimeState?.state !== "READY"} onClick={() => { setDetailBackend(null); void connect(backend, backend.accountOptions[0].accountProvider); }}>
                     {t("settings.aiServicesConnect")}
                   </Button>
                 ) : (
                   <DropdownMenu>
-                    <DropdownMenuTrigger asChild><Button size="sm" variant="secondary" className="h-8 rounded-full px-3 text-xs" disabled={busy !== null || runtimeState?.state !== "READY"}>{t("settings.aiServicesConnect")}</Button></DropdownMenuTrigger>
+                    <DropdownMenuTrigger asChild><Button size="sm" variant="secondary" className="h-8 rounded-full px-3 text-xs" disabled={backendActionLocked || runtimeState?.state !== "READY"}>{t("settings.aiServicesConnect")}</Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end">{backend.accountOptions.map(option => <DropdownMenuItem key={option.accountProvider} onSelect={() => { setDetailBackend(null); void connect(backend, option.accountProvider); }}>{t(option.connectLabelKey)}</DropdownMenuItem>)}</DropdownMenuContent>
                   </DropdownMenu>
                 )}

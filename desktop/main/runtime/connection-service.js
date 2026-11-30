@@ -39,6 +39,7 @@ const { AUTH_PROBE_TIMEOUT_MS } = require("./auth-probe");
 const {
   getAccountRuntimeCapabilities,
   streamingRuntimeVersionMatches,
+  LOGIN_INTERACTIONS,
 } = require("./capabilities");
 const { getCapabilityCache } = require("./runtime-capability-cache");
 const { runRuntimeCapabilityProbe } = require("./runtime-capability-probe");
@@ -86,6 +87,7 @@ const CONNECTION_OP_CODES = Object.freeze({
   RUNTIME_BROKEN: "RUNTIME_BROKEN",
   RUNTIME_UPDATE_REQUIRED: "RUNTIME_UPDATE_REQUIRED",
   LOGIN_ALREADY_IN_PROGRESS: "LOGIN_ALREADY_IN_PROGRESS",
+  CONNECTION_BUSY: "CONNECTION_BUSY",
   LOGIN_CANCELLED: "LOGIN_CANCELLED",
   LOGIN_TIMEOUT: "LOGIN_TIMEOUT",
   LOGIN_FAILED: "LOGIN_FAILED",
@@ -181,15 +183,120 @@ function createConnectionService({
 
   const fail = (code, extra) => ({ ok: false, code, ...(extra || {}) });
 
-  function acquire(keys) {
+  // Renderer-visible operation state is owned here, not in the component
+  // tree. Several guard keys can point at one logical operation (notably
+  // reconnect: conn:<id> + ticket:<t> + <runtime>:login), so the map still
+  // stores controllers while this registry carries the shared metadata,
+  // key ownership, and a completion promise used by login preemption.
+  const PUBLIC_OPERATION_TYPES = new Set([
+    "login",
+    "reconnect",
+    "disconnect",
+    "verify",
+    "listModels",
+    "smoke",
+  ]);
+  const operationRecords = new Map(); // operation id -> record
+  const operationByController = new Map(); // AbortController -> record
+  let nextOperationId = 1;
+
+  function isPublicOperation(record) {
+    return Boolean(record && PUBLIC_OPERATION_TYPES.has(record.operation));
+  }
+
+  function snapshotOperation(record) {
+    return {
+      backendKind: record.backendKind ?? null,
+      accountProvider: record.accountProvider ?? null,
+      connectionId: record.connectionId ?? null,
+      operation: record.operation,
+      phase: record.phase,
+      startedAt: record.startedAt,
+      oauthUrl: record.oauthUrl ?? null,
+      browserOpened: record.browserOpened === true,
+    };
+  }
+
+  function listOperations() {
+    return [...operationRecords.values()]
+      .filter(isPublicOperation)
+      .map(snapshotOperation);
+  }
+
+  function emitOperationState() {
+    if (typeof deps.notifyOperationState !== "function") return;
+    try {
+      deps.notifyOperationState(listOperations());
+    } catch {
+      // State notification is observability only; it must never break the op.
+    }
+  }
+
+  function updateOperation(controller, patch) {
+    const record = operationByController.get(controller);
+    if (!record) return;
+    Object.assign(record, patch);
+    if (isPublicOperation(record)) emitOperationState();
+  }
+
+  function finishOperationRecord(record) {
+    if (!record || record.finished) return;
+    record.finished = true;
+    operationRecords.delete(record.id);
+    operationByController.delete(record.controller);
+    record.finish();
+    if (isPublicOperation(record)) emitOperationState();
+  }
+
+  function acquire(keys, meta = {}, existingController = null) {
+    const controller = existingController || new AbortController();
     for (const key of keys) {
-      if (activeOps.has(key)) return null;
-      if (key.startsWith("conn:") && (execCounts.get(key.slice(5)) ?? 0) > 0) {
+      const active = activeOps.get(key);
+      if (active && active !== controller) return null;
+      if (
+        active !== controller &&
+        key.startsWith("conn:") &&
+        (execCounts.get(key.slice(5)) ?? 0) > 0
+      ) {
         return null;
       }
     }
-    const controller = new AbortController();
-    for (const key of keys) activeOps.set(key, controller);
+    let record = operationByController.get(controller);
+    if (!record) {
+      record = {
+        id: nextOperationId++,
+        controller,
+        keys: new Set(),
+        operation: meta.operation || "internal",
+        backendKind: meta.backendKind ?? null,
+        accountProvider: meta.accountProvider ?? null,
+        connectionId: meta.connectionId ?? null,
+        phase: meta.phase || "starting",
+        startedAt: new Date().toISOString(),
+        oauthUrl: null,
+        browserOpened: false,
+        finished: false,
+      };
+      record.done = new Promise((resolve) => {
+        record.finish = resolve;
+      });
+      operationRecords.set(record.id, record);
+      operationByController.set(controller, record);
+    } else {
+      if (meta.backendKind !== undefined) record.backendKind = meta.backendKind;
+      if (meta.accountProvider !== undefined) {
+        record.accountProvider = meta.accountProvider;
+      }
+      if (meta.connectionId !== undefined) record.connectionId = meta.connectionId;
+      if (meta.operation && record.operation === "internal") {
+        record.operation = meta.operation;
+      }
+    }
+    for (const key of keys) {
+      activeOps.set(key, controller);
+      record.keys.add(key);
+    }
+    if (isPublicOperation(record)) emitOperationState();
     return controller;
   }
 
@@ -204,7 +311,79 @@ function createConnectionService({
   }
 
   function release(keys) {
-    for (const key of keys) activeOps.delete(key);
+    const controllers = new Set();
+    for (const key of keys) {
+      const controller = activeOps.get(key);
+      if (controller) controllers.add(controller);
+      activeOps.delete(key);
+    }
+    for (const controller of controllers) {
+      const record = operationByController.get(controller);
+      if (!record) continue;
+      for (const key of keys) record.keys.delete(key);
+      if (record.keys.size === 0) finishOperationRecord(record);
+    }
+  }
+
+  function inspectOperationConflicts(keys, ignoreController = null) {
+    const recordsByController = new Map();
+    let execBusy = false;
+    for (const key of keys) {
+      const controller = activeOps.get(key);
+      if (controller && controller !== ignoreController) {
+        const record = operationByController.get(controller);
+        if (record) recordsByController.set(controller, record);
+      }
+      if (key.startsWith("conn:") && (execCounts.get(key.slice(5)) ?? 0) > 0) {
+        execBusy = true;
+      }
+    }
+    return { records: [...recordsByController.values()], execBusy };
+  }
+
+  function isLoginLikeOperation(record) {
+    return record?.operation === "login" || record?.operation === "reconnect";
+  }
+
+  // Once the vendor process has exited the flow is in the bounded
+  // verification/completion tail; preempting there buys nothing and can
+  // discard an otherwise successful auth. Waiting-user phases are the
+  // deadlock-prone part and are always preemptible by a fresh ticketed login.
+  function isPreemptibleLoginOperation(record) {
+    return isLoginLikeOperation(record) && record.phase !== "verifying";
+  }
+
+  async function preemptOperations(records) {
+    const unique = [...new Set(records)].filter(
+      (record) => record && !record.finished,
+    );
+    for (const record of unique) record.controller.abort();
+    await Promise.allSettled(unique.map((record) => record.done));
+  }
+
+  // Preemption is only entered after the new ticket has already resolved.
+  // A fresh login therefore never sacrifices an older flow for an invalid
+  // or mistargeted request, while a valid retry can always clear a dead
+  // browser/console wait instead of being locked out for ten minutes.
+  async function acquireWithLoginPreemption(keys, meta = {}, existingController = null) {
+    for (;;) {
+      const controller = acquire(keys, meta, existingController);
+      if (controller) return { controller };
+      const conflicts = inspectOperationConflicts(keys, existingController);
+      const nonLogin = conflicts.records.filter(
+        (record) => !isLoginLikeOperation(record),
+      );
+      if (conflicts.execBusy || nonLogin.length > 0) {
+        return { error: fail(CONNECTION_OP_CODES.CONNECTION_BUSY) };
+      }
+      const settledTail = conflicts.records.filter(
+        (record) => !isPreemptibleLoginOperation(record),
+      );
+      if (settledTail.length > 0 || conflicts.records.length === 0) {
+        return { error: fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS) };
+      }
+      await preemptOperations(conflicts.records);
+    }
   }
 
   function adapterFor(backendKind) {
@@ -449,37 +628,63 @@ function createConnectionService({
   // output stream and it is forwarded to the renderer via
   // deps.notifyOAuthUrl — the URL is the official authorization entry
   // point, not credential material, and it is never written to diag/logs.
-  async function runLoginProcess(adapter, executable, profileDir, signal) {
+  async function runLoginProcess(adapter, executable, profileDir, controller) {
     const invocation = adapter.buildLoginInvocation({
       executablePath: executable,
       profileDir,
       baseEnv: deps.env,
+    });
+    const interaction = getAccountRuntimeCapabilities(adapter.backendKind)?.login?.interaction;
+    updateOperation(controller, {
+      phase:
+        interaction === LOGIN_INTERACTIONS.VISIBLE_CONSOLE
+          ? "waiting_console"
+          : "waiting_browser",
     });
     let loginOutputBuffer = "";
     let urlSent = false;
     // Some CLIs print the authorize URL on stdout, others on stderr
     // (`grok login`); both streams feed the same bounded buffer.
     const observeChunk =
-      typeof adapter.extractLoginUrl === "function" &&
-      typeof deps.notifyOAuthUrl === "function"
+      typeof adapter.extractLoginUrl === "function"
         ? (chunk) => {
             if (urlSent || loginOutputBuffer.length > 64 * 1024) return;
             loginOutputBuffer += chunk;
             const url = adapter.extractLoginUrl(loginOutputBuffer);
             if (url) {
               urlSent = true;
-              deps.notifyOAuthUrl({
-                backendKind: adapter.backendKind,
-                accountProvider: adapter.accountProvider,
-                url,
+              let browserOpened = false;
+              if (typeof deps.openOAuthUrl === "function") {
+                try {
+                  browserOpened =
+                    deps.openOAuthUrl({
+                      backendKind: adapter.backendKind,
+                      accountProvider: adapter.accountProvider,
+                      url,
+                    }) === true;
+                } catch {
+                  browserOpened = false;
+                }
+              }
+              updateOperation(controller, {
+                phase: "waiting_browser",
+                oauthUrl: url,
+                browserOpened,
               });
+              if (typeof deps.notifyOAuthUrl === "function") {
+                deps.notifyOAuthUrl({
+                  backendKind: adapter.backendKind,
+                  accountProvider: adapter.accountProvider,
+                  url,
+                });
+              }
             }
           }
         : undefined;
     return runner({
       ...invocation,
       timeoutMs: loginTimeoutMs,
-      signal,
+      signal: controller.signal,
       sanitize: true,
       onStdout: observeChunk,
       onStderr: observeChunk,
@@ -506,49 +711,66 @@ function createConnectionService({
     if (!baseAdapter) {
       return fail(CONNECTION_OP_CODES.UNSUPPORTED_BACKEND);
     }
-    const guardKeys = [baseAdapter.loginGuardKey, `ticket:${ticket}`];
-    const controller = acquire(guardKeys);
-    if (!controller) {
-      return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
+
+    // The ticket is the authorization proof for preemption. Resolve and
+    // validate it before touching any older browser wait: an unticketed or
+    // mistargeted request can never kill a legitimate login, while a valid
+    // retry is not locked out for ten minutes by a dead one.
+    const resolved = await resolveOperation(ticket, "login");
+    if (resolved.error) return resolved.error;
+    if (resolved.resolved.backendKind !== baseAdapter.backendKind) {
+      return fail(CONNECTION_OP_CODES.UNSUPPORTED_BACKEND);
     }
+    // The provider-bound adapter — for multi-provider runtimes this is
+    // the only object carrying provider-specific command knowledge.
+    const adapter = resolved.adapter;
+
+    // An org/device managed policy that forces a non-Claude.ai login
+    // method is surfaced, never circumvented.
+    const policy = adapter.checkLoginPolicy?.({
+      platform: deps.platform || process.platform,
+      env: deps.env || process.env,
+      existsSyncImpl: deps.existsSyncImpl || fs.existsSync,
+      readFileSyncImpl: deps.readFileSyncImpl || fs.readFileSync,
+    });
+    if (policy && policy.restricted) {
+      diag({
+        operation: "login",
+        code: CONNECTION_OP_CODES.PROVIDER_POLICY_RESTRICTED,
+        forcedLoginMethod: policy.forcedLoginMethod,
+      });
+      return fail(CONNECTION_OP_CODES.PROVIDER_POLICY_RESTRICTED);
+    }
+
+    const runtime = resolveRuntime(adapter);
+    if (runtime.error) return runtime.error;
+
+    const guardKeys = [baseAdapter.loginGuardKey, `ticket:${ticket}`];
+    const acquired = await acquireWithLoginPreemption(guardKeys, {
+      operation: "login",
+      backendKind: adapter.backendKind,
+      accountProvider: adapter.accountProvider ?? resolved.resolved.accountProvider ?? null,
+      phase: "starting",
+    });
+    if (acquired.error) return acquired.error;
+    const controller = acquired.controller;
     let pendingProfile = null;
     try {
-      const resolved = await resolveOperation(ticket, "login");
-      if (resolved.error) return resolved.error;
-      if (resolved.resolved.backendKind !== baseAdapter.backendKind) {
-        return fail(CONNECTION_OP_CODES.UNSUPPORTED_BACKEND);
+      // The preemption await can yield before the older operation has even
+      // spawned. If this controller was itself aborted in that race, never
+      // launch a child whose abort listener would miss the already-fired
+      // signal.
+      if (controller.signal.aborted) {
+        return fail(CONNECTION_OP_CODES.LOGIN_CANCELLED);
       }
-      // The provider-bound adapter — for multi-provider runtimes this is
-      // the only object carrying provider-specific command knowledge.
-      const adapter = resolved.adapter;
-
-      // An org/device managed policy that forces a non-Claude.ai login
-      // method is surfaced, never circumvented.
-      const policy = adapter.checkLoginPolicy?.({
-        platform: deps.platform || process.platform,
-        env: deps.env || process.env,
-        existsSyncImpl: deps.existsSyncImpl || fs.existsSync,
-        readFileSyncImpl: deps.readFileSyncImpl || fs.readFileSync,
-      });
-      if (policy && policy.restricted) {
-        diag({
-          operation: "login",
-          code: CONNECTION_OP_CODES.PROVIDER_POLICY_RESTRICTED,
-          forcedLoginMethod: policy.forcedLoginMethod,
-        });
-        return fail(CONNECTION_OP_CODES.PROVIDER_POLICY_RESTRICTED);
-      }
-
-      const runtime = resolveRuntime(adapter);
-      if (runtime.error) return runtime.error;
-
       pendingProfile = profileManager.createProfile();
       const loginResult = await runLoginProcess(
         adapter,
         runtime.executable,
         pendingProfile.profileDir,
-        controller.signal,
+        controller,
       );
+      updateOperation(controller, { phase: "verifying" });
       const status = await probeAccountStatus(
         adapter,
         runtime.executable,
@@ -604,6 +826,18 @@ function createConnectionService({
       const profileRef = pendingProfile.runtimeProfileRef;
       pendingProfile = null; // ownership moved to the new AIConnection row
       diag({ operation: "login", code: "OK", runtimeProfileRef: profileRef });
+      if (typeof deps.notifyAuthenticated === "function") {
+        try {
+          deps.notifyAuthenticated({
+            operation: "login",
+            backendKind: adapter.backendKind,
+            accountProvider: adapter.accountProvider ?? null,
+            connectionId: complete.connection?.id ?? null,
+          });
+        } catch {
+          // Window restoration is a convenience, never part of auth correctness.
+        }
+      }
       return { ok: true, connection: complete.connection };
     } finally {
       release(guardKeys);
@@ -630,128 +864,198 @@ function createConnectionService({
 
   async function reconnect({ connectionId, ticket } = {}) {
     const guardKeys = [`conn:${connectionId}`, `ticket:${ticket}`];
-    const controller = acquire(guardKeys);
-    if (!controller) {
+    const initialConflicts = inspectOperationConflicts(guardKeys);
+    const initialNonLogin = initialConflicts.records.filter(
+      (record) => !isLoginLikeOperation(record),
+    );
+    if (initialConflicts.execBusy || initialNonLogin.length > 0) {
+      return fail(CONNECTION_OP_CODES.CONNECTION_BUSY);
+    }
+    if (
+      initialConflicts.records.some(
+        (record) => !isPreemptibleLoginOperation(record),
+      )
+    ) {
       return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
     }
+
+    // No conflict: keep the historical lock-before-resolve order so a busy
+    // connection never consumes a ticket. Preemption path: resolve first,
+    // because only a valid ticket may abort the abandoned browser wait.
+    let controller = null;
+    if (initialConflicts.records.length === 0) {
+      controller = acquire(guardKeys, {
+        operation: "reconnect",
+        connectionId,
+        phase: "starting",
+      });
+      if (!controller) return fail(CONNECTION_OP_CODES.CONNECTION_BUSY);
+    }
+
+    const loginGuardKeys = [];
     try {
       const resolved = await resolveOperation(ticket, "reconnect", connectionId);
       if (resolved.error) return resolved.error;
       const { adapter, connection } = resolved;
+      const accountProvider = adapter.accountProvider ?? connection.provider ?? null;
 
-      const guardWithLogin = [adapter.loginGuardKey];
-      if (!acquire(guardWithLogin)) {
-        return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
+      const runtime = resolveRuntime(adapter);
+      if (runtime.error) return runtime.error;
+
+      if (!controller) {
+        const acquired = await acquireWithLoginPreemption(guardKeys, {
+          operation: "reconnect",
+          backendKind: adapter.backendKind,
+          accountProvider,
+          connectionId,
+          phase: "starting",
+        });
+        if (acquired.error) return acquired.error;
+        controller = acquired.controller;
+      } else {
+        updateOperation(controller, {
+          backendKind: adapter.backendKind,
+          accountProvider,
+        });
       }
-      try {
-        const runtime = resolveRuntime(adapter);
-        if (runtime.error) return runtime.error;
 
-        const profileDir = profileManager.ensureProfile(
-          connection.runtimeProfileRef,
-        );
-        const loginResult = await runLoginProcess(
-          adapter,
-          runtime.executable,
-          profileDir,
-          controller.signal,
-        );
-        const status = await probeAccountStatus(
-          adapter,
-          runtime.executable,
-          profileDir,
-          controller.signal,
-          true,
-        );
-        const failure = classifyLoginOutcome(
-          adapter,
-          loginResult,
-          status,
-          controller.signal,
-        );
+      const loginAcquired = await acquireWithLoginPreemption(
+        [adapter.loginGuardKey],
+        {
+          operation: "reconnect",
+          backendKind: adapter.backendKind,
+          accountProvider,
+          connectionId,
+          phase: "starting",
+        },
+        controller,
+      );
+      if (loginAcquired.error) return loginAcquired.error;
+      loginGuardKeys.push(adapter.loginGuardKey);
+      if (controller.signal.aborted) {
+        return fail(CONNECTION_OP_CODES.LOGIN_CANCELLED);
+      }
 
-        if (
-          !failure &&
-          connection.accountIdentity &&
-          status.accountIdentity &&
-          connection.accountIdentity !== status.accountIdentity
-        ) {
-          // The re-auth landed on a different account. Never silently swap
-          // identity — surface the conflict for explicit user action.
-          await backend.completeOperation(resolved.resolved.operationId, {
-            outcome: "identity_conflict",
-            accountIdentity: status.accountIdentity,
+      const profileDir = profileManager.ensureProfile(
+        connection.runtimeProfileRef,
+      );
+      const loginResult = await runLoginProcess(
+        adapter,
+        runtime.executable,
+        profileDir,
+        controller,
+      );
+      updateOperation(controller, { phase: "verifying" });
+      const status = await probeAccountStatus(
+        adapter,
+        runtime.executable,
+        profileDir,
+        controller.signal,
+        true,
+      );
+      const failure = classifyLoginOutcome(
+        adapter,
+        loginResult,
+        status,
+        controller.signal,
+      );
+
+      if (
+        !failure &&
+        connection.accountIdentity &&
+        status.accountIdentity &&
+        connection.accountIdentity !== status.accountIdentity
+      ) {
+        // The re-auth landed on a different account. Never silently swap
+        // identity — surface the conflict for explicit user action.
+        await backend.completeOperation(resolved.resolved.operationId, {
+          outcome: "identity_conflict",
+          accountIdentity: status.accountIdentity,
+        });
+        return fail(CONNECTION_OP_CODES.ACCOUNT_IDENTITY_CONFLICT);
+      }
+
+      if (
+        failure === CONNECTION_OP_CODES.LOGIN_CANCELLED ||
+        failure === CONNECTION_OP_CODES.LOGIN_TIMEOUT
+      ) {
+        return fail(failure);
+      }
+      if (!failure) {
+        if (typeof adapter.prepareSession === "function") {
+          await adapter.prepareSession({
+            executablePath: runtime.executable,
+            profileDir,
+            baseEnv: deps.env,
+            runner,
+            timeoutMs: statusTimeoutMs,
+            signal: controller.signal,
           });
-          return fail(CONNECTION_OP_CODES.ACCOUNT_IDENTITY_CONFLICT);
         }
-
-        if (
-          failure === CONNECTION_OP_CODES.LOGIN_CANCELLED ||
-          failure === CONNECTION_OP_CODES.LOGIN_TIMEOUT
-        ) {
-          return fail(failure);
-        }
-        if (!failure) {
-          if (typeof adapter.prepareSession === "function") {
-            await adapter.prepareSession({
-              executablePath: runtime.executable,
-              profileDir,
-              baseEnv: deps.env,
-              runner,
-              timeoutMs: statusTimeoutMs,
-              signal: controller.signal,
-            });
-          }
-          const complete = await backend.completeOperation(
-            resolved.resolved.operationId,
-            {
-              outcome: "authenticated",
-              accountIdentity:
-                status.accountIdentity ?? connection.accountIdentity ?? null,
-              ...(status.providerMetadata
-                ? { providerMetadata: status.providerMetadata }
-                : {}),
-            },
-          );
-          if (!complete || complete.ok !== true) {
-            return fail(complete?.code || CONNECTION_OP_CODES.LOGIN_FAILED);
-          }
-          return { ok: true, connection: complete.connection };
-        }
-        // Process ran but no valid session materialized — report the
-        // observed auth state so the row reflects reality
-        // (REAUTH_REQUIRED / ERROR). A wrong-method session is reported as
-        // UNKNOWN so it can never flip ACCOUNT_LOGIN to CONNECTED.
         const complete = await backend.completeOperation(
           resolved.resolved.operationId,
           {
-            outcome: "auth_state",
-            authState: adapter.reportableAuthState(status),
+            outcome: "authenticated",
+            accountIdentity:
+              status.accountIdentity ?? connection.accountIdentity ?? null,
+            ...(status.providerMetadata
+              ? { providerMetadata: status.providerMetadata }
+              : {}),
           },
         );
-        const updated =
-          complete && complete.ok === true ? complete.connection : null;
-        return fail(
-          status.authState === "AUTHENTICATED"
-            ? failure
-            : failure === CONNECTION_OP_CODES.AUTH_NOT_CONFIRMED
-              ? CONNECTION_OP_CODES.REAUTH_REQUIRED
-              : failure,
-          updated ? { connection: updated } : undefined,
-        );
-      } finally {
-        release(guardWithLogin);
+        if (!complete || complete.ok !== true) {
+          return fail(complete?.code || CONNECTION_OP_CODES.LOGIN_FAILED);
+        }
+        if (typeof deps.notifyAuthenticated === "function") {
+          try {
+            deps.notifyAuthenticated({
+              operation: "reconnect",
+              backendKind: adapter.backendKind,
+              accountProvider,
+              connectionId,
+            });
+          } catch {
+            // Window restoration is a convenience, never part of auth correctness.
+          }
+        }
+        return { ok: true, connection: complete.connection };
       }
+      // Process ran but no valid session materialized — report the
+      // observed auth state so the row reflects reality
+      // (REAUTH_REQUIRED / ERROR). A wrong-method session is reported as
+      // UNKNOWN so it can never flip ACCOUNT_LOGIN to CONNECTED.
+      const complete = await backend.completeOperation(
+        resolved.resolved.operationId,
+        {
+          outcome: "auth_state",
+          authState: adapter.reportableAuthState(status),
+        },
+      );
+      const updated =
+        complete && complete.ok === true ? complete.connection : null;
+      return fail(
+        status.authState === "AUTHENTICATED"
+          ? failure
+          : failure === CONNECTION_OP_CODES.AUTH_NOT_CONFIRMED
+            ? CONNECTION_OP_CODES.REAUTH_REQUIRED
+            : failure,
+        updated ? { connection: updated } : undefined,
+      );
     } finally {
+      if (loginGuardKeys.length > 0) release(loginGuardKeys);
       release(guardKeys);
     }
   }
 
   async function disconnect({ connectionId, ticket } = {}) {
     const guardKeys = [`conn:${connectionId}`, `ticket:${ticket}`];
-    const controller = acquire(guardKeys);
+    const controller = acquire(guardKeys, {
+      operation: "disconnect",
+      connectionId,
+      phase: "starting",
+    });
     if (!controller) {
-      return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
+      return fail(CONNECTION_OP_CODES.CONNECTION_BUSY);
     }
     try {
       const resolved = await resolveOperation(ticket, "disconnect", connectionId);
@@ -797,9 +1101,13 @@ function createConnectionService({
 
   async function verify({ connectionId, ticket } = {}) {
     const guardKeys = [`conn:${connectionId}`, `ticket:${ticket}`];
-    const controller = acquire(guardKeys);
+    const controller = acquire(guardKeys, {
+      operation: "verify",
+      connectionId,
+      phase: "starting",
+    });
     if (!controller) {
-      return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
+      return fail(CONNECTION_OP_CODES.CONNECTION_BUSY);
     }
     try {
       const resolved = await resolveOperation(ticket, "verify", connectionId);
@@ -834,9 +1142,13 @@ function createConnectionService({
 
   async function listModels({ connectionId, ticket } = {}) {
     const guardKeys = [`conn:${connectionId}`, `ticket:${ticket}`];
-    const controller = acquire(guardKeys);
+    const controller = acquire(guardKeys, {
+      operation: "listModels",
+      connectionId,
+      phase: "starting",
+    });
     if (!controller) {
-      return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
+      return fail(CONNECTION_OP_CODES.CONNECTION_BUSY);
     }
     try {
       const resolved = await resolveOperation(ticket, "listModels", connectionId);
@@ -880,9 +1192,13 @@ function createConnectionService({
 
   async function runSmoke({ connectionId, ticket, model } = {}) {
     const guardKeys = [`conn:${connectionId}`, `ticket:${ticket}`];
-    const controller = acquire(guardKeys);
+    const controller = acquire(guardKeys, {
+      operation: "smoke",
+      connectionId,
+      phase: "starting",
+    });
     if (!controller) {
-      return fail(CONNECTION_OP_CODES.LOGIN_ALREADY_IN_PROGRESS);
+      return fail(CONNECTION_OP_CODES.CONNECTION_BUSY);
     }
     let workDir = null;
     try {
@@ -1801,21 +2117,38 @@ function createConnectionService({
     }
   }
 
-  function cancelOperation({ ticket, connectionId } = {}) {
+  function cancelOperation({ ticket, connectionId, backendKind } = {}) {
     const keys = [];
     if (typeof ticket === "string" && ticket) keys.push(`ticket:${ticket}`);
     if (typeof connectionId === "string" && connectionId) {
       keys.push(`conn:${connectionId}`);
     }
-    let cancelled = false;
+    if (typeof backendKind === "string" && backendKind) {
+      const adapter = adapterFor(backendKind);
+      if (adapter) keys.push(adapter.loginGuardKey);
+    }
+    const records = new Map();
     for (const key of keys) {
       const controller = activeOps.get(key);
-      if (controller) {
-        controller.abort();
-        cancelled = true;
-      }
+      const record = controller ? operationByController.get(controller) : null;
+      if (record) records.set(record.id, record);
+    }
+    let cancelled = false;
+    // A ticket is a precise ownership proof and keeps the historical broad
+    // cancel semantics. Ticketless cancellation (used after the renderer was
+    // remounted and lost its ticket) is deliberately narrower: it can only
+    // stop a user-paced login/reconnect, never inference or a short probe.
+    const ticketless = !(typeof ticket === "string" && ticket);
+    for (const record of records.values()) {
+      if (ticketless && !isLoginLikeOperation(record)) continue;
+      record.controller.abort();
+      cancelled = true;
     }
     return { ok: true, cancelled };
+  }
+
+  function getOperations() {
+    return listOperations();
   }
 
   // Non-ticketed capability probe for the backend's readiness pre-flight:
@@ -1916,6 +2249,7 @@ function createConnectionService({
     profileManager,
     startLogin,
     cancelOperation,
+    getOperations,
     reconnect,
     disconnect,
     verify,

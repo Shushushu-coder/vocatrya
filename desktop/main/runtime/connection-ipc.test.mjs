@@ -22,6 +22,7 @@ function fakeService() {
   return {
     startLogin: vi.fn(async (input) => ({ ok: true, input })),
     cancelOperation: vi.fn(async (input) => ({ ok: true, cancelled: true, input })),
+    getOperations: vi.fn(async () => []),
     reconnect: vi.fn(async (input) => ({ ok: true, input })),
     disconnect: vi.fn(async (input) => ({ ok: true, input })),
     verify: vi.fn(async (input) => ({ ok: true, input })),
@@ -37,6 +38,7 @@ describe("aiConnection IPC boundary", () => {
     expect([...ipcMain.handlers.keys()]).toEqual([
       "aiConnection:startLogin",
       "aiConnection:cancelOperation",
+      "aiConnection:getOperations",
       "aiConnection:reconnect",
       "aiConnection:disconnect",
       "aiConnection:verify",
@@ -94,5 +96,17 @@ describe("aiConnection IPC boundary", () => {
       backendKind: "",
       ticket: null,
     });
+
+    await ipcMain.invoke("aiConnection:cancelOperation", {
+      backendKind: "CODEX_RUNTIME",
+      executable: "C:\\evil\\cmd.exe",
+    });
+    expect(service.cancelOperation).toHaveBeenCalledWith({
+      ticket: undefined,
+      connectionId: undefined,
+      backendKind: "CODEX_RUNTIME",
+    });
+    await ipcMain.invoke("aiConnection:getOperations", {});
+    expect(service.getOperations).toHaveBeenCalled();
   });
 });

@@ -393,12 +393,15 @@ describe("startLogin (Claude)", () => {
     expect(fs.readdirSync(profilesRoot)).toHaveLength(0);
   });
 
-  it("serializes concurrent Claude logins but not Codex logins", async () => {
+  it("preempts an abandoned Claude login and completes the fresh retry", async () => {
+    let loginAttempts = 0;
     runnerScript = [
       {
         match: (h) => h === "auth login --claudeai",
-        respond: (inv) =>
-          new Promise((resolve) => {
+        respond: (inv) => {
+          loginAttempts += 1;
+          if (loginAttempts > 1) return respond({})(inv);
+          return new Promise((resolve) => {
             inv.signal.addEventListener("abort", () =>
               resolve({
                 aborted: true,
@@ -407,7 +410,8 @@ describe("startLogin (Claude)", () => {
                 stderr: "",
               }),
             );
-          }),
+          });
+        },
       },
       {
         match: (h) => h === "auth status --json",
@@ -418,16 +422,16 @@ describe("startLogin (Claude)", () => {
       backendKind: "CLAUDE_RUNTIME",
       ticket: "a",
     });
+    await vi.waitFor(() => expect(loginAttempts).toBe(1));
     const second = service.startLogin({
       backendKind: "CLAUDE_RUNTIME",
       ticket: "b",
     });
-    await new Promise((r) => setTimeout(r, 10));
-    await service.cancelOperation({ ticket: "a" });
     const [r1, r2] = await Promise.all([first, second]);
-    const codes = [r1.code, r2.code].sort();
-    expect(codes).toEqual(["LOGIN_ALREADY_IN_PROGRESS", "LOGIN_CANCELLED"]);
-  });
+    expect(r1.code).toBe("LOGIN_CANCELLED");
+    expect(r2.ok).toBe(true);
+    expect(loginAttempts).toBe(2);
+  })
 });
 
 describe("reconnect (Claude)", () => {

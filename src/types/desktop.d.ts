@@ -116,6 +116,23 @@ interface AiConnectionOpSuccess {
 
 type AiConnectionOpResult = AiConnectionOpSuccess | AiConnectionOpFailure;
 
+type AiConnectionOperationPhase =
+  | "starting"
+  | "waiting_browser"
+  | "waiting_console"
+  | "verifying";
+
+interface AiConnectionOperationSnapshot {
+  backendKind: string | null;
+  accountProvider: string | null;
+  connectionId: string | null;
+  operation: "login" | "reconnect" | "disconnect" | "verify" | "listModels" | "smoke";
+  phase: AiConnectionOperationPhase;
+  startedAt: string;
+  oauthUrl: string | null;
+  browserOpened: boolean;
+}
+
 interface AiConnectionModelsResult {
   ok: boolean;
   code?: string;
@@ -144,7 +161,9 @@ interface VocatryaAiBridge {
   cancelOperation(input: {
     ticket?: string;
     connectionId?: string;
+    backendKind?: string;
   }): Promise<{ ok: boolean; cancelled: boolean }>;
+  getOperations(): Promise<AiConnectionOperationSnapshot[]>;
   reconnect(input: {
     connectionId: string;
     ticket: string;
@@ -172,6 +191,10 @@ interface VocatryaAiBridge {
    * entry point. Returns an unsubscribe function.
    */
   onOAuthUrl(callback: (url: string) => void): () => void;
+  /** Sanitized main-process in-flight operations; returns unsubscribe. */
+  onOperationState(
+    callback: (operations: AiConnectionOperationSnapshot[]) => void,
+  ): () => void;
 }
 
 /**
