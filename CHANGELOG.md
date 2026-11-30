@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.4.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.3.1...v1.4.0) (2026-11-30)
+
+
+### Features
+
+* unify empty-state brand motion around composer focus
+* support image, audio, and video attachments across all AI paths
+
+### Other Changes
+
+* add 1.4.0 bilingual release notes
+* slim Windows installer backend, Prisma runtime, and compression
+
+
 ## [1.3.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.3.0...v1.3.1) (2026-11-30)
 
 
