@@ -17,6 +17,7 @@ const {
 } = require("./environment");
 const { classifyAuthProbeOutput } = require("./auth-probe");
 const { promptStdinWriter } = require("./prompt-input");
+const { buildClaudeStreamJsonUserLine } = require("./media-input");
 
 const CLAUDE_BACKEND_KIND = "CLAUDE_RUNTIME";
 
@@ -187,13 +188,18 @@ function buildClaudePrintInvocation({
   workingDirectory,
   model,
   prompt,
+  attachments,
 }) {
   const definition = claudeDefinition();
+  const hasImages =
+    Array.isArray(attachments) &&
+    attachments.some((item) => item && item.type === "image");
   const args = [
     ...buildRuntimeInvocationArgs({ definition, profileDir }),
     "-p",
     "--output-format",
-    "json",
+    hasImages ? "stream-json" : "json",
+    ...(hasImages ? ["--input-format", "stream-json", "--verbose"] : []),
     "--tools",
     "",
     "--disallowedTools",
@@ -212,7 +218,9 @@ function buildClaudePrintInvocation({
     cwd: workingDirectory,
     env: claudeEnv({ profileDir, baseEnv }),
     stdinPipe: true,
-    onStdinReady: promptStdinWriter(prompt),
+    onStdinReady: promptStdinWriter(
+      hasImages ? buildClaudeStreamJsonUserLine(prompt, attachments) : prompt,
+    ),
   };
 }
 
@@ -227,7 +235,10 @@ function buildClaudeStreamingInvocation(args) {
   const formatIndex = nextArgs.indexOf("--output-format");
   if (formatIndex === -1) return invocation;
   nextArgs[formatIndex + 1] = "stream-json";
-  nextArgs.push("--verbose", "--include-partial-messages");
+  if (!nextArgs.includes("--verbose")) nextArgs.push("--verbose");
+  if (!nextArgs.includes("--include-partial-messages")) {
+    nextArgs.push("--include-partial-messages");
+  }
   return { ...invocation, args: nextArgs };
 }
 
@@ -403,6 +414,25 @@ function parseClaudePrintResult({ stdout, stderr }) {
   } catch {
     parsed = null;
   }
+  // When --output-format stream-json is used (multimodal input), stdout is
+  // NDJSON — pick the terminal `{"type":"result",...}` envelope.
+  if (!parsed && typeof stdout === "string" && stdout.includes("\n")) {
+    const jsonLines = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("{"));
+    for (let i = jsonLines.length - 1; i >= 0; i -= 1) {
+      try {
+        const candidate = JSON.parse(jsonLines[i]);
+        if (candidate && typeof candidate === "object" && candidate.type === "result") {
+          parsed = candidate;
+          break;
+        }
+      } catch {
+        // ignore non-JSON diagnostic lines
+      }
+    }
+  }
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const reportedError =
       parsed.is_error === true ||
@@ -509,7 +539,7 @@ const claudeAdapter = {
   // TEXT_ONLY business execution — same locked-down print invocation as
   // smoke; the caller-supplied prompt is written to piped stdin, never an
   // argv element.
-  buildTextInvocation({ executablePath, profileDir, baseEnv, workingDirectory, model, prompt }) {
+  buildTextInvocation({ executablePath, profileDir, baseEnv, workingDirectory, model, prompt, attachments }) {
     return buildClaudePrintInvocation({
       executablePath,
       profileDir,
@@ -517,6 +547,7 @@ const claudeAdapter = {
       workingDirectory,
       model,
       prompt,
+      attachments,
     });
   },
 

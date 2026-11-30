@@ -43,6 +43,7 @@ const {
 } = require("./capabilities");
 const { getCapabilityCache } = require("./runtime-capability-cache");
 const { runRuntimeCapabilityProbe } = require("./runtime-capability-probe");
+const { sanitizeMediaAttachments } = require("./media-input");
 const { CODEX_BACKEND_KIND, codexAdapter } = require("./codex");
 const {
   createCodexPersistentRuntimeManager,
@@ -1309,6 +1310,7 @@ function createConnectionService({
     connectionId,
     model,
     prompt,
+    attachments,
     structuredOutput,
     verificationProbe = false,
     timeoutMs,
@@ -1326,6 +1328,11 @@ function createConnectionService({
       else signal.addEventListener("abort", onExternalAbort, { once: true });
     }
     if (typeof prompt !== "string" || prompt.length === 0) {
+      return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
+    }
+    const sanitizedAttachments =
+      attachments === undefined ? [] : sanitizeMediaAttachments(attachments);
+    if (sanitizedAttachments === null) {
       return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
     }
     let workDir = null;
@@ -1474,6 +1481,9 @@ function createConnectionService({
         workingDirectory: workDir,
         model: execModel,
         prompt,
+        ...(sanitizedAttachments.length > 0
+          ? { attachments: sanitizedAttachments }
+          : {}),
       };
       // Structured-output probe contract: when the request carries a
       // Vocatrya-owned schema and the adapter exposes a native schema
@@ -1514,14 +1524,53 @@ function createConnectionService({
       } else {
         invocation = adapter.buildTextInvocation(invocationInput);
       }
-      const result = await runner({
-        ...invocation,
-        timeoutMs: Math.min(
-          Math.max(timeoutMs ?? execTimeoutMs, 1_000),
-          EXEC_MAX_TIMEOUT_MS,
-        ),
-        signal: controller.signal,
-      });
+      const invocationParser = invocation.streamParser || null;
+      if (invocationParser && structuredOutput) {
+        // ACP-driven multimodal structured turns carry the schema in prompt.
+        structuredStrategy = "PROMPT_AND_VALIDATE";
+      }
+      let acpDeltaText = "";
+      let acpCompletedText = null;
+      let acpError = false;
+      const collectAcpEvents = (events) => {
+        for (const event of events) {
+          if (event.type === "text-delta" && typeof event.delta === "string") {
+            acpDeltaText += event.delta;
+          } else if (event.type === "completed") {
+            if (typeof event.text === "string") acpCompletedText = event.text;
+          } else if (event.type === "error") {
+            acpError = true;
+          }
+        }
+      };
+      const result = invocationParser
+        ? await runner({
+            ...invocation,
+            timeoutMs: Math.min(
+              Math.max(timeoutMs ?? execTimeoutMs, 1_000),
+              EXEC_MAX_TIMEOUT_MS,
+            ),
+            signal: controller.signal,
+            binaryStdout: true,
+            ...(typeof invocationParser.attachStdin === "function"
+              ? { onStdinReady: (stdin) => invocationParser.attachStdin(stdin) }
+              : {}),
+            onStdout: (chunk) => {
+              if (controller.signal.aborted) return;
+              collectAcpEvents(invocationParser.push(chunk));
+            },
+          })
+        : await runner({
+            ...invocation,
+            timeoutMs: Math.min(
+              Math.max(timeoutMs ?? execTimeoutMs, 1_000),
+              EXEC_MAX_TIMEOUT_MS,
+            ),
+            signal: controller.signal,
+          });
+      if (invocationParser && !result.aborted && !controller.signal.aborted) {
+        collectAcpEvents(invocationParser.finish());
+      }
       await completeResolved();
       if (result.timedOut) {
         return fail(CONNECTION_OP_CODES.AI_EXECUTION_TIMEOUT);
@@ -1550,10 +1599,16 @@ function createConnectionService({
         });
         return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
       }
-      const { text, reportedError, stopReason } = adapter.extractText({
-        result,
-        workDir,
-      });
+      const { text, reportedError, stopReason } = invocationParser
+        ? {
+            text: (acpCompletedText ?? acpDeltaText).trim(),
+            reportedError: acpError,
+            stopReason: null,
+          }
+        : adapter.extractText({
+            result,
+            workDir,
+          });
       if (reportedError || !text) {
         diag({
           operation: "executeText",
@@ -1617,6 +1672,7 @@ function createConnectionService({
     connectionId,
     model,
     prompt,
+    attachments,
     onEvent,
     verificationProbe = false,
     timeoutMs,
@@ -1633,6 +1689,11 @@ function createConnectionService({
       else signal.addEventListener("abort", onExternalAbort, { once: true });
     }
     if (typeof prompt !== "string" || prompt.length === 0) {
+      return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
+    }
+    const sanitizedAttachments =
+      attachments === undefined ? [] : sanitizeMediaAttachments(attachments);
+    if (sanitizedAttachments === null) {
       return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
     }
     let workDir = null;
@@ -1915,6 +1976,9 @@ function createConnectionService({
             prompt,
             model: execModel,
             workingDirectory: workDir,
+            ...(sanitizedAttachments.length > 0
+              ? { attachments: sanitizedAttachments }
+              : {}),
             timeoutMs: boundedTimeout,
             signal: controller.signal,
             onEvent: (event) => deliverStdoutEvents([event]),
@@ -1929,14 +1993,22 @@ function createConnectionService({
           workingDirectory: workDir,
           model: execModel,
           prompt,
+          ...(sanitizedAttachments.length > 0
+            ? { attachments: sanitizedAttachments }
+            : {}),
         });
-        // Protocol drivers (codex app-server) need the turn params to write
-        // their JSON-RPC handshake; plain mappers ignore the context.
-        const parser = adapter.createStreamParser({
-          prompt,
-          model: execModel,
-          workingDirectory: workDir,
-        });
+        // Protocol drivers (codex app-server / ACP) need the turn params to
+        // write their JSON-RPC handshake; plain mappers ignore the context.
+        const parser =
+          invocation.streamParser ||
+          adapter.createStreamParser({
+            prompt,
+            model: execModel,
+            workingDirectory: workDir,
+            ...(sanitizedAttachments.length > 0
+              ? { attachments: sanitizedAttachments }
+              : {}),
+          });
         result = await runner({
           ...invocation,
           timeoutMs: boundedTimeout,

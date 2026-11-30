@@ -31,12 +31,15 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import {
   AGENT_FILE_PART_TYPE,
   AGENT_IMAGE_PART_TYPE,
+  AGENT_MEDIA_PART_TYPE,
   AGENT_PASTE_PART_TYPE,
   isAgentFilePart,
   isAgentImagePart,
+  isAgentMediaPart,
   isAgentPastePart,
   type AgentFilePart,
   type AgentImagePart,
+  type AgentMediaPart,
   type AgentPastePart,
 } from "@/models/agent.model";
 import {
@@ -45,13 +48,21 @@ import {
 } from "@/lib/agent/agentFiles";
 import {
   AGENT_IMAGE_ACCEPT,
+  AGENT_MEDIA_ACCEPT,
   imageChipToPartData,
+  mediaChipToPartData,
 } from "@/lib/agent/agentImages";
+import { isMediaFileLike } from "@/lib/ai/media";
 import { insertDictationText } from "@/lib/dictation/insert";
 
 import { useI18n, type TranslateFn } from "@/i18n";
 
-type ComposerPart = TextUIPart | AgentPastePart | AgentFilePart | AgentImagePart;
+type ComposerPart =
+  | TextUIPart
+  | AgentPastePart
+  | AgentFilePart
+  | AgentImagePart
+  | AgentMediaPart;
 
 // crypto.randomUUID is secure-context-only, so it is absent over plain http on
 // a LAN host and calling it drops the paste. The id only has to be unique
@@ -72,9 +83,16 @@ function queuedText(
   const chip = parts.find(isAgentPastePart);
   const file = parts.find(isAgentFilePart);
   const image = parts.find(isAgentImagePart);
+  const media = parts.find(isAgentMediaPart);
   if (text?.type === "text" && text.text) return text.text;
   if (chip) return chipLabel(chip.data, t, formatChars);
   if (image) return t("agent.imageAttached", { name: image.data.name });
+  if (media) {
+    return t(
+      media.data.kind === "video" ? "agent.videoAttached" : "agent.audioAttached",
+      { name: media.data.name },
+    );
+  }
   return file ? file.data.name : "";
 }
 
@@ -151,15 +169,14 @@ function AgentChatComposer() {
       }
       if (files.length > 0) {
         event.preventDefault();
-        // Legacy standalone native sessions take images only; unified sessions
-        // split pasted images (for 1A/1B default-native Codex) from regular
-        // document attachments.
+        // Legacy standalone native sessions take images only; every other
+        // mode splits media (image/audio/video) from document attachments.
         if (nativeSession) {
           addImages(files);
         } else {
-          const images = files.filter((file) => file.type.startsWith("image/"));
-          const others = files.filter((file) => !file.type.startsWith("image/"));
-          if (images.length > 0) addImages(images);
+          const media = files.filter((file) => isMediaFileLike(file));
+          const others = files.filter((file) => !isMediaFileLike(file));
+          if (media.length > 0) addImages(media);
           if (others.length > 0) addFiles(others);
         }
         return;
@@ -207,6 +224,17 @@ function AgentChatComposer() {
             data,
           }) satisfies AgentImagePart,
       );
+    const mediaParts = imageChips
+      .map(mediaChipToPartData)
+      .filter((data): data is NonNullable<typeof data> => data !== null)
+      .map(
+        (data) =>
+          ({
+            type: AGENT_MEDIA_PART_TYPE,
+            id: data.id,
+            data,
+          }) satisfies AgentMediaPart,
+      );
     const parts: ComposerPart[] = [
       ...(trimmed ? [{ type: "text" as const, text: trimmed }] : []),
       ...(chip
@@ -220,6 +248,7 @@ function AgentChatComposer() {
         : []),
       ...fileParts,
       ...imageParts,
+      ...mediaParts,
     ];
     if (parts.length === 0) return;
     // Unconditional. Whether this goes out now or waits — for an approval, or
@@ -259,6 +288,21 @@ function AgentChatComposer() {
   // Same breakpoint the panel header uses for its compact variant.
   const compact = panelWidth < 480;
 
+  const handlePickedFiles = useCallback(
+    (incoming: File[] | FileList) => {
+      const list = Array.from(incoming);
+      if (nativeSession) {
+        addImages(list);
+        return;
+      }
+      const media = list.filter((file) => isMediaFileLike(file));
+      const docs = list.filter((file) => !isMediaFileLike(file));
+      if (media.length > 0) addImages(media);
+      if (docs.length > 0) addFiles(docs);
+    },
+    [nativeSession, addImages, addFiles],
+  );
+
   return (
     <div className="flex flex-col gap-2">
       {error ||
@@ -297,9 +341,9 @@ function AgentChatComposer() {
           row and the textarea collapses to a ~24px sliver beside the footer. */}
       <PromptInput
         className="[&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:shadow-sm"
-        accept={nativeSession ? AGENT_IMAGE_ACCEPT : AGENT_FILE_ACCEPT}
+        accept={nativeSession ? AGENT_IMAGE_ACCEPT : `${AGENT_FILE_ACCEPT},${AGENT_MEDIA_ACCEPT}`}
         multiple
-        onFiles={nativeSession ? addImages : addFiles}
+        onFiles={handlePickedFiles}
         onSubmit={(message) => submit(message.text)}
       >
         {/* Controlled through PromptInputProvider: value lives in the

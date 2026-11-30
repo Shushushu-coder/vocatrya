@@ -200,6 +200,9 @@ export async function runCareerDialogueTurn(
     connectionId: input.connectionId,
     modelName: input.modelName,
     prompt: rendered.prompt,
+    ...(input.mediaAttachments?.length
+      ? { attachments: input.mediaAttachments }
+      : {}),
     writer,
     signal,
     managed: input.managed,

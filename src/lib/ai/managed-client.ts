@@ -153,8 +153,17 @@ export class HostedManagedClient {
     const requestSignal = timeoutMs === undefined ? signal : AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
     try {
       requestSignal?.throwIfAborted();
+      const hasAttachments =
+        typeof body === "object" &&
+        body !== null &&
+        Array.isArray((body as ManagedInvocation).attachments) &&
+        ((body as ManagedInvocation).attachments?.length ?? 0) > 0;
       const response = await this.fetchImpl(`${this.base}/v1/${path}`, { cache: "no-store", method: body === undefined ? "GET" : "POST", redirect: "error",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          ...(hasAttachments ? { "x-vocatrya-multimodal": "1" } : {}),
+        },
         body: body === undefined ? undefined : JSON.stringify(body), signal: requestSignal });
       if (!response.ok) {
         let code: unknown;

@@ -44,6 +44,7 @@ import {
 import {
   isAgentFilePart,
   isAgentImagePart,
+  isAgentMediaPart,
   isAgentNativeSearchPart,
   isAgentNativeToolPart,
   isAgentPastePart,
@@ -51,7 +52,7 @@ import {
   type AgentPastePartData,
 } from "@/models/agent.model";
 import { AgentFilePartCard } from "@/components/agent/fileChip";
-import { AgentImagePartCard } from "@/components/agent/imageChip";
+import { AgentImagePartCard, AgentMediaPartCard } from "@/components/agent/imageChip";
 
 import { useI18n } from "@/i18n";
 
@@ -280,6 +281,8 @@ export function AgentChatMessages() {
                 // and were never written to history.
                 if (isAgentImagePart(part))
                   return <AgentImagePartCard key={i} data={part.data} />;
+                if (isAgentMediaPart(part))
+                  return <AgentMediaPartCard key={i} data={part.data} />;
                 if (isAgentNativeSearchPart(part))
                   return <AgentNativeSearchCard key={i} data={part.data} />;
                 if (isAgentNativeToolPart(part))

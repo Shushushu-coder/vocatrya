@@ -48,6 +48,11 @@ import {
   resolveFileTexts,
 } from "@/lib/agent/agentFiles";
 import {
+  agentImagePlaceholder,
+  agentMediaPlaceholder,
+} from "@/lib/agent/agentImages";
+import { AI_MEDIA_DATA_URL_RE, decodeBase64Bytes } from "@/lib/ai/media";
+import {
   careerDialogueContextLogFields,
   currentUserExceedsContextBudget,
   resolveCareerDialogueBudgets,
@@ -58,7 +63,12 @@ import {
   AGENT_CONTEXT_USAGE_PART_TYPE,
   type AgentContextUsage,
 } from "@/lib/agent/contextUsage";
-import { isAgentFilePart, AGENT_IMAGE_PART_TYPE } from "@/models/agent.model";
+import {
+  isAgentFilePart,
+  isAgentImagePart,
+  isAgentMediaPart,
+  AGENT_IMAGE_PART_TYPE,
+} from "@/models/agent.model";
 import { truncateForModel } from "@/lib/agent/paste.server";
 import { buildAgentTools } from "@/lib/agent/tools";
 import { measureTurnPrefix, type TurnPrefixMetrics } from "@/lib/agent/turnMetrics";
@@ -425,6 +435,7 @@ async function accountChatResponse({
           messages,
           pastedText,
           fileTexts,
+          mediaAttachments: request.mediaAttachments,
           pageContext,
           summary: summaryStatus.freshSummary,
           budgets: resolvedBudgets.budgets,
@@ -929,9 +940,15 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
     const original = originalUsers[originalUserIndex];
     originalUserIndex += 1;
     const filePart = original?.parts.find(isAgentFilePart);
+    const imagePart = original?.parts.find(isAgentImagePart);
+    const mediaPart = original?.parts.find(isAgentMediaPart);
     const content = filePart
       ? agentFilePlaceholder(filePart.data.name)
-      : AGENT_PASTE_ONLY_USER_MESSAGE;
+      : imagePart
+        ? agentImagePlaceholder(imagePart.data.name)
+        : mediaPart
+          ? agentMediaPlaceholder(mediaPart.data.kind, mediaPart.data.name)
+          : AGENT_PASTE_ONLY_USER_MESSAGE;
     return [{ role: "user" as const, content }];
   });
 
@@ -939,6 +956,39 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
   // the last message is the assistant's, so nothing is re-injected — and the
   // full text never reaches the model on any turn.
   const lastIsUser = messages[messages.length - 1]?.role === "user";
+  // Inject current turn's multimodal attachments (images, audio, video) into
+  // the last user ModelMessage so legacy BYOK streamText receives them too.
+  if (lastIsUser && request.mediaAttachments?.length) {
+    const mediaParts = request.mediaAttachments.map((item) => {
+      const match = AI_MEDIA_DATA_URL_RE.exec(item.dataUrl);
+      const bytes = match ? decodeBase64Bytes(match[2]) : null;
+      if (item.type === "image") {
+        return {
+          type: "image" as const,
+          image: bytes ?? item.dataUrl,
+          mediaType: item.mediaType,
+        };
+      }
+      return {
+        type: "file" as const,
+        data: bytes ?? item.dataUrl,
+        mediaType: item.mediaType,
+        ...(item.name ? { filename: item.name } : {}),
+      };
+    });
+    for (let idx = modelMessages.length - 1; idx >= 0; idx -= 1) {
+      if (modelMessages[idx]?.role !== "user") continue;
+      const existing = modelMessages[idx].content;
+      const baseParts = Array.isArray(existing)
+        ? existing
+        : [{ type: "text" as const, text: String(existing ?? "") }];
+      modelMessages[idx] = {
+        ...modelMessages[idx],
+        content: [...baseParts, ...mediaParts],
+      } as (typeof modelMessages)[number];
+      break;
+    }
+  }
   // Whether a job is open is a per-turn fact, but a no_job tool result sits
   // in history looking permanent — the model replayed one for two turns.
   // Recency is what has to beat it, so this rides at the end of the messages

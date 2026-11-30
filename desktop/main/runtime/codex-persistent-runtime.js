@@ -461,6 +461,7 @@ function createCodexPersistentRuntimeManager({
     prompt,
     model,
     workingDirectory,
+    attachments,
     timeoutMs,
     signal,
     onEvent,
@@ -559,7 +560,7 @@ function createCodexPersistentRuntimeManager({
       }, timeoutMs);
       entry.busy = true;
       try {
-        entry.session.startTurn({ prompt, model, workingDirectory });
+        entry.session.startTurn({ prompt, model, workingDirectory, attachments });
       } catch {
         entry.onUnexpectedExit = null;
         disposeEntry(entry, "protocol");

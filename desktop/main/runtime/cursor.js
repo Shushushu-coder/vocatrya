@@ -35,6 +35,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { getRuntimeDefinition } = require("./registry");
 const { createCursorStreamParser } = require("./streaming");
+const { createAcpTurnStreamParser } = require("./acp-turn");
 const { promptStdinWriter } = require("./prompt-input");
 const { resolveRuntimeBundle, bundleEntrypointArgs } = require("./detector");
 const {
@@ -256,11 +257,43 @@ function buildCursorPrintInvocation({
   };
 }
 
+// Multimodal ACP invocation (`agent acp`): verified on cursor-agent
+// (`promptCapabilities.image: true`). Enforces the same managed deny-all
+// cli-config.json while carrying image blocks through ACP `session/prompt`.
+function buildCursorAcpInvocation({
+  executablePath,
+  profileDir,
+  baseEnv,
+  workingDirectory,
+  model,
+  prompt,
+  attachments,
+}) {
+  writeManagedCursorConfig(profileDir);
+  return {
+    executable: executablePath,
+    args: cursorArgs({ executablePath, profileDir, commandArgs: ["acp"] }),
+    env: cursorEnv({ profileDir, baseEnv }),
+    cwd: workingDirectory,
+    stdinPipe: true,
+    streamParser: createAcpTurnStreamParser({
+      prompt,
+      model,
+      workingDirectory,
+      attachments,
+      setModelViaAcp: true,
+    }),
+  };
+}
+
 // Streaming variant (cursor-agent 2026.09.18): `--output-format
 // streaming-json` emits NDJSON — one ACP session update per line — so
 // assistant text arrives as agent_message_chunk increments. Every safety
 // flag of the print invocation is preserved unchanged.
 function buildCursorStreamingInvocation(args) {
+  if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+    return buildCursorAcpInvocation(args);
+  }
   const invocation = buildCursorPrintInvocation(args);
   const nextArgs = invocation.args.slice();
   const formatIndex = nextArgs.indexOf("--output-format");
@@ -495,18 +528,32 @@ const cursorAdapter = {
   },
 
   // TEXT_ONLY business execution — the same minimum-permission print
-  // invocation; the caller's prompt is written to piped stdin, never an
-  // argv element.
+  // invocation; switches to ACP when multimodal attachments are present.
   buildTextInvocation(args) {
+    if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+      return buildCursorAcpInvocation(args);
+    }
     return buildCursorPrintInvocation(args);
   },
 
   // Streaming TEXT_ONLY — the locked-down print invocation switched to
-  // `--output-format streaming-json` (NDJSON ACP session updates).
+  // `--output-format streaming-json` (NDJSON ACP session updates), or ACP
+  // directly when multimodal attachments are present.
   buildStreamingInvocation(args) {
     return buildCursorStreamingInvocation(args);
   },
-  createStreamParser: createCursorStreamParser,
+  createStreamParser(ctx) {
+    if (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0) {
+      return createAcpTurnStreamParser({
+        prompt: ctx.prompt,
+        model: ctx.model,
+        workingDirectory: ctx.workingDirectory,
+        attachments: ctx.attachments,
+        setModelViaAcp: true,
+      });
+    }
+    return createCursorStreamParser();
+  },
   streamMechanism: "agent -p --output-format streaming-json",
 
   extractText({ result }) {

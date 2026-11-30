@@ -164,7 +164,7 @@ export function AgentChatPanel() {
 
         <div className="shrink-0 border-t p-3">
           <div className="lg:mx-auto lg:w-full lg:max-w-6xl">
-            {nativeSession ? null : <AgentChatContextBar />}
+            <AgentChatContextBar />
             <AgentChatInput />
           </div>
         </div>

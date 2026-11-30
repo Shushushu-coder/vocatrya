@@ -10,7 +10,7 @@
  */
 import "server-only";
 
-import { generateText, streamText } from "ai";
+import { generateText, streamText, type ModelMessage } from "ai";
 import {
   AI_BUSINESS_ERROR_CODES,
   AIBusinessError,
@@ -21,6 +21,7 @@ import {
   AI_EXECUTION_DEFAULT_TIMEOUT_MS,
   AI_EXECUTION_MAX_TIMEOUT_MS,
 } from "@/lib/ai/execution";
+import { decodeBase64Bytes, AI_MEDIA_DATA_URL_RE, type AIMediaAttachment } from "@/lib/ai/media";
 import { PROVIDER_FACTORIES } from "@/lib/ai/provider-registry.server";
 import { resolveByokCredential } from "@/lib/ai/byok";
 import type { CredentialStoreDeps } from "@/lib/ai/credential-store";
@@ -37,11 +38,49 @@ export interface ByokTextInput {
   connection: ByokConnectionRow;
   model: string;
   prompt: string;
+  /** Optional multimodal attachments (image / audio / video) for the turn. */
+  attachments?: AIMediaAttachment[];
   structuredOutput?: { schema: Record<string, unknown>; schemaName: string };
   disableReasoning?: boolean;
   maxOutputTokens?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+}
+
+// Converts prompt + optional media attachments into AI SDK input options.
+// When no attachments are present, keeps `{ prompt }` untouched so existing
+// call shapes and tests stay byte-identical.
+export function buildByokModelInput(
+  prompt: string,
+  attachments?: AIMediaAttachment[],
+): { prompt: string } | { messages: ModelMessage[] } {
+  if (!attachments?.length) return { prompt };
+  const parts: Array<
+    | { type: "text"; text: string }
+    | { type: "image"; image: Uint8Array | string; mediaType: string }
+    | { type: "file"; data: Uint8Array | string; mediaType: string; filename?: string }
+  > = [{ type: "text", text: prompt }];
+  for (const item of attachments) {
+    const match = AI_MEDIA_DATA_URL_RE.exec(item.dataUrl);
+    const bytes = match ? decodeBase64Bytes(match[2]) : null;
+    if (item.type === "image") {
+      parts.push({
+        type: "image",
+        image: bytes ?? item.dataUrl,
+        mediaType: item.mediaType,
+      });
+    } else {
+      parts.push({
+        type: "file",
+        data: bytes ?? item.dataUrl,
+        mediaType: item.mediaType,
+        ...(item.name ? { filename: item.name } : {}),
+      });
+    }
+  }
+  return {
+    messages: [{ role: "user", content: parts }],
+  };
 }
 
 export interface ByokExecutionDeps {
@@ -146,7 +185,7 @@ export async function executeByokConnectionText(
       : undefined;
     const result = await generate({
       model: lm,
-      prompt: input.prompt,
+      ...buildByokModelInput(input.prompt, input.attachments),
       abortSignal: signal,
       ...(typeof input.maxOutputTokens === "number" && input.maxOutputTokens > 0
         ? { maxOutputTokens: input.maxOutputTokens }
@@ -184,7 +223,11 @@ export async function* executeByokConnectionTextStream(
   const stream = deps.streamTextImpl ?? streamText;
   let result: ReturnType<typeof streamText>;
   try {
-    result = stream({ model: lm, prompt: input.prompt, abortSignal: signal });
+    result = stream({
+      model: lm,
+      ...buildByokModelInput(input.prompt, input.attachments),
+      abortSignal: signal,
+    });
   } catch (error) {
     throw mapByokError(error, signal);
   }

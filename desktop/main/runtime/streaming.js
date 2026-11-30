@@ -445,6 +445,7 @@ function createCodexStreamParser({
   prompt,
   model,
   workingDirectory,
+  attachments = [],
   persistent = false,
 } = {}) {
   const decoder = new StringDecoder("utf8");
@@ -475,6 +476,7 @@ function createCodexStreamParser({
   let turnPrompt = prompt;
   let turnModel = model;
   let turnCwd = workingDirectory;
+  let turnAttachments = Array.isArray(attachments) ? attachments : [];
   let lastThreadId = null;
   let pendingTurn = false;
   let resolveReady = () => {};
@@ -520,6 +522,7 @@ function createCodexStreamParser({
     turnActive = false;
     pendingTurn = false;
     turnPrompt = null;
+    turnAttachments = [];
   };
 
   const resetTurnBuffers = () => {
@@ -655,9 +658,15 @@ function createCodexStreamParser({
           return;
         }
         lastThreadId = threadId;
+        const turnInput = [{ type: "text", text: turnPrompt, text_elements: [] }];
+        for (const item of turnAttachments) {
+          if (item && item.type === "image" && typeof item.dataUrl === "string") {
+            turnInput.push({ type: "image", url: item.dataUrl });
+          }
+        }
         sendRequest("turn/start", {
           threadId,
-          input: [{ type: "text", text: turnPrompt, text_elements: [] }],
+          input: turnInput,
           model: turnModel ?? null,
         });
         break;
@@ -809,7 +818,7 @@ function createCodexStreamParser({
     },
     // Persistent sessions initialize once, then open a fresh Codex thread
     // per Vocatrya turn. One-shot parsers reject this.
-    startTurn({ prompt: nextPrompt, model: nextModel, workingDirectory: nextCwd } = {}) {
+    startTurn({ prompt: nextPrompt, model: nextModel, workingDirectory: nextCwd, attachments: nextAttachments } = {}) {
       if (!persistent) {
         throw new Error("startTurn requires a persistent Codex session");
       }
@@ -822,6 +831,7 @@ function createCodexStreamParser({
       turnPrompt = nextPrompt;
       turnModel = nextModel;
       turnCwd = nextCwd;
+      turnAttachments = Array.isArray(nextAttachments) ? nextAttachments : [];
       lastThreadId = null;
       if (sessionReady) issueThreadStart();
       else pendingTurn = true;
@@ -843,6 +853,7 @@ function createCodexStreamParser({
     },
     clearTurnSecrets() {
       turnPrompt = null;
+      turnAttachments = [];
       lastThreadId = null;
     },
     // Process exit or a pool retire before initialize completes.

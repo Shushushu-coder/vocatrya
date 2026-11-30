@@ -73,10 +73,11 @@ import {
   AGENT_NATIVE_SEARCH_PART_TYPE,
   AGENT_NATIVE_TOOL_PART_TYPE,
   isAgentImagePart,
+  isAgentMediaPart,
   type AgentNativeSearchPartData,
   type AgentNativeToolPartData,
 } from "@/models/agent.model";
-import { agentImagePlaceholder } from "./agentImages";
+import { agentImagePlaceholder, agentMediaPlaceholder } from "./agentImages";
 import { agentErrorEnvelope, formatAgentStreamError } from "./errors";
 import type { TaskSessionContext } from "./task/agentTaskBootstrap";
 import { scheduleTaskHandoff } from "./task/agentTaskHandoffTrigger";
@@ -231,14 +232,20 @@ function buildNativeCrossRoleSyncPrefix(input: {
       .filter(Boolean)
       .join(" ")
       .slice(0, 600);
-    // D08 image boundary: cross-role sync carries a text placeholder only —
-    // image bytes go to the receiving native role and no one else.
-    const imageNames = (m.parts ?? [])
-      .filter(isAgentImagePart)
-      .map((p) => p.data.name)
+    // D08 media boundary: cross-role sync carries text placeholders only —
+    // media bytes go to the receiving step and nowhere else.
+    const mediaPlaceholders = (m.parts ?? [])
+      .map((p) =>
+        isAgentImagePart(p)
+          ? agentImagePlaceholder(p.data.name)
+          : isAgentMediaPart(p)
+            ? agentMediaPlaceholder(p.data.kind, p.data.name)
+            : null,
+      )
+      .filter((item): item is string => item !== null)
       .slice(0, 4);
-    const imageSuffix = m.role === "user" && imageNames.length
-      ? ` ${imageNames.map(agentImagePlaceholder).join(" ")}`
+    const imageSuffix = m.role === "user" && mediaPlaceholders.length
+      ? ` ${mediaPlaceholders.join(" ")}`
       : "";
     if (!text && !imageSuffix) continue;
     if (m.role === "user") {
@@ -1013,6 +1020,7 @@ export async function unifiedChatResponse(input: {
               messages: workingMessages,
               pastedText: i === 0 ? pastedText : undefined,
               fileTexts: i === 0 ? fileTexts : undefined,
+              mediaAttachments: i === 0 ? request.mediaAttachments : undefined,
               pageContext,
               summary: summaryStatus.freshSummary,
               budgets: resolvedBudgets.budgets,

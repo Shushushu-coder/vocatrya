@@ -12,13 +12,25 @@ const newUserMessage = z.object({
     z.object({ type: z.literal("text"), text: z.string() }).strict(),
     z.object({ type: z.literal("data-paste"), data: z.object({ text: z.string(), chars: z.number().optional(), consumed: z.boolean().optional() }).passthrough() }).passthrough(),
     z.object({ type: z.literal("data-file"), data: z.object({ name: z.string(), text: z.string() }).passthrough() }).passthrough(),
-    // Step-4 1B image input: the wire part carries the base64 data URL as a
+    // Multimodal image input: the wire part carries the base64 data URL as a
     // transient field; admission validates + strips it so nothing persisted
-    // ever holds image bytes. `data` is strict — no other keys may ride in.
+    // ever holds media bytes. `data` is strict — no other keys may ride in.
     z.object({ type: z.literal("data-image"), id: z.string().min(1).max(128).optional(), data: z.object({
       id: z.string().min(1).max(128),
       name: z.string().min(1).max(255),
-      mediaType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+      mediaType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+      size: z.number().int().positive(),
+      dataUrl: z.string().optional(),
+    }).strict() }).strict(),
+    // Multimodal audio/video input: same transient wire contract as data-image.
+    z.object({ type: z.literal("data-media"), id: z.string().min(1).max(128).optional(), data: z.object({
+      id: z.string().min(1).max(128),
+      name: z.string().min(1).max(255),
+      kind: z.enum(["audio", "video"]),
+      mediaType: z.enum([
+        "audio/mpeg", "audio/wav", "audio/ogg", "audio/webm", "audio/flac", "audio/mp4", "audio/aac",
+        "video/mp4", "video/webm", "video/quicktime", "video/mpeg", "video/x-matroska",
+      ]),
       size: z.number().int().positive(),
       dataUrl: z.string().optional(),
     }).strict() }).strict(),

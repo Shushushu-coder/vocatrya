@@ -28,10 +28,12 @@ import {
   AGENT_CHAT_TERMINAL_TOOLS,
   addJobSettled,
   isAgentImagePart,
+  isAgentMediaPart,
   isAgentPastePart,
   type PageContext,
 } from "@/models/agent.model";
-import { agentImagePlaceholder } from "./agentImages";
+import type { AIMediaAttachment } from "@/lib/ai/media";
+import { agentImagePlaceholder, agentMediaPlaceholder } from "./agentImages";
 import {
   AGENT_TOOL_DESCRIPTIONS,
   buildFileContextMessage,
@@ -161,9 +163,10 @@ export function serializeChatTranscript(messages: UIMessage[]): string[] {
         .map((part) => {
           if (part.type === "text") return part.text;
           if (isAgentPastePart(part)) return "(pasted job posting)";
-          // Cross-role/account projections see a text placeholder only —
-          // image bytes never leave the receiving native role.
+          // History transcript carries text placeholders; live turn media
+          // bytes travel via `mediaAttachments` alongside the prompt.
           if (isAgentImagePart(part)) return agentImagePlaceholder(part.data.name);
+          if (isAgentMediaPart(part)) return agentMediaPlaceholder(part.data.kind, part.data.name);
           return "";
         })
         .filter(Boolean)
@@ -462,6 +465,8 @@ export type AccountAgentTurnInput = {
   pastedText?: string;
   /** Extracted file texts attached to the current send (AWU-FILES). */
   fileTexts?: { name: string; text: string }[];
+  /** Wire-only multimodal attachments (image / audio / video) for the current turn. */
+  mediaAttachments?: AIMediaAttachment[];
   pageContext?: PageContext;
   /** Fresh summary text. Missing, stale, and legacy conversations omit it. */
   summary?: CareerDialogueContextInput["summary"];
@@ -760,6 +765,9 @@ export async function runAccountAgentTurn(
             connectionId,
             model: modelName,
             prompt,
+            ...(input.mediaAttachments?.length
+              ? { attachments: input.mediaAttachments }
+              : {}),
             structuredOutput: {
               schema: AGENT_DECISION_SCHEMA,
               schemaName: AGENT_DECISION_SCHEMA_NAME,
@@ -855,6 +863,9 @@ export async function runAccountAgentTurn(
         connectionId,
         modelName,
         prompt: promptFor("AGENT_RESPONSE"),
+        ...(input.mediaAttachments?.length
+          ? { attachments: input.mediaAttachments }
+          : {}),
         writer,
         signal,
         managed: input.managed,
@@ -1000,6 +1011,7 @@ export async function streamFinalAnswer({
   connectionId,
   modelName,
   prompt,
+  attachments,
   writer,
   signal,
   managed,
@@ -1009,6 +1021,7 @@ export async function streamFinalAnswer({
   connectionId: string;
   modelName: string;
   prompt: string;
+  attachments?: AIMediaAttachment[];
   writer: UIMessageStreamWriter;
   signal: AbortSignal;
   managed?: ManagedTurnContext;
@@ -1024,6 +1037,7 @@ export async function streamFinalAnswer({
     connectionId,
     model: modelName,
     prompt,
+    ...(attachments?.length ? { attachments } : {}),
     timeoutMs: APP_CONSTANTS.AGENT_CHAT_TIMEOUT_MS,
     signal,
     ...(managed

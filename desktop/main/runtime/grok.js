@@ -35,6 +35,7 @@ const {
 const { terminateChildTree } = require("../runtime");
 const { serializeInlineSchema } = require("./structured-schema");
 const { createAnthropicStreamParser } = require("./streaming");
+const { createAcpTurnStreamParser } = require("./acp-turn");
 const { writePromptFile } = require("./prompt-input");
 
 // The version Vocatrya reports about itself to ACP peers (clientInfo) — see
@@ -656,12 +657,46 @@ function buildGrokStreamingInvocation(args) {
   return { ...invocation, args: nextArgs };
 }
 
+function buildGrokAcpInvocation({
+  executablePath,
+  profileDir,
+  baseEnv,
+  workingDirectory,
+  model,
+  prompt,
+  attachments,
+}) {
+  writeManagedGrokConfig(profileDir);
+  const commandArgs = ["agent", "--no-leader"];
+  if (typeof model === "string" && model.length > 0) {
+    commandArgs.push("-m", model);
+  }
+  commandArgs.push("stdio");
+  return {
+    executable: executablePath,
+    args: grokArgs({ profileDir, commandArgs }),
+    cwd: workingDirectory,
+    env: grokEnv({ profileDir, baseEnv }),
+    stdinPipe: true,
+    streamParser: createAcpTurnStreamParser({
+      prompt,
+      model,
+      workingDirectory,
+      attachments,
+      authMethodId: GROK_CACHED_TOKEN_METHOD,
+    }),
+  };
+}
+
 // NATIVE_JSON_SCHEMA (grok 1.0.41): `grok -p --json-schema <schema>`
 // constrains the model to produce JSON matching the schema and implies
 // --output-format json — the {text,...} envelope's text carries the
 // constrained object. The schema is an inline argv element; the xAI REST
 // structured-output API is a different layer and is never used here.
 function buildGrokStructuredInvocation(args) {
+  if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+    return buildGrokAcpInvocation(args);
+  }
   const serialized = serializeInlineSchema(args.schema);
   const invocation = buildGrokPrintInvocation(args);
   return {
@@ -774,8 +809,9 @@ const grokAdapter = {
   },
 
   // TEXT_ONLY business execution — same minimum-permission print
-  // invocation as smoke; the caller-supplied prompt rides --prompt-file
-  // inside the fresh workDir, never an argv element.
+  // invocation as smoke; when multimodal attachments are present, runs
+  // through `grok agent --no-leader stdio` (ACP) so images/resources reach
+  // the model.
   buildTextInvocation({
     executablePath,
     profileDir,
@@ -783,7 +819,19 @@ const grokAdapter = {
     workingDirectory,
     model,
     prompt,
+    attachments,
   }) {
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      return buildGrokAcpInvocation({
+        executablePath,
+        profileDir,
+        baseEnv,
+        workingDirectory,
+        model,
+        prompt,
+        attachments,
+      });
+    }
     return buildGrokPrintInvocation({
       executablePath,
       profileDir,
@@ -795,12 +843,26 @@ const grokAdapter = {
   },
 
   // Streaming TEXT_ONLY — the locked-down print invocation switched to
-  // `streaming-messages-json` + `--include-partial-messages` (incremental
-  // stream_event text deltas, no ACP session ownership).
+  // `streaming-messages-json` + `--include-partial-messages`; switches to
+  // ACP when multimodal attachments are present.
   buildStreamingInvocation(args) {
+    if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+      return buildGrokAcpInvocation(args);
+    }
     return buildGrokStreamingInvocation(args);
   },
-  createStreamParser: createAnthropicStreamParser,
+  createStreamParser(ctx) {
+    if (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0) {
+      return createAcpTurnStreamParser({
+        prompt: ctx.prompt,
+        model: ctx.model,
+        workingDirectory: ctx.workingDirectory,
+        attachments: ctx.attachments,
+        authMethodId: GROK_CACHED_TOKEN_METHOD,
+      });
+    }
+    return createAnthropicStreamParser();
+  },
   streamMechanism:
     "grok --prompt-file --output-format streaming-messages-json --include-partial-messages",
 

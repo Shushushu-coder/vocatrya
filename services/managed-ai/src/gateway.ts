@@ -37,11 +37,12 @@ export class ManagedGatewayRuntime {
   private async request(binding: ManagedAiBinding, input: ManagedInvocation, stream: boolean, signal: AbortSignal): Promise<Response> {
     if (signal.aborted) throw new GatewayFailure("GATEWAY_NETWORK", classifyGatewaySettlementRisk({ dispatched: false }));
     try {
+      const content = buildGatewayUserContent(input);
       const response = await this.fetchImpl(this.url, {
         method: "POST", redirect: "error", signal,
         headers: { "content-type": "application/json", authorization: `Bearer ${this.config.apiKey}` },
         // REAL_PROVIDER_VERIFICATION_PENDING: Qingyun support for stream_options.include_usage is unverified.
-        body: JSON.stringify({ model: binding.upstreamModelId, messages: [{ role: "user", content: input.prompt }], stream, ...(stream ? { stream_options: { include_usage: true } } : {}), max_tokens: binding.maxOutputTokens }),
+        body: JSON.stringify({ model: binding.upstreamModelId, messages: [{ role: "user", content }], stream, ...(stream ? { stream_options: { include_usage: true } } : {}), max_tokens: binding.maxOutputTokens }),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -148,6 +149,34 @@ export class ManagedGatewayRuntime {
     } catch (error) { throw this.normalize(error, combined); }
     finally { controller.abort(); await reader?.cancel().catch(() => undefined); reader?.releaseLock(); }
   }
+}
+function audioFormatOf(mediaType: string): string {
+  switch (mediaType) {
+    case "audio/mpeg": return "mp3";
+    case "audio/wav": return "wav";
+    case "audio/ogg": return "ogg";
+    case "audio/flac": return "flac";
+    case "audio/aac": return "aac";
+    case "audio/mp4": return "m4a";
+    case "audio/webm": return "webm";
+    default: return "mp3";
+  }
+}
+function buildGatewayUserContent(input: ManagedInvocation): string | Record<string, unknown>[] {
+  if (!input.attachments?.length) return input.prompt;
+  const parts: Record<string, unknown>[] = [{ type: "text", text: input.prompt }];
+  for (const item of input.attachments) {
+    if (item.type === "image") {
+      parts.push({ type: "image_url", image_url: { url: item.dataUrl } });
+    } else if (item.type === "audio") {
+      const comma = item.dataUrl.indexOf(",");
+      const data = comma >= 0 ? item.dataUrl.slice(comma + 1) : item.dataUrl;
+      parts.push({ type: "input_audio", input_audio: { data, format: audioFormatOf(item.mediaType) } });
+    } else if (item.type === "video") {
+      parts.push({ type: "video_url", video_url: { url: item.dataUrl } });
+    }
+  }
+  return parts;
 }
 function usageNumber(value: unknown): number | undefined { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined; }
 async function readBounded(response: Response, limit: number): Promise<string> {

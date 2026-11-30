@@ -16,6 +16,10 @@
 const http = require("node:http");
 const { timingSafeEqual } = require("node:crypto");
 const { NATIVE_IMAGE_MAX_PER_TURN, NATIVE_IMAGE_MAX_URL_CHARS } = require("./native-session");
+const {
+  MEDIA_REQUEST_MAX_BODY_BYTES,
+  sanitizeMediaAttachments,
+} = require("./media-input");
 
 const EXECUTE_PATH = "/internal/ai-connections/execute";
 const NATIVE_STREAM_PATH = "/internal/ai-connections/native-session-stream";
@@ -124,13 +128,18 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         return;
       }
 
+      const isMultimodalHeader =
+        req.headers["x-vocatrya-multimodal"] === "1" &&
+        (pathname === EXECUTE_PATH || pathname === EXECUTE_STREAM_PATH);
       let raw;
       try {
         raw = await readBody(
           req,
           pathname === NATIVE_STREAM_PATH
             ? Math.max(bodyCap, NATIVE_STREAM_MAX_BODY_BYTES)
-            : bodyCap,
+            : isMultimodalHeader
+              ? Math.max(bodyCap, MEDIA_REQUEST_MAX_BODY_BYTES)
+              : bodyCap,
         );
       } catch {
         sendJson(res, 413, { ok: false, code: "AI_REQUEST_TOO_LARGE" });
@@ -243,6 +252,24 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         return;
       }
 
+      // Optional multimodal attachments (image / audio / video) — strictly
+      // sanitized (base64 data URL + magic-byte sniff + size bounds). Fail
+      // closed with 400 INVALID_PAYLOAD on any malformed entry.
+      let attachments;
+      if (payload.attachments !== undefined) {
+        const sanitized = sanitizeMediaAttachments(payload.attachments);
+        if (sanitized === null) {
+          sendJson(res, 400, { ok: false, code: "INVALID_PAYLOAD" });
+          return;
+        }
+        attachments = sanitized;
+      } else if (isMultimodalHeader && Buffer.byteLength(raw, "utf8") > bodyCap) {
+        // Header claimed multimodal to unlock the larger body cap, yet no
+        // attachments were sent — enforce the text-only body limit.
+        sendJson(res, 413, { ok: false, code: "AI_REQUEST_TOO_LARGE" });
+        return;
+      }
+
       // A client disconnect aborts the underlying runtime child process.
       const controller = new AbortController();
       res.on("close", () => {
@@ -279,6 +306,7 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
           connectionId,
           model,
           prompt,
+          ...(attachments?.length ? { attachments } : {}),
           timeoutMs,
           signal: controller.signal,
           // Deltas and vendor errors stream through; the parser's own
@@ -308,6 +336,7 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         connectionId,
         model,
         prompt,
+        ...(attachments?.length ? { attachments } : {}),
         structuredOutput,
         timeoutMs,
         signal: controller.signal,

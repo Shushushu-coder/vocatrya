@@ -72,6 +72,7 @@ import {
   AGENT_NESTED_STREAM_PART_TYPE,
   isAgentFilePart,
   isAgentImagePart,
+  isAgentMediaPart,
   isAgentPastePart,
   isNestedTool,
   type AgentAddJobResult,
@@ -84,8 +85,9 @@ import {
   type AgentFileChip,
 } from "@/lib/agent/agentFiles";
 import {
-  AGENT_IMAGE_MEDIA_TYPES,
-  decodeAgentImageDataUrl,
+  decodeAgentMediaDataUrl,
+  mediaKindOf,
+  normalizeMediaType,
   type AgentImageChip,
 } from "@/lib/agent/agentImages";
 import {
@@ -667,51 +669,74 @@ function useAgentChatValue(
       let active = imageChipsRef.current.filter(
         (c) => c.status !== "error",
       ).length;
-      let sessionBytes = 0;
+      let sessionImageBytes = 0;
+      let sessionTotalBytes = 0;
       for (const m of messagesRef.current) {
         for (const p of m.parts) {
-          if (isAgentImagePart(p)) sessionBytes += p.data.size;
+          if (isAgentImagePart(p)) {
+            sessionImageBytes += p.data.size;
+            sessionTotalBytes += p.data.size;
+          } else if (isAgentMediaPart(p)) {
+            sessionTotalBytes += p.data.size;
+          }
         }
       }
       for (const c of imageChipsRef.current) {
-        if (c.status === "ready") sessionBytes += c.size;
+        if (c.status === "ready") {
+          sessionTotalBytes += c.size;
+          if ((c.kind ?? "image") === "image") sessionImageBytes += c.size;
+        }
       }
       const chips: AgentImageChip[] = [];
-      const pending: { chip: AgentImageChip; file: File }[] = [];
+      const pending: { chip: AgentImageChip; file: File; mime: string }[] = [];
       for (const file of incoming) {
+        const normalizedMime = normalizeMediaType(file.type, file.name);
+        const kind = normalizedMime ? mediaKindOf(normalizedMime) : null;
+        const maxSingleBytes =
+          kind === "image"
+            ? APP_CONSTANTS.AGENT_IMAGE_MAX_BYTES
+            : APP_CONSTANTS.AGENT_MEDIA_MAX_BYTES;
         const base: AgentImageChip = {
-          id: `image-${Date.now().toString(36)}-${Math.random()
+          id: `media-${Date.now().toString(36)}-${Math.random()
             .toString(36)
             .slice(2, 10)}`,
-          name: sanitizeAgentFileName(file.name) || "image",
-          mediaType: file.type,
+          name: sanitizeAgentFileName(file.name) || (kind ?? "media"),
+          kind: kind ?? "image",
+          mediaType: normalizedMime ?? file.type,
           size: file.size,
           status: "reading",
         };
         if (active >= APP_CONSTANTS.AGENT_IMAGE_MAX_PER_MESSAGE) {
           chips.push({ ...base, status: "error", errorCode: "TOO_MANY" });
-        } else if (file.size > APP_CONSTANTS.AGENT_IMAGE_MAX_BYTES) {
-          chips.push({ ...base, status: "error", errorCode: "IMAGE_TOO_LARGE" });
-        } else if (!AGENT_IMAGE_MEDIA_TYPES.has(file.type)) {
+        } else if (!normalizedMime || !kind) {
           chips.push({ ...base, status: "error", errorCode: "UNSUPPORTED_FORMAT" });
+        } else if (file.size > maxSingleBytes) {
+          chips.push({
+            ...base,
+            status: "error",
+            errorCode: kind === "image" ? "IMAGE_TOO_LARGE" : "MEDIA_TOO_LARGE",
+          });
         } else if (
-          sessionBytes + file.size >
-          APP_CONSTANTS.AGENT_IMAGE_MAX_CONVERSATION_BYTES
+          (kind === "image" &&
+            sessionImageBytes + file.size >
+              APP_CONSTANTS.AGENT_IMAGE_MAX_CONVERSATION_BYTES) ||
+          sessionTotalBytes + file.size >
+            APP_CONSTANTS.AGENT_MEDIA_MAX_CONVERSATION_BYTES
         ) {
           chips.push({ ...base, status: "error", errorCode: "CONVERSATION_LIMIT" });
         } else {
           active += 1;
-          sessionBytes += file.size;
+          sessionTotalBytes += file.size;
+          if (kind === "image") sessionImageBytes += file.size;
           chips.push(base);
-          pending.push({ chip: base, file });
+          pending.push({ chip: base, file, mime: normalizedMime });
         }
       }
       setImageChips((prev) => [...prev, ...chips]);
       // Read each accepted file once into a data URL — no staging file is
-      // ever written. decode+sniff re-validates what File.type claims, so a
-      // mislabeled file surfaces as UNSUPPORTED_FORMAT locally instead of a
-      // server rejection on send.
-      for (const { chip, file } of pending) {
+      // ever written on the client. decode+sniff re-validates magic bytes, so
+      // a mislabeled file surfaces as UNSUPPORTED_FORMAT locally.
+      for (const { chip, file, mime } of pending) {
         void (async () => {
           try {
             const buf = new Uint8Array(await file.arrayBuffer());
@@ -719,8 +744,8 @@ function useAgentChatValue(
             for (let i = 0; i < buf.length; i += 0x8000) {
               binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
             }
-            const dataUrl = `data:${file.type};base64,${btoa(binary)}`;
-            const decoded = decodeAgentImageDataUrl(dataUrl);
+            const dataUrl = `data:${mime};base64,${btoa(binary)}`;
+            const decoded = decodeAgentMediaDataUrl(dataUrl);
             setImageChips((prev) =>
               prev.map((c) =>
                 c.id !== chip.id
@@ -728,6 +753,7 @@ function useAgentChatValue(
                   : decoded
                     ? {
                         ...c,
+                        kind: decoded.kind,
                         mediaType: decoded.mediaType,
                         size: decoded.bytes.length,
                         dataUrl,

@@ -5,8 +5,19 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import prisma from "@/lib/db";
 import { APP_CONSTANTS } from "@/lib/constants";
-import { isAgentImagePart, AGENT_IMAGE_PART_TYPE } from "@/models/agent.model";
-import { decodeAgentImageDataUrl, imagePartMetadata } from "./agentImages";
+import type { AIMediaAttachment } from "@/lib/ai/media";
+import {
+  AGENT_IMAGE_PART_TYPE,
+  AGENT_MEDIA_PART_TYPE,
+  isAgentImagePart,
+  isAgentMediaPart,
+} from "@/models/agent.model";
+import {
+  decodeAgentImageDataUrl,
+  decodeAgentMediaDataUrl,
+  imagePartMetadata,
+  mediaPartMetadata,
+} from "./agentImages";
 import { isTodayPlanSuggestApprovalPart } from "./paste";
 import { hasWriteReceipt, regenerateTailHasWriteReceipt } from "./writeReceipt";
 import {
@@ -38,35 +49,85 @@ function validFileParts(parts: UIMessage["parts"]): boolean {
   });
 }
 
-// Step-4 1B native image inputs: every wire image part must carry a strict
-// `data:image/(png|jpeg|webp);base64,` dataUrl whose decoded bytes match
-// the declared mediaType (magic sniff) and size, within per-message count
-// and per-image byte budgets. Returns protocol-shaped items for the native
-// turn — fail closed null otherwise.
-function admitNativeImageInputs(parts: UIMessage["parts"]): { type: "image"; url: string }[] | null {
+// Multimodal media inputs (images, audio, video): every wire media part must
+// carry a strict `data:<mime>;base64,` dataUrl whose decoded bytes match the
+// declared mediaType (magic sniff) and size, within per-message count and
+// per-file byte budgets. Returns both protocol-shaped `nativeImages` (for
+// Codex native sessions) and provider-neutral `mediaAttachments` (for all
+// execution paths) — fail closed null otherwise.
+const CODEX_NATIVE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+function admitMultimodalInputs(parts: UIMessage["parts"]): {
+  nativeImages: { type: "image"; url: string }[];
+  mediaAttachments: AIMediaAttachment[];
+  imageBytes: number;
+  totalBytes: number;
+} | null {
   const imageParts = parts.filter(isAgentImagePart);
-  if (imageParts.length > APP_CONSTANTS.AGENT_IMAGE_MAX_PER_MESSAGE) return null;
-  const items: { type: "image"; url: string }[] = [];
+  const mediaParts = parts.filter(isAgentMediaPart);
+  if (imageParts.length + mediaParts.length > APP_CONSTANTS.AGENT_IMAGE_MAX_PER_MESSAGE) {
+    return null;
+  }
+  const nativeImages: { type: "image"; url: string }[] = [];
+  const mediaAttachments: AIMediaAttachment[] = [];
+  let imageBytes = 0;
+  let totalBytes = 0;
   for (const part of imageParts) {
     const dataUrl = part.data.dataUrl;
     if (typeof dataUrl !== "string" || dataUrl.length > 8 * 1024 * 1024) return null;
     const decoded = decodeAgentImageDataUrl(dataUrl);
-    if (!decoded || decoded.mediaType !== part.data.mediaType || decoded.bytes.length !== part.data.size) return null;
-    items.push({ type: "image", url: dataUrl });
+    if (!decoded || decoded.mediaType !== part.data.mediaType || decoded.bytes.length !== part.data.size) {
+      return null;
+    }
+    if (CODEX_NATIVE_IMAGE_MIMES.has(decoded.mediaType)) {
+      nativeImages.push({ type: "image", url: dataUrl });
+    }
+    mediaAttachments.push({
+      type: "image",
+      mediaType: decoded.mediaType,
+      dataUrl,
+      name: part.data.name,
+    });
+    imageBytes += decoded.bytes.length;
+    totalBytes += decoded.bytes.length;
   }
-  return items;
+  for (const part of mediaParts) {
+    const dataUrl = part.data.dataUrl;
+    if (typeof dataUrl !== "string" || dataUrl.length > 28 * 1024 * 1024) return null;
+    const decoded = decodeAgentMediaDataUrl(dataUrl);
+    if (
+      !decoded ||
+      decoded.kind !== part.data.kind ||
+      decoded.mediaType !== part.data.mediaType ||
+      decoded.bytes.length !== part.data.size
+    ) {
+      return null;
+    }
+    mediaAttachments.push({
+      type: decoded.kind,
+      mediaType: decoded.mediaType,
+      dataUrl,
+      name: part.data.name,
+    });
+    totalBytes += decoded.bytes.length;
+  }
+  return { nativeImages, mediaAttachments, imageBytes, totalBytes };
 }
 
-// Cumulative declared bytes over already-admitted image parts — the 20MB
-// per-conversation ceiling counts what the persisted metadata says.
-function conversationImageBytes(messages: UIMessage[]): number {
-  let total = 0;
+// Cumulative declared bytes over already-admitted image and audio/video parts.
+function conversationMediaBytes(messages: UIMessage[]): { imageBytes: number; totalBytes: number } {
+  let imageBytes = 0;
+  let totalBytes = 0;
   for (const message of messages) {
     for (const part of message.parts ?? []) {
-      if (isAgentImagePart(part) && typeof part.data.size === "number") total += part.data.size;
+      if (isAgentImagePart(part) && typeof part.data.size === "number") {
+        imageBytes += part.data.size;
+        totalBytes += part.data.size;
+      } else if (isAgentMediaPart(part) && typeof part.data.size === "number") {
+        totalBytes += part.data.size;
+      }
     }
   }
-  return total;
+  return { imageBytes, totalBytes };
 }
 
 export type ConversationErrorCode = "CONVERSATION_NOT_FOUND" | "CONVERSATION_STALE_WRITE" | "CONVERSATION_TURN_CONFLICT" | "CONVERSATION_PERSISTENCE_FAILED" | "CONVERSATION_ARCHIVED" | "CONVERSATION_ARCHIVED_CONTENT" | "NATIVE_IMAGE_INPUT_INVALID";
@@ -100,10 +161,11 @@ export type ConversationRequest = {
   responseMessageIds?: string[];
   released: boolean;
   wrote: boolean;
-  // Step-4 1B: protocol-shaped image items for the native step receiving
-  // this turn's user message. Wire-only — never persisted anywhere; the
-  // message parts that produced them were stripped of bytes at admission.
+  // Wire-only multimodal items for the turn receiving this user message —
+  // never persisted anywhere; the message parts that produced them were
+  // stripped of bytes at admission.
   nativeImages?: { type: "image"; url: string }[];
+  mediaAttachments?: AIMediaAttachment[];
   failure?: ConversationRequestError;
   abort?: () => void;
   onCheckpoint?: () => void;
@@ -183,33 +245,45 @@ export async function admitConversationRequest(input: ConversationOperation & {
       let approvalToolCallId: string | undefined;
       let approvedWriteTask = false;
       let nativeImages: ConversationRequest["nativeImages"];
+      let mediaAttachments: ConversationRequest["mediaAttachments"];
       if (input.operation === "send") {
         if (hasBlockingPending) return { error: "CONVERSATION_TURN_CONFLICT" as const };
         const message = input.newMessage;
         if (!message || message.role !== "user" || !message.id || !Array.isArray(message.parts) || messages.some(m => m.id === message.id) ||
-          message.parts.some(p => p.type !== "text" && p.type !== "data-paste" && p.type !== "data-file" && p.type !== AGENT_IMAGE_PART_TYPE) ||
+          message.parts.some(p => p.type !== "text" && p.type !== "data-paste" && p.type !== "data-file" && p.type !== AGENT_IMAGE_PART_TYPE && p.type !== AGENT_MEDIA_PART_TYPE) ||
           !validFileParts(message.parts)) return { error: "CONVERSATION_TURN_CONFLICT" as const };
-        const imageParts = message.parts.filter(isAgentImagePart);
-        if (!imageParts.length) {
+        const hasMedia = message.parts.some(p => isAgentImagePart(p) || isAgentMediaPart(p));
+        if (!hasMedia) {
           messages.push(message);
         } else {
-          // Image bytes only ever flow to a native Codex step: legacy
-          // native conversations and unified conversations may carry them;
-          // anything else — and any malformed/over-budget input — fails
-          // closed with the same code the runtime boundary uses.
-          const items = row.executionPath === "NATIVE_CODEX_V1" || row.chatMode === "UNIFIED"
-            ? admitNativeImageInputs(message.parts)
-            : null;
-          const totalBytes = items
-            ? conversationImageBytes(messages) + imageParts.reduce((sum, p) => sum + (typeof p.data.size === "number" ? p.data.size : 0), 0)
-            : Infinity;
-          if (!items || totalBytes > APP_CONSTANTS.AGENT_IMAGE_MAX_CONVERSATION_BYTES) {
+          // Multimodal attachments are admitted across all AI configuration
+          // paths (Native Codex, Unified, App-Orchestrated, BYOK, Managed).
+          // Malformed, disguised, or over-budget inputs still fail closed.
+          const admitted = admitMultimodalInputs(message.parts);
+          const priorBytes = admitted ? conversationMediaBytes(messages) : null;
+          const nextImageBytes = admitted && priorBytes ? priorBytes.imageBytes + admitted.imageBytes : Infinity;
+          const nextTotalBytes = admitted && priorBytes ? priorBytes.totalBytes + admitted.totalBytes : Infinity;
+          if (
+            !admitted ||
+            nextImageBytes > APP_CONSTANTS.AGENT_IMAGE_MAX_CONVERSATION_BYTES ||
+            nextTotalBytes > APP_CONSTANTS.AGENT_MEDIA_MAX_CONVERSATION_BYTES
+          ) {
             return { error: "NATIVE_IMAGE_INPUT_INVALID" as const };
           }
-          nativeImages = items;
+          if (admitted.nativeImages.length > 0) nativeImages = admitted.nativeImages;
+          if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
           // Persisted parts keep metadata only — the data URL rides the
           // request, never the transcript.
-          messages.push({ ...message, parts: message.parts.map(p => isAgentImagePart(p) ? { ...p, data: imagePartMetadata(p.data) } : p) });
+          messages.push({
+            ...message,
+            parts: message.parts.map(p =>
+              isAgentImagePart(p)
+                ? { ...p, data: imagePartMetadata(p.data) }
+                : isAgentMediaPart(p)
+                  ? { ...p, data: mediaPartMetadata(p.data) }
+                  : p,
+            ),
+          });
         }
       } else if (input.operation === "retry_step") {
         if (hasBlockingPending || !input.turnId || input.stepIndex === undefined) {
@@ -302,7 +376,7 @@ export async function admitConversationRequest(input: ConversationOperation & {
         context: row.context,
         rawMessages: JSON.stringify(messages),
       });
-      return { request: { operation: input.operation, approvalToolCallId, userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false, nativeImages }, kickWrite: approvedWriteTask };
+      return { request: { operation: input.operation, approvalToolCallId, userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false, nativeImages, mediaAttachments }, kickWrite: approvedWriteTask };
     });
     if ("error" in result) return fail(result.error!);
     if (result.kickWrite) {

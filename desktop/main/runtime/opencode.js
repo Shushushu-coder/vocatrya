@@ -30,6 +30,7 @@ const path = require("node:path");
 const { getRuntimeDefinition } = require("./registry");
 const { createOpencodeStreamParser } = require("./streaming");
 const { promptStdinWriter } = require("./prompt-input");
+const { stageMediaFiles } = require("./media-input");
 const {
   buildRuntimeInvocationArgs,
   buildRuntimeProcessEnvironment,
@@ -525,6 +526,7 @@ function createOpencodeAdapter(providerConfig) {
     workingDirectory,
     model,
     prompt,
+    attachments,
   }) {
     writeManagedSmokeConfig(profileDir);
     const commandArgs = [
@@ -535,6 +537,12 @@ function createOpencodeAdapter(providerConfig) {
     ];
     if (typeof model === "string" && model.length > 0) {
       commandArgs.push("-m", model);
+    }
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      const staged = stageMediaFiles(workingDirectory, attachments);
+      for (const filePath of staged) {
+        commandArgs.push("-f", filePath);
+      }
     }
     return {
       executable: executablePath,

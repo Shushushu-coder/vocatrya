@@ -351,14 +351,21 @@ describe("real SQLite request authority with two independent clients", () => {
       await cancelConversationRequest(userId, conversationId, "img-ok", a);
     });
 
-    it("fails closed on a non-native conversation, on disguised bytes, and on the per-message cap", async () => {
-      // Same valid image, but the row is not a native/unified conversation.
-      await expect(sendImage(imageMessage("img-legacy"))).rejects.toMatchObject({ code: "NATIVE_IMAGE_INPUT_INVALID" });
-      expect((await load()).messages).toBe("[]");
-
+    it("admits valid images on non-native conversations too, while failing closed on disguised bytes and the per-message cap", async () => {
+      // Non-native (BYOK / Managed / Devin / App-Orchestrated) conversations
+      // admit valid images into mediaAttachments and strip persisted bytes.
+      const admitted = await sendImage(imageMessage("img-legacy"));
+      expect(admitted.mediaAttachments).toHaveLength(1);
+      expect(admitted.mediaAttachments?.[0]).toMatchObject({
+        type: "image",
+        mediaType: "image/png",
+        dataUrl: PNG,
+      });
+      expect((await load()).messages).not.toContain("base64");
+      await cancelConversationRequest(userId, conversationId, "img-legacy", a);
       await a.chatConversation.update({
         where: { id: conversationId },
-        data: { executionPath: "NATIVE_CODEX_V1" },
+        data: { messages: "[]", revision: 0, executionPath: "NATIVE_CODEX_V1" },
       });
       // PNG-declared bytes that are not a PNG (magic sniff disagrees).
       await expect(

@@ -30,8 +30,16 @@ export interface ManagedProvenance {
   schemaVersion: 1; managedBindingId: string; requestedModelKey: string;
   upstreamModelId: string; mappingRevision: string; adapterContractRevision: string;
 }
+export interface ManagedMediaAttachment {
+  type: "image" | "audio" | "video";
+  mediaType: string;
+  dataUrl: string;
+  name?: string;
+}
 export interface ManagedInvocation {
   bindingId: string; modelKey: string; prompt: string;
+  /** Optional multimodal attachments (image / audio / video). */
+  attachments?: ManagedMediaAttachment[];
   /** Durable business operation identity — Hosted validates it, never trusts client cost data. */
   operationId: string;
   /** One concrete model attempt within `operationId`; stable across transport retries. */

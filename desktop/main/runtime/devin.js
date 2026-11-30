@@ -33,6 +33,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { getRuntimeDefinition } = require("./registry");
 const { createPlainTextStreamParser } = require("./streaming");
+const { createAcpTurnStreamParser } = require("./acp-turn");
 const {
   buildRuntimeInvocationArgs,
   buildRuntimeProcessEnvironment,
@@ -536,6 +537,45 @@ function buildDevinPrintInvocation({
   };
 }
 
+// Multimodal ACP invocation (`devin acp --process-model in-process`):
+// verified on devin 3000.15.14 (`promptCapabilities: { image: true,
+// embeddedContext: true }`). Enforces the identical managed deny-all config
+// and profile isolation while carrying image/resource content blocks via ACP
+// `session/prompt` instead of text-only `devin -p`.
+function buildDevinAcpInvocation({
+  executablePath,
+  profileDir,
+  baseEnv,
+  workingDirectory,
+  model,
+  prompt,
+  attachments,
+}) {
+  writeManagedDevinConfig(profileDir);
+  const args = [
+    ...devinArgs({
+      profileDir,
+      commandArgs: ["acp", "--process-model", "in-process"],
+    }),
+  ];
+  if (typeof model === "string" && model.length > 0) {
+    args.push("--model", model);
+  }
+  return {
+    executable: executablePath,
+    args,
+    cwd: workingDirectory,
+    env: devinEnv({ profileDir, baseEnv }),
+    stdinPipe: true,
+    streamParser: createAcpTurnStreamParser({
+      prompt,
+      model,
+      workingDirectory,
+      attachments,
+    }),
+  };
+}
+
 // `-p` prints the assistant text on stdout, possibly after a first-run
 // banner ("Welcome to Devin CLI!"). The expected marker wins if any line
 // carries it exactly; otherwise the last non-empty line is returned.
@@ -627,8 +667,8 @@ const devinAdapter = {
   },
 
   // TEXT_ONLY business execution — same locked-down `devin -p` invocation
-  // as smoke; the caller-supplied prompt rides a --prompt-file inside the
-  // fresh workDir, never an argv element.
+  // as smoke; when multimodal attachments are present, runs through `devin
+  // acp --process-model in-process` so images/resources reach the model.
   buildTextInvocation({
     executablePath,
     profileDir,
@@ -636,7 +676,19 @@ const devinAdapter = {
     workingDirectory,
     model,
     prompt,
+    attachments,
   }) {
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      return buildDevinAcpInvocation({
+        executablePath,
+        profileDir,
+        baseEnv,
+        workingDirectory,
+        model,
+        prompt,
+        attachments,
+      });
+    }
     return buildDevinPrintInvocation({
       executablePath,
       profileDir,
@@ -648,13 +700,26 @@ const devinAdapter = {
   },
 
   // Streaming TEXT_ONLY — `devin -p` has no event transport; stdout is the
-  // delta channel itself. The plain-text parser treats each delivered
-  // chunk as an increment; whether the CLI actually flushes incrementally
-  // (rather than buffering to exit) is exactly what verification measures.
+  // delta channel itself. When multimodal attachments are present, switches
+  // to `devin acp --process-model in-process` which streams agent_message_chunk
+  // deltas over JSON-RPC.
   buildStreamingInvocation(args) {
+    if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+      return buildDevinAcpInvocation(args);
+    }
     return buildDevinPrintInvocation(args);
   },
-  createStreamParser: createPlainTextStreamParser,
+  createStreamParser(ctx) {
+    if (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0) {
+      return createAcpTurnStreamParser({
+        prompt: ctx.prompt,
+        model: ctx.model,
+        workingDirectory: ctx.workingDirectory,
+        attachments: ctx.attachments,
+      });
+    }
+    return createPlainTextStreamParser();
+  },
   streamMechanism: "devin -p",
 
   // Same locked-down `devin -p` as every other path; only the prompt differs.
@@ -684,6 +749,7 @@ module.exports = {
   DEVIN_MANAGED_CONFIG,
   DEVIN_SMOKE_EXPECTED,
   DEVIN_SMOKE_PROMPT,
+  buildDevinAcpInvocation,
   buildDevinLoginInvocation,
   buildDevinLogoutInvocation,
   buildDevinPrintInvocation,

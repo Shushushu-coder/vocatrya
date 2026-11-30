@@ -77,18 +77,17 @@ export function isAgentFilePart(part: unknown): part is AgentFilePart {
   );
 }
 
-// A user-attached image for a native Codex step (Step-4 1B contract). The
-// PERSISTED part is metadata only — name/mediaType/size, no bytes. On the
-// send wire only, `dataUrl` rides inside `data` as a transient field that
-// conversationRequest validates and strips before anything is written;
-// backups, D08 cross-role sync and history therefore can never carry image
-// bytes.
+// A user-attached image for any multimodal AI step. The PERSISTED part is
+// metadata only — name/mediaType/size, no bytes. On the send wire only,
+// `dataUrl` rides inside `data` as a transient field that conversationRequest
+// validates and strips before anything is written; backups, D08 cross-role
+// sync and history therefore can never carry raw media bytes.
 export const AGENT_IMAGE_PART_TYPE = "data-image";
 
 export type AgentImagePartData = {
   id: string;
   name: string;
-  mediaType: "image/png" | "image/jpeg" | "image/webp";
+  mediaType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
   size: number;
   /** Wire-only base64 data URL; never persisted. */
   dataUrl?: string;
@@ -105,6 +104,39 @@ export function isAgentImagePart(part: unknown): part is AgentImagePart {
   return (
     !!candidate &&
     candidate.type === AGENT_IMAGE_PART_TYPE &&
+    typeof candidate.data?.name === "string" &&
+    typeof candidate.data?.mediaType === "string" &&
+    typeof candidate.data?.size === "number"
+  );
+}
+
+// A user-attached audio or video clip for multimodal AI paths. Same transient
+// wire contract as `data-image`: `dataUrl` rides on send only and is stripped
+// at admission so persisted history holds metadata only.
+export const AGENT_MEDIA_PART_TYPE = "data-media";
+
+export type AgentMediaPartData = {
+  id: string;
+  name: string;
+  kind: "audio" | "video";
+  mediaType: string;
+  size: number;
+  /** Wire-only base64 data URL; never persisted. */
+  dataUrl?: string;
+};
+
+export type AgentMediaPart = {
+  type: typeof AGENT_MEDIA_PART_TYPE;
+  id?: string;
+  data: AgentMediaPartData;
+};
+
+export function isAgentMediaPart(part: unknown): part is AgentMediaPart {
+  const candidate = part as AgentMediaPart | undefined;
+  return (
+    !!candidate &&
+    candidate.type === AGENT_MEDIA_PART_TYPE &&
+    (candidate.data?.kind === "audio" || candidate.data?.kind === "video") &&
     typeof candidate.data?.name === "string" &&
     typeof candidate.data?.mediaType === "string" &&
     typeof candidate.data?.size === "number"

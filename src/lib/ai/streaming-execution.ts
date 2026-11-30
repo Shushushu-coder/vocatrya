@@ -20,6 +20,7 @@ import {
   AI_EXECUTION_MAX_TIMEOUT_MS,
 } from "@/lib/ai/execution";
 import type { PrismaClient } from "@prisma/client";
+import type { AIMediaAttachment } from "@/lib/ai/media";
 import { streamingRuntimeVersionMatches } from "@/lib/ai/runtime/capabilities";
 
 /**
@@ -62,6 +63,8 @@ export interface StreamExecutionInput extends Pick<ManagedDispatchInput, "manage
   connectionId: string;
   model: string;
   prompt: string;
+  /** Optional multimodal attachments (image / audio / video) for the turn. */
+  attachments?: AIMediaAttachment[];
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -243,7 +246,15 @@ export async function* executeAIConnectionTextStream(
     // BYOK streams in-process through the AI SDK — the same text-delta/
     // completed event shape, no desktop channel, no ticket.
     yield* executeByokConnectionTextStream(
-      { userId, connection, model, prompt: input.prompt, timeoutMs: input.timeoutMs, signal: input.signal },
+      {
+        userId,
+        connection,
+        model,
+        prompt: input.prompt,
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+      },
       deps,
     );
     return;
@@ -272,6 +283,7 @@ export async function* executeAIConnectionTextStream(
   }
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
+  const hasAttachments = Boolean(input.attachments?.length);
   let response: Response;
   try {
     response = await fetchImpl(`${base}${STREAM_PATH}`, {
@@ -279,6 +291,7 @@ export async function* executeAIConnectionTextStream(
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${token}`,
+        ...(hasAttachments ? { "x-vocatrya-multimodal": "1" } : {}),
       },
       body: JSON.stringify({
         ticket: ticketRecord.ticket,
@@ -287,6 +300,7 @@ export async function* executeAIConnectionTextStream(
         prompt,
         permissionScope: "TEXT_ONLY",
         timeoutMs,
+        ...(hasAttachments ? { attachments: input.attachments } : {}),
       }),
       signal: controller.signal,
     });

@@ -17,6 +17,7 @@ const { applyCodexProxyEnv } = require("./codex-proxy-env");
 const { classifyAuthProbeOutput } = require("./auth-probe");
 const { createCodexStreamParser } = require("./streaming");
 const { promptStdinWriter } = require("./prompt-input");
+const { stageMediaFiles } = require("./media-input");
 
 const CODEX_BACKEND_KIND = "CODEX_RUNTIME";
 
@@ -214,6 +215,7 @@ function buildCodexExecInvocation({
   outputSchemaFile,
   model,
   prompt,
+  attachments,
 }) {
   const definition = codexDefinition();
   const args = [
@@ -236,6 +238,15 @@ function buildCodexExecInvocation({
   }
   if (typeof model === "string" && model.length > 0) {
     args.push("-m", model);
+  }
+  const imageAttachments = Array.isArray(attachments)
+    ? attachments.filter((item) => item && item.type === "image")
+    : [];
+  if (imageAttachments.length > 0) {
+    const stagedPaths = stageMediaFiles(workingDirectory, imageAttachments);
+    for (const imagePath of stagedPaths) {
+      args.push("-i", imagePath);
+    }
   }
   args.push("-");
   return {
@@ -443,6 +454,7 @@ const codexAdapter = {
     workingDirectory,
     model,
     prompt,
+    attachments,
   }) {
     return buildCodexExecInvocation({
       executablePath,
@@ -452,6 +464,7 @@ const codexAdapter = {
       outputFile: path.join(workingDirectory, "last-message.txt"),
       model,
       prompt,
+      attachments,
     });
   },
 
@@ -485,8 +498,8 @@ const codexAdapter = {
   },
   // The app-server driver is stateful — it needs the turn payload to
   // issue turn/start once the handshake opens the thread.
-  createStreamParser: ({ prompt, model, workingDirectory } = {}) =>
-    createCodexStreamParser({ prompt, model, workingDirectory }),
+  createStreamParser: ({ prompt, model, workingDirectory, attachments } = {}) =>
+    createCodexStreamParser({ prompt, model, workingDirectory, attachments }),
   streamMechanism: "codex app-server",
 
   // NATIVE_JSON_SCHEMA: the schema object is serialized into a
@@ -500,6 +513,7 @@ const codexAdapter = {
     workingDirectory,
     model,
     prompt,
+    attachments,
     schema,
     schemaName,
   }) {
@@ -515,6 +529,7 @@ const codexAdapter = {
       outputSchemaFile: schemaPath,
       model,
       prompt,
+      attachments,
     });
   },
 

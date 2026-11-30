@@ -35,6 +35,7 @@ type ContextOption = {
 export function AgentChatContextBar() {
   const { t } = useI18n();
   const {
+    nativeSession,
     context,
     removeContextItem,
     pasteChip,
@@ -44,6 +45,21 @@ export function AgentChatContextBar() {
     imageChips,
     removeImageChip,
   } = useAgentChat();
+
+  if (nativeSession) {
+    if (imageChips.length === 0) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 overflow-x-auto pb-2">
+        {imageChips.map((chip) => (
+          <AgentImageChipCard
+            key={chip.id}
+            chip={chip}
+            onRemove={() => removeImageChip(chip.id)}
+          />
+        ))}
+      </div>
+    );
+  }
 
   if (
     context.items.length === 0 &&

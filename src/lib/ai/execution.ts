@@ -34,6 +34,7 @@ import {
 } from "@/lib/ai/connections";
 import { mintConnectionTicket } from "@/lib/ai/connection-tickets";
 import type { AIConnectionExecutionResult } from "@/lib/ai/runtime/capabilities";
+import type { AIMediaAttachment } from "@/lib/ai/media";
 import type { PrismaClient } from "@prisma/client";
 
 type DbClient = Pick<PrismaClient, "aIConnection" | "apiKey">;
@@ -55,6 +56,8 @@ export interface ExecuteAIConnectionTextInput extends Pick<ManagedDispatchInput,
   connectionId: string;
   model: string;
   prompt: string;
+  /** Optional multimodal attachments (image / audio / video) for the turn. */
+  attachments?: AIMediaAttachment[];
   /**
    * Structured-output validation contract. When present, the desktop
    * applies the runtime's native schema mechanism if it has one (e.g.
@@ -247,6 +250,7 @@ export async function executeAIConnectionText(
         connection,
         model,
         prompt,
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         structuredOutput: structuredPayload,
         disableReasoning: input.disableReasoning,
         maxOutputTokens: input.maxOutputTokens,
@@ -296,6 +300,7 @@ export async function executeAIConnectionText(
   if (input.signal) signals.push(input.signal);
 
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const hasAttachments = Boolean(input.attachments?.length);
   let response: Response;
   try {
     response = await fetchImpl(`${execUrl}${EXECUTE_PATH}`, {
@@ -303,6 +308,7 @@ export async function executeAIConnectionText(
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${internalToken}`,
+        ...(hasAttachments ? { "x-vocatrya-multimodal": "1" } : {}),
       },
       body: JSON.stringify({
         ticket: ticket.ticket,
@@ -312,6 +318,7 @@ export async function executeAIConnectionText(
         permissionScope: "TEXT_ONLY",
         requestId: `req_${randomUUID()}`,
         timeoutMs,
+        ...(hasAttachments ? { attachments: input.attachments } : {}),
         // Present only for structured-output probes — the desktop decides
         // whether a native schema mechanism applies it.
         ...(structuredPayload ? { structuredOutput: structuredPayload } : {}),

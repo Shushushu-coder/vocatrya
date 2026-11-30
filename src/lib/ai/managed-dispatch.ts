@@ -1,11 +1,12 @@
 import "server-only";
 import { AIBusinessError } from "./connections";
-import { ManagedError, type ManagedInvocation } from "./managed-contract";
+import { ManagedError, type ManagedInvocation, type ManagedMediaAttachment } from "./managed-contract";
 import { HostedManagedClient } from "./managed-client";
 import { managedAiProvenanceV1Schema, type ManagedAiProvenanceV1 } from "./managed-provenance";
 
 export interface ManagedDispatchInput {
   userId: string; model: string; prompt: string; signal?: AbortSignal; timeoutMs?: number;
+  attachments?: ManagedMediaAttachment[];
   managedAiProvenance?: ManagedAiProvenanceV1;
   managedResource?: { business: string; resourceKey: string };
   structuredOutput?: { schema: Record<string, unknown>; schemaName: string };
@@ -35,7 +36,16 @@ export async function prepareManagedInvocation(input: ManagedDispatchInput, clie
   } else {
     snapshot = await client.bind(input.userId, { modelKey: input.model.trim(), business: input.managedResource?.business ?? "TEXT_EXECUTION", resourceKey: input.managedResource?.resourceKey ?? operationId }, input.signal);
   }
-  return { bindingId: snapshot.managedBindingId, modelKey: input.model.trim(), prompt: input.prompt, operationId, invocationKey, attemptIndex, ...(input.structuredOutput ? { structuredOutput: input.structuredOutput } : {}) };
+  return {
+    bindingId: snapshot.managedBindingId,
+    modelKey: input.model.trim(),
+    prompt: input.prompt,
+    operationId,
+    invocationKey,
+    attemptIndex,
+    ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+    ...(input.structuredOutput ? { structuredOutput: input.structuredOutput } : {}),
+  };
 }
 export function managedBusinessError(error: unknown): AIBusinessError {
   if (error instanceof AIBusinessError) return error;

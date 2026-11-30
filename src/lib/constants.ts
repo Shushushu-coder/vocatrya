@@ -249,6 +249,9 @@ export const APP_CONSTANTS = {
   AGENT_IMAGE_MAX_BYTES: 5 * 1024 * 1024,
   AGENT_IMAGE_MAX_PER_MESSAGE: 4,
   AGENT_IMAGE_MAX_CONVERSATION_BYTES: 20 * 1024 * 1024,
+  // Audio and video attachments (multimodal input across all AI paths).
+  AGENT_MEDIA_MAX_BYTES: 20 * 1024 * 1024,
+  AGENT_MEDIA_MAX_CONVERSATION_BYTES: 60 * 1024 * 1024,
   // Ceiling on the resume text a get_resume result carries. A preprocessed
   // resume runs 3-6k chars; this is headroom, not a normal-case trim. It
   // rides in the model window on every later turn, so it is bounded.

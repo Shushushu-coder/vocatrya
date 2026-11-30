@@ -54,6 +54,7 @@ const {
 } = require("./environment");
 const { terminateChildTree } = require("../runtime");
 const { promptStdinWriter } = require("./prompt-input");
+const { createAcpTurnStreamParser } = require("./acp-turn");
 
 const CLIENT_INFO_VERSION = require("../../../package.json").version;
 
@@ -431,6 +432,41 @@ function antigravityStreamUserMessage(prompt) {
   })}\n`;
 }
 
+function buildAntigravityAcpInvocation({
+  executablePath,
+  profileDir,
+  baseEnv,
+  workingDirectory,
+  model,
+  prompt,
+  attachments,
+}) {
+  ensureAntigravityHome(profileDir);
+  const geminiDir = path.join(profileDir, "home", ".gemini");
+  const commandArgs = [
+    ...antigravityDefinition().authProbe.args,
+    "--gemini-dir",
+    geminiDir,
+    "--app-data-dir",
+    "antigravity-cli",
+  ];
+  return {
+    executable: executablePath,
+    args: antigravityArgs({ profileDir, commandArgs }),
+    cwd: workingDirectory,
+    env: antigravityEnv({ profileDir, baseEnv }),
+    stdinPipe: true,
+    streamParser: createAcpTurnStreamParser({
+      prompt,
+      model,
+      workingDirectory,
+      attachments,
+      authMethodId: ANTIGRAVITY_ACP_METHOD,
+      setModelViaAcp: true,
+    }),
+  };
+}
+
 function buildAntigravityPrintInvocation({
   executablePath,
   profileDir,
@@ -438,7 +474,19 @@ function buildAntigravityPrintInvocation({
   workingDirectory,
   model,
   prompt,
+  attachments,
 }) {
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    return buildAntigravityAcpInvocation({
+      executablePath,
+      profileDir,
+      baseEnv,
+      workingDirectory,
+      model,
+      prompt,
+      attachments,
+    });
+  }
   ensureAntigravityHome(profileDir);
   const commandArgs = [
     "--print=",

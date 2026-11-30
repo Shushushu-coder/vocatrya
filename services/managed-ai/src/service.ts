@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MANAGED_ADAPTER_REVISION, ManagedError, type ManagedInvocation, type ManagedStreamEvent } from "../../../src/lib/ai/managed-contract";
+import { MANAGED_ADAPTER_REVISION, ManagedError, type ManagedInvocation, type ManagedMediaAttachment, type ManagedStreamEvent } from "../../../src/lib/ai/managed-contract";
 import { ModelCatalog, type ManagedModel } from "./catalog";
 import { GatewayFailure, ManagedGatewayRuntime } from "./gateway";
 import { HostedStore, provenance, type ManagedAiBinding } from "./store";
@@ -120,7 +120,7 @@ export class HostedManagedService {
     return this.complete(admission.usage, admission.binding, admission.input, path, request);
   }
   private admit(user: string, path: string, body: unknown): Admission {
-    const data = record(body, ["bindingId", "modelKey", "prompt", "structuredOutput", "operationId", "invocationKey", "attemptIndex"]);
+    const data = record(body, ["bindingId", "modelKey", "prompt", "attachments", "structuredOutput", "operationId", "invocationKey", "attemptIndex"]);
     const operationId = identityString(data.operationId);
     const invocationKey = identityString(data.invocationKey);
     const input: ManagedInvocation = {
@@ -128,6 +128,21 @@ export class HostedManagedService {
       operationId, invocationKey, attemptIndex: attemptIndex(data.attemptIndex),
     };
     if (Buffer.byteLength(input.prompt) > 256 * 1024) throw new ManagedError("GATEWAY_RESPONSE");
+    if (data.attachments !== undefined) {
+      if (!Array.isArray(data.attachments) || data.attachments.length > 4) throw new ManagedError("GATEWAY_RESPONSE");
+      const validated: ManagedMediaAttachment[] = [];
+      for (const raw of data.attachments) {
+        const item = record(raw, ["type", "mediaType", "dataUrl", "name"]);
+        const type = item.type;
+        if (type !== "image" && type !== "audio" && type !== "video") throw new ManagedError("GATEWAY_RESPONSE");
+        const mediaType = string(item.mediaType, 128);
+        const dataUrl = string(item.dataUrl, 28 * 1024 * 1024);
+        if (!/^data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl)) throw new ManagedError("GATEWAY_RESPONSE");
+        const name = item.name !== undefined ? string(item.name, 255) : undefined;
+        validated.push({ type, mediaType, dataUrl, ...(name ? { name } : {}) });
+      }
+      if (validated.length > 0) input.attachments = validated;
+    }
     if (data.structuredOutput !== undefined) {
       const structured = record(data.structuredOutput, ["schema", "schemaName"]);
       if (!structured.schema || typeof structured.schema !== "object" || Array.isArray(structured.schema) || Buffer.byteLength(JSON.stringify(structured.schema)) > 64 * 1024) throw new ManagedError("GATEWAY_RESPONSE");
@@ -214,9 +229,10 @@ export class HostedManagedService {
 }
 async function boundedBody(request: Request): Promise<unknown> {
   if (!request.body) throw new ManagedError("GATEWAY_RESPONSE");
+  const limit = request.headers.get("x-vocatrya-multimodal") === "1" ? 48 * 1024 * 1024 : 384 * 1024;
   const reader = request.body.getReader(); let length = 0; const chunks: Uint8Array[] = [];
   try {
-    while (true) { const chunk = await reader.read(); if (chunk.done) break; length += chunk.value.byteLength; if (length > 384 * 1024) throw new ManagedError("GATEWAY_RESPONSE"); chunks.push(chunk.value); }
+    while (true) { const chunk = await reader.read(); if (chunk.done) break; length += chunk.value.byteLength; if (length > limit) throw new ManagedError("GATEWAY_RESPONSE"); chunks.push(chunk.value); }
     try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new ManagedError("GATEWAY_RESPONSE"); }
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
