@@ -12,6 +12,7 @@ const {
 } = require("../main/artifacts.js");
 const identity = require("../main/installer-identity.js");
 const { scanExcludedPrismaRuntimeArtifacts } = require("./prisma-runtime-filter.cjs");
+const { scanExcludedBackendNodeModuleArtifacts } = require("./backend-runtime-filter.cjs");
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -86,6 +87,7 @@ export function inspectInstalledLayout(appDir) {
   });
   const forbidden = scanInstallerForbiddenArtifacts(appDir);
   forbidden.push(...scanExcludedPrismaRuntimeArtifacts(path.join(appDir, "resources", "backend", "prisma-runtime")));
+  forbidden.push(...scanExcludedBackendNodeModuleArtifacts(path.join(appDir, "resources", "backend")));
   const foreign = scanForeignPlatformPayloads(appDir);
   const nodeExe = path.join(appDir, "resources", "runtime", "win32-x64", "node.exe");
   const nodeSha = fs.existsSync(nodeExe) ? sha256FileSync(nodeExe) : null;

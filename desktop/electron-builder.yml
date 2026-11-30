@@ -27,6 +27,7 @@ extraMetadata:
     name: Vocatrya contributors
 
 asar: true
+compression: maximum
 npmRebuild: false
 nodeGypRebuild: false
 electronLanguages:

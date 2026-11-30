@@ -8,19 +8,30 @@ import { scanManagedSecrets } from "./scan-managed-secrets.mjs";
 const require = createRequire(import.meta.url);
 const { findMissingPrismaRuntimeArtifacts, isForbiddenArtifact, scanForbiddenArtifacts } = require("../main/artifacts.js");
 const { isExcludedPrismaRuntimeArtifact, scanExcludedPrismaRuntimeArtifacts } = require("./prisma-runtime-filter.cjs");
+const { isExcludedBackendNodeModuleArtifact, scanExcludedBackendNodeModuleArtifacts } = require("./backend-runtime-filter.cjs");
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEFAULT_OUTPUT_ROOT = path.join(repoRoot, ".codex-tmp", "desktop-poc");
 const backendRoot = path.join(DEFAULT_OUTPUT_ROOT, "backend");
 
-export function copyFiltered(source, destination) {
+export function copyFiltered(source, destination, { excludeBackendNodeModules = false } = {}) {
   if (!fs.existsSync(source)) throw new Error(`Required build path is missing: ${source}`);
+  const nodeModulesRoot = excludeBackendNodeModules ? path.join(source, "node_modules") : null;
   fs.cpSync(source, destination, {
     recursive: true,
     // Standalone dependencies may be directory links. Traverse them now so
     // filtering covers descendants before electron-builder dereferences them.
     dereference: true,
-    filter: (entry) => !isForbiddenArtifact(entry),
+    filter: (entry) => {
+      if (isForbiddenArtifact(entry)) return false;
+      if (nodeModulesRoot) {
+        const rel = path.relative(nodeModulesRoot, entry);
+        if (rel && !rel.startsWith("..") && !path.isAbsolute(rel) && isExcludedBackendNodeModuleArtifact(rel)) {
+          return false;
+        }
+      }
+      return true;
+    },
   });
 }
 
@@ -135,7 +146,7 @@ export function assembleDesktopBackend({
   fs.rmSync(assembledPackagedBackendRoot, { recursive: true, force: true });
   fs.mkdirSync(output, { recursive: true });
   const excludedSourceArtifacts = scanForbiddenArtifacts(standalone).map((entry) => path.relative(standalone, entry));
-  copyFiltered(standalone, assembledBackendRoot);
+  copyFiltered(standalone, assembledBackendRoot, { excludeBackendNodeModules: true });
   copyFiltered(path.join(root, "public"), path.join(assembledBackendRoot, "public"));
   copyFiltered(path.join(root, ".next", "static"), path.join(assembledBackendRoot, ".next", "static"));
   // Curated bilingual release notes: the backend cwd is the assembled root,
@@ -164,6 +175,8 @@ export function assembleDesktopBackend({
   const sharpRuntime = requireAssembled("node_modules/@img/sharp-win32-x64/index.cjs");
   const forbidden = scanForbiddenArtifacts(assembledBackendRoot);
   forbidden.push(...scanForbiddenArtifacts(assembledPackagedBackendRoot));
+  forbidden.push(...scanExcludedBackendNodeModuleArtifacts(assembledBackendRoot));
+  forbidden.push(...scanExcludedBackendNodeModuleArtifacts(assembledPackagedBackendRoot));
   if (forbidden.length > 0) {
     throw new Error(`Forbidden artifacts found in desktop bundle:\n${forbidden.join("\n")}`);
   }

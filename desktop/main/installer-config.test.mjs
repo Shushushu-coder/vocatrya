@@ -78,6 +78,7 @@ describe("electron-builder configuration", () => {
     expect(yml).not.toMatch(/electron-updater/);
     expect(yml).toMatch(/afterPack:\s*desktop\/scripts\/after-pack\.cjs/);
     expect(yml).toMatch(/asar:\s*true/);
+    expect(yml).toMatch(/compression:\s*maximum/);
     expect(yml).toMatch(/forceCodeSigning:\s*false/);
     expect(yml).toMatch(/output:\s*\.codex-tmp\/windows-installer\/dist/);
   });
