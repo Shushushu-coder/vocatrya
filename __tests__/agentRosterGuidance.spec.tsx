@@ -20,8 +20,8 @@ import {
 
 const open = vi.hoisted(() => vi.fn());
 
-vi.mock("@/components/agent/empty-state-motion", () => ({
-  mountEmptyStateMotion: () => ({ dispose: vi.fn(), setState: vi.fn() }),
+vi.mock("@/components/brand/motion", () => ({
+  mountVocatryaMotion: () => ({ dispose: vi.fn(), setState: vi.fn(), twist: vi.fn() }),
 }));
 
 const NOTION_ALL = [
@@ -40,6 +40,7 @@ vi.mock("@/components/agent/AgentChatProvider", () => ({
   useAgentChat: () => ({
     open,
     fillComposer: vi.fn(),
+    focusComposer: vi.fn(),
     sendMessage: vi.fn(),
     activeRole: "insight" as const,
     context: { version: 1, items: [] },

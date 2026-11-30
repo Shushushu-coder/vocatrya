@@ -4,4 +4,8 @@ export function mountVocatryaMotion(
   svg: SVGSVGElement,
   id: string,
   initialState?: VocatryaMotionState,
-): { setState(state: VocatryaMotionState): void; dispose(): void };
+): {
+  setState(state: VocatryaMotionState): void;
+  twist(): void;
+  dispose(): void;
+};

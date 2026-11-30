@@ -1,10 +1,7 @@
 import { render, screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 vi.mock("@/components/brand/motion", () => ({
-  mountVocatryaMotion: () => ({ setState: vi.fn(), dispose: vi.fn() }),
-}));
-vi.mock("@/components/agent/empty-state-motion", () => ({
-  mountEmptyStateMotion: () => ({ setState: vi.fn(), dispose: vi.fn() }),
+  mountVocatryaMotion: () => ({ setState: vi.fn(), twist: vi.fn(), dispose: vi.fn() }),
 }));
 
 const chat = {

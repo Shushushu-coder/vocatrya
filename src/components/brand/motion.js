@@ -1,6 +1,7 @@
 // Equivalent production adapter of logo/final/motion/motion.js (coupled OUTER → CORE).
 // Event grammar, axes, palette, timings and displacement curves are preserved.
 const core={x:78,y:95}; // Frozen negative-space disk center (69,79) + master wrapper (9,16).
+const spinCore={x:69,y:79};
 const random=(min,max)=>min+Math.random()*(max-min);
 const mix=(a,b,t)=>a+(b-a)*t;
 const clamp=t=>Math.max(0,Math.min(1,t));
@@ -9,6 +10,24 @@ const neutralPart=()=>({inward:0,light:0,flow:-.22});
 const neutral=()=>Array.from({length:3},neutralPart);
 const atRest=pose=>pose.every(part=>part.inward===0 && part.light===0);
 const svgNS='http://www.w3.org/2000/svg';
+const twistDuration=500;
+const twistAmplitude=1.8;
+
+function cubicBezier(x1,y1,x2,y2){
+  const cx=3*x1,bx=3*(x2-x1)-cx,ax=1-cx-bx;
+  const cy=3*y1,by=3*(y2-y1)-cy,ay=1-cy-by;
+  const sampleX=t=>((ax*t+bx)*t+cx)*t;
+  const sampleY=t=>((ay*t+by)*t+cy)*t;
+  return x=>{
+    let low=0,high=1,t=x;
+    for(let i=0;i<24;i++){
+      t=(low+high)/2;
+      if(sampleX(t)<x)low=t;else high=t;
+    }
+    return sampleY(t);
+  };
+}
+const twistEase=cubicBezier(.77,0,.175,1);
 
 function localAxis(path){
   const box=path.getBBox(), center={x:box.x+box.width/2,y:box.y+box.height/2};
@@ -54,7 +73,7 @@ function render(mark){
     }
   });
 }
-function coupledEvent(mark,index,start,{idle=false,complete=false,handoff=0}={}){
+function coupledEvent(mark,index,start,{idle=false,complete=false,handoff=0,amplitude}={}){
   const from={...mark.pose[index]};
   const lead=complete?90:random(80,105);
   const peakAt=complete?260:idle?random(680,820):random(1000,1220);
@@ -63,7 +82,7 @@ function coupledEvent(mark,index,start,{idle=false,complete=false,handoff=0}={})
   const fadeMs=complete?65:random(85,115);
   const settleMs=complete?155:idle?random(200,240):random(270,320);
   const fadeStart=peakAt+innerMs+holdMs,fadeEnd=fadeStart+fadeMs;
-  return {start,from,handoff,lead,peakAt,innerMs,fadeStart,fadeEnd,settleMs,duration:handoff+fadeEnd+settleMs,peakFlow:.82,amplitude:Math.max(from.inward,complete?1.1:idle?random(.55,.9):random(2,2.2)),light:complete?.95:idle?random(.5,.65):random(.82,.94)};
+  return {start,from,handoff,lead,peakAt,innerMs,fadeStart,fadeEnd,settleMs,duration:handoff+fadeEnd+settleMs,peakFlow:.82,amplitude:Math.max(from.inward,amplitude ?? (complete?1.1:idle?random(.55,.9):random(2,2.2))),light:complete?.95:idle?random(.5,.65):random(.82,.94)};
 }
 function eventPose(event,now){
   const elapsed=Math.max(0,now-event.start);
@@ -96,7 +115,10 @@ function beginSettle(mark,now){mark.settle={start:now,duration:420,from:mark.pos
 function restart(mark,now,complete=false,active=mark.active){
   mark.tracks=[null,null,null];mark.settle=null;mark.nextIdle=now+random(3000,5000);
   if(!active(mark)){mark.pose=neutral();render(mark);}
-  else if(complete)mark.tracks=mark.pose.map((_,i)=>coupledEvent(mark,i,now,{complete:true,handoff:75}));
+  else if(complete){
+    const handoff=atRest(mark.pose)?0:75;
+    mark.tracks=mark.pose.map((_,i)=>coupledEvent(mark,i,now,{complete:true,handoff}));
+  }
   else if(mark.state==='THINKING')beginGroup(mark,now);
   else if(!atRest(mark.pose))beginSettle(mark,now);
 }
@@ -104,15 +126,45 @@ function settlePose(settle,now){
   const elapsed=Math.max(0,now-settle.start);
   return settle.from.map(from=>({inward:from.inward*(1-ease((elapsed-160)/260)),light:from.light*(1-ease(elapsed/160)),flow:mix(from.flow,1.22,ease(elapsed/160))}));
 }
+function twistAngleAt(twist,now){
+  if(now<twist.start)return twist.from;
+  const t=clamp((now-twist.start)/twist.duration);
+  return mix(twist.from,twist.target,twistEase(t));
+}
+function paintTwist(mark,angle){
+  if(!mark.spin)return;
+  const normalized=((angle%360)+360)%360;
+  if(normalized<.01||360-normalized<.01)mark.spin.removeAttribute('transform');
+  else mark.spin.setAttribute('transform',`rotate(${angle} ${spinCore.x} ${spinCore.y})`);
+}
+function clearTwist(mark){
+  mark.twist=null;
+  paintTwist(mark,0);
+}
+function updateTwist(mark,now){
+  const twist=mark.twist;
+  if(!twist)return false;
+  const angle=twistAngleAt(twist,now);
+  twist.angle=angle;
+  paintTwist(mark,angle);
+  if(now>=twist.until){
+    mark.twist=null;
+    paintTwist(mark,0);
+    mark.nextIdle=now+random(3000,5000);
+    return false;
+  }
+  return true;
+}
 function tickMark(mark,now,active=mark.active){
   if(!active(mark))return;
+  updateTwist(mark,now);
   if(mark.settle){
     mark.pose=settlePose(mark.settle,now);
     if(now>=mark.settle.start+mark.settle.duration){mark.pose=neutral();mark.settle=null;}
     render(mark);return;
   }
-  if(mark.state==='THINKING' && !mark.tracks.some(Boolean) && now>=mark.nextGroup)beginGroup(mark,now);
-  if(mark.state==='IDLE' && !mark.tracks.some(Boolean) && now>=mark.nextIdle){
+  if(mark.state==='THINKING' && !mark.twist && !mark.tracks.some(Boolean) && now>=mark.nextGroup)beginGroup(mark,now);
+  if(mark.state==='IDLE' && !mark.twist && !mark.tracks.some(Boolean) && now>=mark.nextIdle){
     const index=Math.floor(random(0,3));mark.tracks[index]=coupledEvent(mark,index,now,{idle:true});
   }
   let changed=false;
@@ -136,7 +188,8 @@ export function mountVocatryaMotion(svg, id, initialState = 'idle') {
   const systemReduced = matchMedia('(prefers-reduced-motion: reduce)');
   let frame = 0, timer = 0, disposed = false;
   const paths = [...svg.querySelectorAll('path')];
-  const mark = {svg, paths, axes: paths.map(localAxis), materials: paths.map((_, i) => material(svg, id + '-' + i)), pose: neutral(), state: initialState.toUpperCase(), size: 0, light: 0, units: 0, nextIdle: 0, nextGroup: 0, lastOrder: null, tracks: [null, null, null], settle: null};
+  const hasIntersection=typeof IntersectionObserver !== 'undefined';
+  const mark = {svg, spin:svg.querySelector('[data-spin]'), paths, axes: paths.map(localAxis), materials: paths.map((_, i) => material(svg, id + '-' + i)), pose: neutral(), state: initialState.toUpperCase(), size: 0, light: 0, units: 0, inView: !hasIntersection, nextIdle: 0, nextGroup: 0, lastOrder: null, tracks: [null, null, null], settle: null, twist: null};
   mark.active = active;
   function palette() {
     const dark = document.documentElement.classList.contains('dark');
@@ -145,7 +198,7 @@ export function mountVocatryaMotion(svg, id, initialState = 'idle') {
   }
   function wake() {
     clearTimeout(timer);
-    if (!disposed && !frame && !document.hidden && !systemReduced.matches) frame = requestAnimationFrame(tick);
+    if (!disposed && !frame && active(mark)) frame = requestAnimationFrame(tick);
   }
   function tick(now) {
     frame = 0;
@@ -154,7 +207,7 @@ export function mountVocatryaMotion(svg, id, initialState = 'idle') {
     if (mark.state === 'COMPLETE' && !mark.tracks.some(Boolean)) {
       mark.state = 'IDLE'; svg.dataset.state = 'idle'; mark.nextIdle = now + random(3000,5000);
     }
-    if (active(mark) && (mark.settle || mark.tracks.some(track => track && now >= track.start))) wake();
+    if (active(mark) && (mark.twist || mark.settle || mark.tracks.some(track => track && now >= track.start))) wake();
     else if (active(mark)) {
       const delay = mark.state === 'IDLE' ? mark.nextIdle-now : mark.tracks.some(Boolean) ? Math.min(...mark.tracks.filter(Boolean).map(track => track.start-now)) : mark.state === 'THINKING' ? mark.nextGroup-now : Infinity;
       if (Number.isFinite(delay)) timer = setTimeout(wake, Math.max(0,delay));
@@ -162,31 +215,61 @@ export function mountVocatryaMotion(svg, id, initialState = 'idle') {
   }
   function reset() {
     cancelAnimationFrame(frame); frame = 0; clearTimeout(timer);
-    mark.pose = neutral(); render(mark);
-    restart(mark, performance.now(), mark.state === 'COMPLETE'); wake();
+    mark.pose = neutral(); mark.tracks = [null,null,null]; mark.settle = null; clearTwist(mark); render(mark);
+    if (mark.state === 'COMPLETE') { mark.state = 'IDLE'; svg.dataset.state = 'idle'; }
+    restart(mark, performance.now(), false); wake();
   }
   const observer = new ResizeObserver(([entry]) => {
     const size = entry.contentRect.width;
     if (size === mark.size) return;
     const geometry = size<24?0:size<32?.08:size<48?.65:1;
-    mark.size=size; mark.light=size<24?0:size<32?.9:1; mark.units=geometry?geometry*144/Math.min(size,48):0;
-    reset();
+    const light = size<24?0:size<32?.9:1;
+    const units = geometry?geometry*144/Math.min(size,48):0;
+    const capabilityChanged = light !== mark.light || units !== mark.units;
+    mark.size=size; mark.light=light; mark.units=units;
+    if (capabilityChanged) reset();
   });
+  const intersection = hasIntersection ? new IntersectionObserver(([entry]) => {
+    if (entry.isIntersecting === mark.inView) return;
+    mark.inView = entry.isIntersecting;
+    reset();
+  }) : null;
   const themeObserver = new MutationObserver(() => {palette(); render(mark);});
-  palette(); observer.observe(svg); themeObserver.observe(document.documentElement, {attributes:true, attributeFilter:['class','style']});
+  palette(); observer.observe(svg); intersection?.observe(svg); themeObserver.observe(document.documentElement, {attributes:true, attributeFilter:['class','style']});
   systemReduced.addEventListener('change', reset); document.addEventListener('visibilitychange', reset);
   return {
     setState(state) {
       const next = state.toUpperCase();
       if (next === mark.state && next !== 'COMPLETE') return;
+      if (next !== 'IDLE') clearTwist(mark);
       mark.state=next; svg.dataset.state=state;
       restart(mark, performance.now(), next==='COMPLETE'); wake();
     },
+    twist() {
+      const now = performance.now();
+      if (!active(mark) || mark.state !== 'IDLE') return;
+      if (mark.twist) {
+        const current = twistAngleAt(mark.twist, now);
+        const remaining = mark.twist.target - current;
+        if (!mark.twist.extended && remaining <= 360) {
+          const rotationEnd = now + twistDuration;
+          mark.twist = {...mark.twist, extended: true, start: now, duration: twistDuration, from: current, target: mark.twist.target + 360, rotationEnd, until: Math.max(mark.twist.fragmentEnd, rotationEnd)};
+        }
+        wake(); return;
+      }
+      const handoff = atRest(mark.pose) ? 0 : 75;
+      mark.tracks = mark.pose.map((_, i) => coupledEvent(mark, i, now, {complete: true, handoff, amplitude: twistAmplitude}));
+      mark.settle = null;
+      const fragmentEnd = now + (mark.tracks[0]?.duration ?? 0);
+      const rotationEnd = now + 120 + twistDuration;
+      mark.twist = {start: now + 120, duration: twistDuration, from: 0, target: 360, angle: 0, rotationEnd, fragmentEnd, extended: false, until: Math.max(rotationEnd, fragmentEnd)};
+      wake();
+    },
     dispose() {
-      disposed=true; cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); themeObserver.disconnect();
+      disposed=true; cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); intersection?.disconnect(); themeObserver.disconnect();
       systemReduced.removeEventListener('change', reset); document.removeEventListener('visibilitychange', reset);
-      mark.pose=neutral(); render(mark); svg.querySelector('defs')?.remove();
+      mark.pose=neutral(); clearTwist(mark); render(mark); svg.querySelector('defs')?.remove();
     }
   };
-  function active(mark) {return !systemReduced.matches && !document.hidden && mark.light>0;}
+  function active(mark) {return !systemReduced.matches && !document.hidden && mark.inView && mark.light>0;}
 }

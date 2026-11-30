@@ -490,6 +490,7 @@ function useAgentChatValue(
   const composerApiRef = useRef<{
     read: () => string;
     set: (text: string) => void;
+    focus: () => void;
   } | null>(null);
   // Next mount's initial text — a role switch or a fill while the composer
   // is unmounted lands here, and a nonce bump remounts the provider on it.
@@ -1905,11 +1906,21 @@ function useAgentChatValue(
   }, [updateComposerSeed]);
 
   const registerComposerApi = useCallback(
-    (api: { read: () => string; set: (text: string) => void } | null) => {
+    (
+      api: {
+        read: () => string;
+        set: (text: string) => void;
+        focus: () => void;
+      } | null,
+    ) => {
       composerApiRef.current = api;
     },
     [],
   );
+
+  const focusComposer = useCallback(() => {
+    composerApiRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (conflictRef.current || !queued || approvalPending || chat.status !== "ready") return;
@@ -2312,6 +2323,7 @@ function useAgentChatValue(
     clearActionError,
     sendMessage,
     fillComposer,
+    focusComposer,
     registerComposerApi,
     composerSeed,
     pasteChip,

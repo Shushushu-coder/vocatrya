@@ -145,12 +145,14 @@ function AgentChatComposer() {
   // The provider reads the live draft on a role switch and writes through
   // fillComposer; the ref keeps read() current without re-registering.
   const valueRef = useRef(text);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   valueRef.current = text;
   const setInput = controller.textInput.setInput;
   useEffect(() => {
     registerComposerApi({
       read: () => valueRef.current,
       set: (value: string) => setInput(value),
+      focus: () => textareaRef.current?.focus(),
     });
     return () => registerComposerApi(null);
   }, [registerComposerApi, setInput]);
@@ -350,6 +352,7 @@ function AgentChatComposer() {
             controller so fillComposer can write to it, and it still clears
             on successful submit. */}
         <PromptInputTextarea
+          ref={textareaRef}
           className="min-h-16 px-4 pt-3 text-sm"
           onPaste={onPaste}
           placeholder={t("agent.inputPlaceholder")}

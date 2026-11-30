@@ -1,15 +1,29 @@
 .container { container-type: inline-size; }
+.markButton {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: hsl(var(--foreground));
+  cursor: pointer;
+  overflow: visible;
+  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.markButton:active { transform: scale(.97); }
+.markButton:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
 .mark {
   display: block;
   flex-shrink: 0;
   width: 72px;
   height: 72px;
   color: hsl(var(--foreground));
-  cursor: default;
-}
-.mark path, .mark g, .mark polygon {
-  transform-box: view-box;
-  transform-origin: 0 0;
+  overflow: visible;
 }
 .actions { display: flex; flex-wrap: wrap; align-items: stretch; justify-content: center; gap: .5rem; }
 .action {
@@ -44,5 +58,7 @@
   .action { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .markButton { transition: none; }
+  .markButton:active, .action:active { transform: none; }
   .action { transition: none; }
 }

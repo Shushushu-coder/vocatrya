@@ -2279,6 +2279,7 @@
     "triggerLabel": "咨询 Vocatrya",
     "triggerTooltip": "打开 Vocatrya 职业助手",
     "inputPlaceholder": "输入任何问题，粘贴岗位描述，或让我诊断简历...",
+    "focusComposer": "聚焦输入框",
     "clearChat": "清空对话",
     "thinking": "思考中...",
     "confirm": "确认添加",

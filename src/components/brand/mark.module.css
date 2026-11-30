@@ -1,6 +1,7 @@
 .mark {
   display: block;
   flex-shrink: 0;
+  overflow: visible;
   transform-box: view-box;
   transform-origin: 50% 50%;
 }
@@ -12,8 +13,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mark, .mark path {
+  .mark, .mark path, .mark [data-spin] {
     transform: none !important;
+    transition: none !important;
     opacity: 1 !important;
   }
   .mark path { fill: currentColor !important; }

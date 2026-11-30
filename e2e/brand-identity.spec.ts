@@ -105,12 +105,11 @@ test("reduced motion keeps AI marks static while requests are pending", async ({
   await page.goto("/dashboard/myjobs");
   await page.getByRole("button", { name: "Open assistant" }).click();
   await page.getByTestId("agent-new-conversation").click();
-  const central = page.getByTestId("agent-empty-state").locator("svg");
-  const fragments = central.locator("[data-fragment]");
+  const central = page.getByTestId("agent-empty-state").locator("svg[data-vocatrya-mark]");
+  const fragments = central.locator("path");
   await expect(fragments).toHaveCount(3);
   await expect.poll(() => fragments.evaluateAll(paths => paths.every(p => new DOMMatrix(getComputedStyle(p).transform).isIdentity && !(p as SVGElement).style.fill))).toBe(true);
-  await expect(central.locator("polygon")).toHaveCount(3);
-  await expect.poll(() => central.locator("polygon").evaluateAll(bands => bands.map(band => getComputedStyle(band).opacity))).toEqual(["0", "0", "0"]);
+  await expect(central.locator("[data-spin]")).not.toHaveAttribute("transform", /./);
   let release: (() => void) | undefined;
   await page.route("**/api/ai/chat", async route => {
     await new Promise<void>(resolve => { release = resolve; });
@@ -133,7 +132,7 @@ test("approved motion handles rapid interruption, replay, actual sizes and clean
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 144 144");
     svg.setAttribute("fill", "currentColor");
-    svg.innerHTML = `<g transform="translate(-9 -16)">${paths.map(d => `<path d="${d}"/>`).join("")}</g>`;
+    svg.innerHTML = `<g data-spin=""><g transform="translate(-9 -16)">${paths.map(d => `<path d="${d}"/>`).join("")}</g></g>`;
     document.body.append(svg);
     const results = [];
     for (const size of [16,24,26,32,48,64]) {

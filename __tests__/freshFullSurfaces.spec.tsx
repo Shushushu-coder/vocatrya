@@ -22,6 +22,7 @@ const chat = {
   startNewConversation: vi.fn().mockResolvedValue(undefined),
   sendMessage: vi.fn(),
   fillComposer: vi.fn(),
+  focusComposer: vi.fn(),
   activeRole: "pilot" as "insight" | "pilot" | "reflect",
   approvalPending: false,
   busy: false,
@@ -30,8 +31,8 @@ const chat = {
   requestAddContext: vi.fn(),
 };
 
-vi.mock("@/components/agent/empty-state-motion", () => ({
-  mountEmptyStateMotion: () => ({ dispose: vi.fn(), setState: vi.fn() }),
+vi.mock("@/components/brand/motion", () => ({
+  mountVocatryaMotion: () => ({ dispose: vi.fn(), setState: vi.fn(), twist: vi.fn() }),
 }));
 
 vi.mock("@/components/agent/AgentChatProvider", () => ({

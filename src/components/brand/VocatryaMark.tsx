@@ -1,23 +1,29 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef } from "react";
 import { masterPaths, opticalPaths } from "./geometry";
 import { mountVocatryaMotion } from "./motion";
 import styles from "./mark.module.css";
 
 export type VocatryaMotionState = "idle" | "thinking" | "complete";
+export type VocatryaMarkHandle = {
+  twist(): void;
+};
 
-export function VocatryaMark({
+export const VocatryaMark = forwardRef<
+  VocatryaMarkHandle,
+  {
+    size?: number;
+    state?: VocatryaMotionState;
+    animated?: boolean;
+    className?: string;
+  }
+>(function VocatryaMark({
   size = 24,
   state = "idle",
   animated = false,
   className = "",
-}: {
-  size?: number;
-  state?: VocatryaMotionState;
-  animated?: boolean;
-  className?: string;
-}) {
+}, ref) {
   const svg = useRef<SVGSVGElement>(null);
   const controller = useRef<ReturnType<typeof mountVocatryaMotion> | null>(null);
   const initialState = useRef(state);
@@ -38,6 +44,12 @@ export function VocatryaMark({
     controller.current?.setState(state);
   }, [state, animated, size]);
 
+  useImperativeHandle(ref, () => ({
+    twist() {
+      controller.current?.twist();
+    },
+  }), []);
+
   return (
     <svg
       ref={svg}
@@ -53,9 +65,13 @@ export function VocatryaMark({
       data-animated={animated && size >= 24}
       data-state={state}
     >
-      <g transform="translate(-9 -16)">
-        {(optical ? opticalPaths : masterPaths).map((d, i) => <path key={i} d={d} />)}
+      <g data-spin="">
+        <g transform="translate(-9 -16)">
+          {(optical ? opticalPaths : masterPaths).map((d, i) => <path key={i} d={d} />)}
+        </g>
       </g>
     </svg>
   );
-}
+});
+
+VocatryaMark.displayName = "VocatryaMark";

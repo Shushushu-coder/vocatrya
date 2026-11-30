@@ -1,11 +1,17 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-vi.mock("@/components/agent/empty-state-motion", () => ({
-  mountEmptyStateMotion: () => ({ dispose: vi.fn(), setState: vi.fn() }),
+const motionControls = vi.hoisted(() => ({
+  dispose: vi.fn(),
+  setState: vi.fn(),
+  twist: vi.fn(),
+}));
+vi.mock("@/components/brand/motion", () => ({
+  mountVocatryaMotion: () => motionControls,
 }));
 
 const sendMessage = vi.fn();
 const fillComposer = vi.fn();
+const focusComposer = vi.fn();
 const requestAddContext = vi.fn();
 let activeRole: "insight" | "pilot" | "reflect" = "pilot";
 let preflight = { checked: true, ok: true };
@@ -20,6 +26,7 @@ vi.mock("@/components/agent/AgentChatProvider", () => ({
   useAgentChat: () => ({
     sendMessage,
     fillComposer,
+    focusComposer,
     activeRole,
     preflight,
     context,
@@ -37,14 +44,20 @@ describe("AgentChatEmptyState", () => {
     context = { version: 1, items: [] };
   });
 
-  it("renders a decorative 72px idle agent presence", () => {
+  it("renders the 72px idle presence as a composer focus entry", async () => {
     const { container } = render(<AgentChatEmptyState />);
-    const mark = container.querySelector("svg[data-vocatrya-mark]");
+    const mark = container.querySelector<SVGSVGElement>("svg[data-vocatrya-mark]");
+    const button = screen.getByRole("button", { name: "Focus the composer" });
+    expect(button).toContainElement(mark);
     expect(mark).toHaveAttribute("width", "72");
     expect(mark).toHaveAttribute("data-state", "idle");
     expect(mark).toHaveAttribute("data-animated", "true");
     expect(mark).toHaveAttribute("aria-hidden", "true");
     expect(mark).toHaveAttribute("focusable", "false");
+    await userEvent.click(button);
+    expect(focusComposer).toHaveBeenCalledTimes(1);
+    expect(motionControls.twist).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("shows the unified intro and legend without naming extensions", () => {
@@ -69,7 +82,7 @@ describe("AgentChatEmptyState", () => {
       .getAllByRole("button")
       .filter((b) => b.closest("[data-testid='agent-empty-state']"));
     // Exactly four suggestions per role.
-    expect(screen.getAllByRole("button")).toHaveLength(8); // 4 suggestions + 3 context picks + Resume Evidence entry (Pilot)
+    expect(screen.getAllByRole("button")).toHaveLength(9); // logo entry + 4 suggestions + 3 context picks + Resume Evidence entry (Pilot)
     await userEvent.click(screen.getByText("Add a job"));
     expect(fillComposer).toHaveBeenCalledWith(
       "Add this job posting to my jobs: ",

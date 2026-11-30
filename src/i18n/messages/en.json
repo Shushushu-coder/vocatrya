@@ -2279,6 +2279,7 @@
     "triggerLabel": "Chat AI",
     "triggerTooltip": "Open Vocatrya Assistant",
     "inputPlaceholder": "Ask anything, paste a job posting, or request a review...",
+    "focusComposer": "Focus the composer",
     "clearChat": "Clear Chat",
     "thinking": "Thinking...",
     "confirm": "Confirm",

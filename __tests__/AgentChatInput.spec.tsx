@@ -129,6 +129,17 @@ describe("AgentChatInput", () => {
     chat.modelPickerNonce = 0;
   });
 
+  it("registers a composer focus api that reaches the textarea", () => {
+    renderComposer();
+    const api = chat.registerComposerApi.mock.calls.at(-1)?.[0] as {
+      focus(): void;
+    };
+    const box = screen.getByRole("textbox");
+    expect(box).not.toHaveFocus();
+    api.focus();
+    expect(box).toHaveFocus();
+  });
+
   it("leaves a short paste inline in the textarea", async () => {
     renderComposer();
     await paste(short);

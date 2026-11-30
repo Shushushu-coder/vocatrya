@@ -17,10 +17,9 @@ import { Button } from "@/components/ui/button";
 import { ResumeEvidenceStartDialog } from "./ResumeEvidenceStartDialog";
 import { EmptyStateAgentPresence } from "./EmptyStateAgentPresence";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
-import type { VocatryaMotionState } from "@/components/brand/VocatryaMark";
 import styles from "./empty-state.module.css";
 
-export function AgentChatEmptyState({ state = "idle" }: { state?: VocatryaMotionState }) {
+export function AgentChatEmptyState() {
   const { t, locale } = useI18n();
   const { freshNativeFull } = useCareerSurfaces();
   const { fillComposer, context, requestAddContext } =
@@ -44,7 +43,7 @@ export function AgentChatEmptyState({ state = "idle" }: { state?: VocatryaMotion
 
   return (
     <div data-testid="agent-empty-state" className={`${styles.container} flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-4 text-center`}>
-      <EmptyStateAgentPresence state={state} />
+      <EmptyStateAgentPresence />
       <p className="text-sm font-medium text-foreground">
         {job
           ? job.labelSnapshot

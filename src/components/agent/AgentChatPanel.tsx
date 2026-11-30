@@ -159,7 +159,7 @@ export function AgentChatPanel() {
             <AgentTaskCard />
           </div>
           <AgentProposalEntry />
-          {hasTranscript ? <AgentChatMessages /> : <AgentChatEmptyState state={brandState} />}
+          {hasTranscript ? <AgentChatMessages /> : <AgentChatEmptyState />}
         </div>
 
         <div className="shrink-0 border-t p-3">

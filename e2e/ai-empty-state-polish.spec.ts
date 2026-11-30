@@ -13,13 +13,14 @@ test("empty state presence, entry actions, keyboard and container layouts", asyn
   await page.getByTestId("agent-new-conversation").click();
   const empty = page.getByTestId("agent-empty-state");
   const mark = empty.locator("svg[data-vocatrya-mark]");
+  const logo = empty.getByRole("button", { name: "Focus the composer", exact: true });
   const first = empty.getByRole("button", { name: "Choose a job", exact: true });
   await expect(first).toBeEnabled();
   const dialog = page.getByRole("dialog");
   // Resize the actual panel container while leaving the viewport unchanged.
   await dialog.evaluate(el => { (el as HTMLElement).style.width = "640px"; });
   await expect(mark).toHaveCSS("width", "72px");
-  await expect(mark).toHaveCSS("cursor", "default");
+  await expect(logo).toHaveCSS("cursor", "pointer");
   await expect(mark).toHaveAttribute("aria-hidden", "true");
   await expect(first).toHaveCSS("cursor", "pointer");
   for (const dark of [false, true]) {
@@ -38,7 +39,7 @@ test("empty state presence, entry actions, keyboard and container layouts", asyn
     await page.mouse.down();
     await expect.poll(() => first.evaluate(el => getComputedStyle(el).transform)).not.toBe("none");
     await page.mouse.move(10, 10); await page.mouse.up();
-    // Focus via a real Tab traversal into the actions, with the decorative logo skipped.
+    // Focus via a real Tab traversal through the logo entry into the actions.
     await page.getByTestId("agent-new-conversation").focus();
     for (let step = 0; step < 12 && !(await first.evaluate(el => el === document.activeElement)); step++) await page.keyboard.press("Tab");
     await expect(first).toBeFocused();
@@ -47,10 +48,12 @@ test("empty state presence, entry actions, keyboard and container layouts", asyn
     await page.screenshot({ path: testInfo.outputPath(`empty-${dark ? "dark" : "light"}-wide.png`) });
     await dialog.evaluate(el => { (el as HTMLElement).style.width = "360px"; });
     await expect(mark).toHaveCSS("width", "64px");
-    const buttons = await empty.getByRole("button").evaluateAll(els => els.map(el => {
-      const box = el.getBoundingClientRect();
-      return { x: box.x, y: box.y, width: box.width, overflow: el.scrollWidth > el.clientWidth };
-    }));
+    const buttons = await empty.getByRole("button").evaluateAll(els => els
+      .filter(el => !el.querySelector("svg[data-vocatrya-mark]"))
+      .map(el => {
+        const box = el.getBoundingClientRect();
+        return { x: box.x, y: box.y, width: box.width, overflow: el.scrollWidth > el.clientWidth };
+      }));
     expect(buttons[0].y).toBe(buttons[1].y);
     expect(buttons[2].y).toBe(buttons[3].y);
     expect(buttons[2].y).toBeGreaterThan(buttons[0].y);
@@ -60,41 +63,52 @@ test("empty state presence, entry actions, keyboard and container layouts", asyn
     await dialog.evaluate(el => { (el as HTMLElement).style.width = "640px"; });
   }
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
-  // Twenty seconds of real central Idle with the pointer parked away.
+  // Real central Idle is mostly static, with occasional bounded single-fragment events.
   await page.mouse.move(10, 10);
   const samples = await mark.evaluate(async svg => {
-    const samples: { time: number; transforms: string[]; lights: number[] }[] = [];
+    const samples: { time: number; transforms: string[]; fills: string[] }[] = [];
     const start = performance.now();
-    while (performance.now() - start < 20500) {
+    while (performance.now() - start < 8500) {
       samples.push({
         time: performance.now() - start,
-        transforms: [...svg.querySelectorAll("[data-fragment]")].map(el => getComputedStyle(el).transform),
-        lights: [...svg.querySelectorAll("polygon")].map(el => Number(getComputedStyle(el).opacity)),
+        transforms: [...svg.querySelectorAll("path")].map(el => getComputedStyle(el).transform),
+        fills: [...svg.querySelectorAll("path")].map(el => el.style.fill),
       });
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     return samples;
   });
-  for (let second = 0; second < 20; second++) {
-    const window = samples.filter(s => s.time >= second * 1000 && s.time < (second + 1) * 1000);
-    for (let i = 0; i < 3; i++) {
-      expect(new Set(window.map(s => s.transforms[i])).size).toBeGreaterThan(5);
-      expect(new Set(window.map(s => s.lights[i])).size).toBeGreaterThan(5);
-    }
-  }
-  await testInfo.attach("continuous-idle-20s", { body: JSON.stringify(samples), contentType: "application/json" });
-  await page.screenshot({ path: testInfo.outputPath("continuous-idle-light.png") });
+  const active = samples.filter(s => s.transforms.some(t => t !== "none") || s.fills.some(Boolean));
+  const stillSeconds = Array.from({ length: 8 }, (_, second) => samples
+    .filter(s => s.time >= second * 1000 && s.time < (second + 1) * 1000)
+    .every(s => s.transforms.every(t => t === "none") && s.fills.every(fill => !fill)))
+    .filter(Boolean).length;
+  expect(active.length).toBeGreaterThan(0);
+  expect(active.length).toBeLessThan(samples.length * .5);
+  expect(stillSeconds).toBeGreaterThanOrEqual(2);
+  await testInfo.attach("event-idle-8s", { body: JSON.stringify(samples), contentType: "application/json" });
+  await page.screenshot({ path: testInfo.outputPath("event-idle-light.png") });
+
+  await logo.click();
+  await expect(dialog.locator("textarea").first()).toBeFocused();
+  await page.waitForTimeout(180);
+  await expect(mark.locator("[data-spin]")).toHaveAttribute("transform", /rotate\(/);
+  await page.waitForTimeout(650);
+  await expect(mark.locator("[data-spin]")).not.toHaveAttribute("transform", /./);
+
   await page.emulateMedia({ reducedMotion: "reduce" });
   const staticState = await mark.evaluate(el => ({
-    transforms: [...el.querySelectorAll("[data-fragment]")].map(path => getComputedStyle(path).transform),
-    lights: [...el.querySelectorAll("polygon")].map(band => getComputedStyle(band).opacity),
+    rotation: el.querySelector("[data-spin]")?.getAttribute("transform") || "",
+    transforms: [...el.querySelectorAll("path")].map(path => getComputedStyle(path).transform),
+    fills: [...el.querySelectorAll("path")].map(path => path.style.fill),
   }));
-  expect(staticState.lights).toEqual(["0", "0", "0"]);
+  expect(staticState).toEqual({ rotation: "", transforms: ["none", "none", "none"], fills: ["", "", ""] });
   await mark.hover();
   await page.waitForTimeout(500);
   expect(await mark.evaluate(el => ({
-    transforms: [...el.querySelectorAll("[data-fragment]")].map(path => getComputedStyle(path).transform),
-    lights: [...el.querySelectorAll("polygon")].map(band => getComputedStyle(band).opacity),
+    rotation: el.querySelector("[data-spin]")?.getAttribute("transform") || "",
+    transforms: [...el.querySelectorAll("path")].map(path => getComputedStyle(path).transform),
+    fills: [...el.querySelectorAll("path")].map(path => path.style.fill),
   }))).toEqual(staticState);
   // The same three real handlers open the existing context picker.
   for (const name of ["Choose a job", "Choose a resume", "Add context"]) {
