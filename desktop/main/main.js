@@ -27,6 +27,11 @@ const { registerRuntimeIpcHandlers } = require("./runtime/ipc");
 const { createMainWindowIpcRegistry } = require("./window-ipc");
 const { createConnectionService } = require("./runtime/connection-service");
 const { registerConnectionIpcHandlers } = require("./runtime/connection-ipc");
+const {
+  getAccountRuntimeCapabilities,
+  LOGIN_INTERACTIONS,
+} = require("./runtime/capabilities");
+const { CODEX_BACKEND_KIND } = require("./runtime/codex");
 const { createBackendClient } = require("./runtime/backend-client");
 const { startExecutionServer } = require("./runtime/execute-server");
 const { createHostedSessionStore, resolveHostedSessionDirectory, startHostedSessionBroker } = require("./hosted-session");
@@ -184,6 +189,42 @@ if (!singleInstance) {
           if (mainWindow && !mainWindow.isDestroyed() && typeof url === "string") {
             mainWindow.webContents.send("aiConnection:oauthUrl", url);
           }
+        },
+        notifyOperationState: (operations) => {
+          if (mainWindow && !mainWindow.isDestroyed() && Array.isArray(operations)) {
+            mainWindow.webContents.send("aiConnection:operationState", operations);
+          }
+        },
+        // Browser ownership stays in main. Runtimes whose CLI cannot open a
+        // browser always get one automatic shell.openExternal; Codex gets the
+        // same recovery only in packaged builds, where its own browser launch
+        // is known to fail silently. Only HTTPS authorize URLs are opened —
+        // never the localhost callback and never a renderer-supplied URL.
+        openOAuthUrl: ({ backendKind, url }) => {
+          const interaction = getAccountRuntimeCapabilities(backendKind)?.login?.interaction;
+          const shouldOpen =
+            interaction === LOGIN_INTERACTIONS.BROWSER ||
+            (app.isPackaged && backendKind === CODEX_BACKEND_KIND);
+          if (!shouldOpen || typeof url !== "string" || !isExternalHttpUrl(url)) {
+            return false;
+          }
+          try {
+            if (new URL(url).protocol !== "https:") return false;
+          } catch {
+            return false;
+          }
+          void shell.openExternal(url).catch((error) => {
+            console.warn("Could not open AI account authorization page", error?.message || error);
+          });
+          return true;
+        },
+        notifyAuthenticated: () => {
+          if (shuttingDown || desktopLifecycle.isQuitting()) return;
+          const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+          if (!win) return;
+          if (!win.isVisible()) win.show();
+          if (win.isMinimized()) win.restore();
+          win.focus();
         },
       },
     });
@@ -636,7 +677,10 @@ if (!singleInstance) {
       // registering before the backend starts is safe. One shared service
       // instance also backs the internal execution endpoint below.
       connectionOps = createConnectionOpsService();
-      registerConnectionIpcHandlers(ipcMain, connectionOps);
+      registerConnectionIpcHandlers(ipcMain, connectionOps, {
+        getWindow: () => mainWindow,
+        getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
+      });
       // Business TEXT_ONLY execution channel: loopback HTTP endpoint the
       // backend reaches with the shared internal bearer. Binds before the
       // backend spawns so its URL can be injected into the backend env.

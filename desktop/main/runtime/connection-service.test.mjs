@@ -4,8 +4,12 @@ import path from "node:path";
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import serviceModule from "./connection-service.js";
+import capabilitiesModule from "./capabilities.js";
+import codexModule from "./codex.js";
 
 const { createConnectionService } = serviceModule;
+const { getAccountRuntimeCapabilities, LOGIN_INTERACTIONS } = capabilitiesModule;
+const { CODEX_BACKEND_KIND } = codexModule;
 
 const FAKE_EXE = "C:\\fake\\codex.exe";
 const RP_A = "rp_11111111-1111-4111-8111-111111111111";
@@ -18,6 +22,7 @@ let runnerScript;
 let backend;
 let service;
 let oauthEvents;
+let operationEvents;
 
 // Runner dispatch: each test installs handlers keyed on the command head.
 // Default handler fails loudly so unexpected invocations surface.
@@ -70,6 +75,7 @@ function makeDeps() {
     },
     runner: vi.fn(runnerImpl),
     notifyOAuthUrl: (e) => oauthEvents.push(e),
+    notifyOperationState: (ops) => operationEvents.push(ops),
   };
 }
 
@@ -96,6 +102,7 @@ beforeEach(() => {
   invocations = [];
   runnerScript = [];
   oauthEvents = [];
+  operationEvents = [];
   backend = {
     resolveTicket: vi.fn(async () => ({
       ok: true,
@@ -171,6 +178,11 @@ describe("desktop entry OAuth recovery wiring", () => {
     // the production entry's misplaced top-level callback.
     delete runtimeDeps.notifyOAuthUrl;
     const send = vi.fn();
+    const openExternal = vi.fn(async () => undefined);
+    const show = vi.fn();
+    const restore = vi.fn();
+    const focus = vi.fn();
+    const packaged = { isPackaged: false };
     let destroyed = false;
     const factory = vm.runInNewContext(`(${factorySource})`, {
       createConnectionService: (options) => createConnectionService({
@@ -183,8 +195,31 @@ describe("desktop entry OAuth recovery wiring", () => {
       credentialBrokerUrl: () => "http://127.0.0.1:9",
       backendPort: 3737,
       internalToken: "synthetic-test-token",
-      mainWindow: { isDestroyed: () => destroyed, webContents: { send } },
-      console: { log: vi.fn() },
+      mainWindow: {
+        isDestroyed: () => destroyed,
+        isVisible: () => false,
+        isMinimized: () => false,
+        show,
+        restore,
+        focus,
+        webContents: { send },
+      },
+      console: { log: vi.fn(), warn: vi.fn() },
+      getAccountRuntimeCapabilities,
+      LOGIN_INTERACTIONS,
+      CODEX_BACKEND_KIND,
+      app: packaged,
+      shell: { openExternal },
+      isExternalHttpUrl: (value) => {
+        try {
+          return ["http:", "https:"].includes(new URL(value).protocol);
+        } catch {
+          return false;
+        }
+      },
+      URL,
+      desktopLifecycle: { isQuitting: () => false },
+      shuttingDown: false,
     });
     const entryService = factory();
     if (operation === "reconnect") {
@@ -204,10 +239,20 @@ describe("desktop entry OAuth recovery wiring", () => {
       ? entryService.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "t1" })
       : entryService.reconnect({ connectionId: "conn-1", ticket: "t1" });
     expect((await run()).ok).toBe(true);
-    expect(send).toHaveBeenCalledExactlyOnceWith("aiConnection:oauthUrl", url);
-    destroyed = true;
+    const oauthCalls = () => send.mock.calls.filter((call) => call[0] === "aiConnection:oauthUrl");
+    expect(oauthCalls()).toEqual([["aiConnection:oauthUrl", url]]);
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalled();
+    packaged.isPackaged = true;
     expect((await run()).ok).toBe(true);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+    expect(oauthCalls()).toHaveLength(2);
+    destroyed = true;
+    const focusCalls = focus.mock.calls.length;
+    expect((await run()).ok).toBe(true);
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    expect(oauthCalls()).toHaveLength(2);
+    expect(focus.mock.calls.length).toBe(focusCalls);
   });
 });
 
@@ -433,7 +478,71 @@ describe("startLogin", () => {
     expect(fs.readdirSync(profilesRoot)).toHaveLength(0);
   });
 
-  it("serializes concurrent logins", async () => {
+  it("preempts an abandoned pending login and completes the fresh retry", async () => {
+    let loginAttempts = 0;
+    runnerScript = [
+      {
+        match: (h) => h === "login",
+        respond: (inv) => {
+          loginAttempts += 1;
+          if (loginAttempts > 1) return respond({})(inv);
+          return new Promise((resolve) => {
+            inv.signal.addEventListener("abort", () =>
+              resolve({ aborted: true, exitCode: null, stdout: "", stderr: "" }),
+            );
+          });
+        },
+      },
+      {
+        match: (h) => h === "login status",
+        respond: respond({ stdout: "Logged in using ChatGPT\n" }),
+      },
+    ];
+    const first = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "a" });
+    await vi.waitFor(() => expect(loginAttempts).toBe(1));
+    const second = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "b" });
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1.code).toBe("LOGIN_CANCELLED");
+    expect(r2.ok).toBe(true);
+    expect(loginAttempts).toBe(2);
+    expect(service.getOperations()).toEqual([]);
+  });
+
+  it("exposes the login lifecycle through getOperations and operation events", async () => {
+    const url = "https://auth.openai.com/oauth/authorize?state=test";
+    let finishLogin;
+    runnerScript = [
+      {
+        match: (h) => h === "login",
+        respond: (inv) => {
+          inv.onStderr?.(`${url}\n`);
+          return new Promise((resolve) => {
+            finishLogin = () => resolve({ exitCode: 0, stdout: "", stderr: "" });
+          });
+        },
+      },
+      {
+        match: (h) => h === "login status",
+        respond: respond({ stdout: "Logged in using ChatGPT\n" }),
+      },
+    ];
+    const pending = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "state" });
+    await vi.waitFor(() => expect(service.getOperations()).toHaveLength(1));
+    expect(service.getOperations()[0]).toMatchObject({
+      operation: "login",
+      backendKind: "CODEX_RUNTIME",
+      phase: "waiting_browser",
+      oauthUrl: url,
+      browserOpened: false,
+    });
+    expect(operationEvents.some((ops) => ops[0]?.phase === "starting")).toBe(true);
+    finishLogin();
+    expect((await pending).ok).toBe(true);
+    expect(service.getOperations()).toEqual([]);
+    expect(operationEvents.at(-1)).toEqual([]);
+  });
+
+  it("cancels a pending login by backendKind after the renderer loses its ticket", async () => {
     runnerScript = [
       {
         match: (h) => h === "login",
@@ -444,18 +553,50 @@ describe("startLogin", () => {
             );
           }),
       },
-      {
-        match: (h) => h === "login status",
-        respond: respond({ stdout: "Logged in using ChatGPT\n" }),
-      },
+      { match: (h) => h === "login status", respond: respond({ stdout: "" }) },
     ];
-    const first = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "a" });
-    const second = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "b" });
-    await new Promise((r) => setTimeout(r, 10));
-    await service.cancelOperation({ ticket: "a" });
-    const [r1, r2] = await Promise.all([first, second]);
-    const codes = [r1.code, r2.code].sort();
-    expect(codes).toEqual(["LOGIN_ALREADY_IN_PROGRESS", "LOGIN_CANCELLED"]);
+    const pending = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "lost" });
+    await vi.waitFor(() => expect(service.getOperations()).toHaveLength(1));
+    const cancel = await service.cancelOperation({ backendKind: "CODEX_RUNTIME" });
+    expect(cancel).toEqual({ ok: true, cancelled: true });
+    expect((await pending).code).toBe("LOGIN_CANCELLED");
+    expect(service.getOperations()).toEqual([]);
+  });
+
+  it("never preempts a legitimate pending login for an invalid retry ticket", async () => {
+    let loginAttempts = 0;
+    backend.resolveTicket.mockImplementation(async (ticket) =>
+      ticket === "bad"
+        ? { ok: false, code: "INVALID_TICKET" }
+        : {
+            ok: true,
+            operationId: "op_valid",
+            operation: "login",
+            backendKind: "CODEX_RUNTIME",
+          },
+    );
+    runnerScript = [
+      {
+        match: (h) => h === "login",
+        respond: (inv) => {
+          loginAttempts += 1;
+          return new Promise((resolve) => {
+            inv.signal.addEventListener("abort", () =>
+              resolve({ aborted: true, exitCode: null, stdout: "", stderr: "" }),
+            );
+          });
+        },
+      },
+      { match: (h) => h === "login status", respond: respond({ stdout: "" }) },
+    ];
+    const first = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "good" });
+    await vi.waitFor(() => expect(service.getOperations()).toHaveLength(1));
+    const rejected = await service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "bad" });
+    expect(rejected.code).toBe("INVALID_TICKET");
+    expect(loginAttempts).toBe(1);
+    expect(service.getOperations()).toHaveLength(1);
+    await service.cancelOperation({ backendKind: "CODEX_RUNTIME" });
+    expect((await first).code).toBe("LOGIN_CANCELLED");
   });
 
   it("fails when the backend rejects the ticket", async () => {
@@ -537,6 +678,66 @@ describe("reconnect", () => {
       outcome: "authenticated",
       accountIdentity: "other@example.com",
     });
+  });
+
+  it("preempts an abandoned runtime login after validating the reconnect ticket", async () => {
+    let loginAttempts = 0;
+    backend.resolveTicket.mockImplementation(async (ticket) =>
+      ticket === "start"
+        ? {
+            ok: true,
+            operationId: "op_start",
+            operation: "login",
+            backendKind: "CODEX_RUNTIME",
+          }
+        : connTicket(),
+    );
+    runnerScript = [
+      {
+        match: (h) => h === "login",
+        respond: (inv) => {
+          loginAttempts += 1;
+          if (loginAttempts > 1) return respond({})(inv);
+          return new Promise((resolve) => {
+            inv.signal.addEventListener("abort", () =>
+              resolve({ aborted: true, exitCode: null, stdout: "", stderr: "" }),
+            );
+          });
+        },
+      },
+      {
+        match: (h) => h === "login status",
+        respond: respond({ stdout: "Logged in using ChatGPT\n" }),
+      },
+    ];
+    const stale = service.startLogin({ backendKind: "CODEX_RUNTIME", ticket: "start" });
+    await vi.waitFor(() => expect(loginAttempts).toBe(1));
+    const retry = service.reconnect({ connectionId: "conn-1", ticket: "reconnect" });
+    const [staleResult, retryResult] = await Promise.all([stale, retry]);
+    expect(staleResult.code).toBe("LOGIN_CANCELLED");
+    expect(retryResult.ok).toBe(true);
+    expect(loginAttempts).toBe(2);
+  });
+
+  it("cancels a pending reconnect by connectionId after the renderer loses its ticket", async () => {
+    runnerScript = [
+      {
+        match: (h) => h === "login",
+        respond: (inv) =>
+          new Promise((resolve) => {
+            inv.signal.addEventListener("abort", () =>
+              resolve({ aborted: true, exitCode: null, stdout: "", stderr: "" }),
+            );
+          }),
+      },
+      { match: (h) => h === "login status", respond: respond({ stdout: "" }) },
+    ];
+    const pending = service.reconnect({ connectionId: "conn-1", ticket: "lost" });
+    await vi.waitFor(() => expect(service.getOperations()).toHaveLength(1));
+    const cancel = await service.cancelOperation({ connectionId: "conn-1" });
+    expect(cancel).toEqual({ ok: true, cancelled: true });
+    expect((await pending).code).toBe("LOGIN_CANCELLED");
+    expect(service.getOperations()).toEqual([]);
   });
 
   it("reports the observed auth state when login does not confirm", async () => {
@@ -830,6 +1031,39 @@ describe("operation guard", () => {
     const second = service.verify({ connectionId: "conn-1", ticket: "t2" });
     const [r1, r2] = await Promise.all([first, second]);
     expect(r1.ok).toBe(true);
-    expect(r2.code).toBe("LOGIN_ALREADY_IN_PROGRESS");
+    expect(r2.code).toBe("CONNECTION_BUSY");
+  });
+
+  it("returns CONNECTION_BUSY for reconnect while inference is in flight", async () => {
+    fs.mkdirSync(path.join(profilesRoot, RP_A), { recursive: true });
+    backend.resolveTicket.mockResolvedValue({
+      ok: true,
+      operationId: "op_rec",
+      operation: "reconnect",
+      backendKind: "CODEX_RUNTIME",
+      connection: connectionRow(),
+    });
+    let finishExec;
+    runnerScript = [
+      {
+        match: (h) => h.startsWith("exec "),
+        respond: () => new Promise((resolve) => {
+          finishExec = () => resolve({ exitCode: 0, stdout: "ok", stderr: "" });
+        }),
+      },
+    ];
+    backend.resolveTicket.mockResolvedValueOnce({
+      ok: true,
+      operationId: "op_exec",
+      operation: "executeText",
+      backendKind: "CODEX_RUNTIME",
+      connection: connectionRow(),
+    });
+    const execPending = service.executeText({ connectionId: "conn-1", ticket: "exec-t", prompt: "hello" });
+    await vi.waitFor(() => expect(invocations.some((inv) => inv.args[0] === "exec")).toBe(true));
+    const reconnect = await service.reconnect({ connectionId: "conn-1", ticket: "t-rec" });
+    expect(reconnect.code).toBe("CONNECTION_BUSY");
+    finishExec();
+    await execPending;
   });
 });

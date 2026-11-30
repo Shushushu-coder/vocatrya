@@ -5,12 +5,13 @@
  * readiness (never silent-install), and per-connection operations mint a
  * ticket then call the unified IPC surface.
  */
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import AiServicesLayout from "@/components/settings/AiServicesLayout";
 import AiConnectionsCard from "@/components/settings/AiConnectionsCard";
 import { ErrorNoticeHost } from "@/components/common/ErrorNoticeHost";
 import { resetErrorNoticesForTests } from "@/lib/errorNotices";
+import { toastError, toastInfo } from "@/lib/toast";
 
 vi.mock("@/lib/toast", () => ({
   toastSuccess: vi.fn(),
@@ -186,6 +187,8 @@ function installBridges({
     listModels: vi.fn(async () => ({ ok: true, models: [] })),
     runSmoke: vi.fn(async () => ({ ok: true, matched: true, text: "ok" })),
     onOAuthUrl: vi.fn(() => () => {}),
+    getOperations: vi.fn(async () => []),
+    onOperationState: vi.fn(() => () => {}),
   } as any;
 }
 
@@ -204,7 +207,7 @@ describe("AiConnectionsCard", () => {
       return () => {};
     });
     let finish!: (value: { ok: false; code: string }) => void;
-    window.vocatryaAi!.reconnect = vi.fn(() => new Promise<{ ok: false; code: string }>((resolve) => { finish = resolve; }));
+    window.vocatryaAi!.reconnect = vi.fn(() => new Promise<{ ok: false; code: string }>((resolve) => { finish = resolve; })) as any;
     render(<AiConnectionsCard />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Reconnect" }));
@@ -447,6 +450,91 @@ it("uses the selected OpenCode product from the compact connect menu", async () 
   expect(actionMocks.mintAiConnectionTicket).toHaveBeenCalledWith(expect.objectContaining({ backendKind: "OPENCODE_RUNTIME", accountProvider: "OPENCODE_ZEN" }));
 });
 
+it("locks the connect action synchronously while the ticket is minting", async () => {
+  installBridges();
+  let releaseMint!: (value: any) => void;
+  actionMocks.mintAiConnectionTicket.mockImplementationOnce(
+    () => new Promise((resolve) => { releaseMint = resolve; }),
+  );
+  render(<AiConnectionsCard />);
+  const connect = await screen.findByRole("button", { name: "Connect Claude" });
+  fireEvent.click(connect);
+  fireEvent.click(connect);
+  expect(actionMocks.mintAiConnectionTicket).toHaveBeenCalledTimes(1);
+  releaseMint({ success: true, data: { ticket: "ticket-1", operationId: "op_1" } });
+  await waitFor(() => expect(window.vocatryaAi!.startLogin).toHaveBeenCalledTimes(1));
+});
+
+it("keeps a connecting new service in the available column with in-place progress", async () => {
+  installBridges();
+  let finishLogin!: (value: any) => void;
+  window.vocatryaAi!.startLogin = vi.fn(() => new Promise((resolve) => { finishLogin = resolve; })) as any;
+  render(<AiServicesLayout><AiConnectionsCard /></AiServicesLayout>);
+  const name = await screen.findByRole("button", { name: "ChatGPT" });
+  const row = name.parentElement!.parentElement!;
+  const user = userEvent.setup();
+  await user.click(within(row).getByRole("button", { name: "Connect ChatGPT" }));
+  await waitFor(() => expect(window.vocatryaAi!.startLogin).toHaveBeenCalled());
+  const available = screen.getByTestId("ai-services-account-available");
+  const connected = screen.getByTestId("ai-services-account-connected");
+  expect(within(available).getByTestId("login-progress")).toBeInTheDocument();
+  expect(within(available).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  expect(within(connected).queryByTestId("login-progress")).not.toBeInTheDocument();
+  await act(async () => finishLogin({ ok: true, connection: {} }));
+});
+
+it("restores waiting-browser progress and ticketless cancellation after remount", async () => {
+  installBridges();
+  const operation = {
+    backendKind: "CODEX_RUNTIME",
+    accountProvider: "OPENAI",
+    connectionId: null,
+    operation: "login",
+    phase: "waiting_browser",
+    startedAt: new Date().toISOString(),
+    oauthUrl: "https://auth.openai.com/authorize?state=restore",
+    browserOpened: true,
+  };
+  window.vocatryaAi!.getOperations = vi.fn(async () => [operation]) as any;
+  const first = render(<AiConnectionsCard />);
+  expect(await screen.findByTestId("login-progress")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Open authorization page" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
+  expect(
+    screen.getAllByText(/The authorization page opened in your browser/i),
+  ).toHaveLength(1);
+  // Unrelated providers stay interactive while one backend awaits browser OAuth.
+  expect(screen.getByRole("button", { name: "Connect Claude" })).toBeEnabled();
+  first.unmount();
+  render(<AiConnectionsCard />);
+  expect(await screen.findByTestId("login-progress")).toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+  expect(window.vocatryaAi!.cancelOperation).toHaveBeenCalledWith(
+    expect.objectContaining({ backendKind: "CODEX_RUNTIME" }),
+  );
+});
+
+it("cancels an in-flight reconnect by ticket, connection and backend", async () => {
+  installBridges({ connections: [{ id: "reconnect-cancel", backendKind: "CODEX_RUNTIME", displayName: "Reconnect account", status: "REAUTH_REQUIRED" }] });
+  let finish!: (value: any) => void;
+  window.vocatryaAi!.reconnect = vi.fn(() => new Promise((resolve) => { finish = resolve; })) as any;
+  render(<AiConnectionsCard />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(window.vocatryaAi!.reconnect).toHaveBeenCalled());
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(window.vocatryaAi!.cancelOperation).toHaveBeenCalledWith(
+    expect.objectContaining({
+      ticket: "ticket-1",
+      connectionId: "reconnect-cancel",
+      backendKind: "CODEX_RUNTIME",
+    }),
+  );
+  await act(async () => finish({ ok: false, code: "LOGIN_CANCELLED" }));
+  expect(toastInfo).toHaveBeenCalled();
+  expect(toastError).not.toHaveBeenCalled();
+});
+
 // Re-clicking "Connect" on an already-connected provider mints a duplicate
 // connection row and another login jump — the button hides per provider
 // (Go connected still offers Zen, a different product on the same runtime).
@@ -497,5 +585,5 @@ it("mirrors a REAUTH_REQUIRED connection into one top-left error notice", async 
   const notices = await screen.findAllByTestId("error-notice");
   expect(notices).toHaveLength(1);
   expect(notices[0]).toHaveAttribute("data-kind", "ai-connection:REAUTH_REQUIRED");
-  resetErrorNoticesForTests();
+  act(() => resetErrorNoticesForTests());
 });

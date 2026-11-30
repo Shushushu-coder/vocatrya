@@ -128,6 +128,7 @@ const RUNTIME_CHANNELS = Object.freeze({
 const AI_CONNECTION_CHANNELS = Object.freeze({
   startLogin: "aiConnection:startLogin",
   cancelOperation: "aiConnection:cancelOperation",
+  getOperations: "aiConnection:getOperations",
   reconnect: "aiConnection:reconnect",
   disconnect: "aiConnection:disconnect",
   verify: "aiConnection:verify",
@@ -138,6 +139,7 @@ const AI_CONNECTION_CHANNELS = Object.freeze({
 // Main → renderer events.
 const AI_CONNECTION_EVENTS = Object.freeze({
   oauthUrl: "aiConnection:oauthUrl",
+  operationState: "aiConnection:operationState",
 });
 
 contextBridge.exposeInMainWorld("vocatryaRuntime", {
@@ -177,11 +179,13 @@ contextBridge.exposeInMainWorld("vocatryaAi", {
       backendKind,
       ticket,
     }),
-  cancelOperation: ({ ticket, connectionId }) =>
+  cancelOperation: ({ ticket, connectionId, backendKind }) =>
     ipcRenderer.invoke(AI_CONNECTION_CHANNELS.cancelOperation, {
       ticket,
       connectionId,
+      backendKind,
     }),
+  getOperations: () => ipcRenderer.invoke(AI_CONNECTION_CHANNELS.getOperations),
   reconnect: ({ connectionId, ticket }) =>
     ipcRenderer.invoke(AI_CONNECTION_CHANNELS.reconnect, {
       connectionId,
@@ -218,6 +222,16 @@ contextBridge.exposeInMainWorld("vocatryaAi", {
     ipcRenderer.on(AI_CONNECTION_EVENTS.oauthUrl, listener);
     return () =>
       ipcRenderer.removeListener(AI_CONNECTION_EVENTS.oauthUrl, listener);
+  },
+  // Authoritative main-process operation snapshots. The payload is an array
+  // of sanitized login/lifecycle entries — no paths, tickets, or credentials.
+  onOperationState: (callback) => {
+    const listener = (_event, operations) => {
+      if (Array.isArray(operations)) callback(operations);
+    };
+    ipcRenderer.on(AI_CONNECTION_EVENTS.operationState, listener);
+    return () =>
+      ipcRenderer.removeListener(AI_CONNECTION_EVENTS.operationState, listener);
   },
 });
 
