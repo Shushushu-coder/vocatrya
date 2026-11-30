@@ -209,9 +209,14 @@ function createAcpTurnStreamParser({
       const text =
         typeof content?.text === "string"
           ? content.text
-          : typeof update.text === "string"
-            ? update.text
-            : null;
+          : Array.isArray(content)
+            ? content
+                .filter((c) => c && typeof c.text === "string")
+                .map((c) => c.text)
+                .join("")
+            : typeof update.text === "string"
+              ? update.text
+              : null;
       if (text) {
         deltaText += text;
         queueEvent({ type: "text-delta", delta: text });

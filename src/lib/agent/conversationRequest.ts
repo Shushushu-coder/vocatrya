@@ -113,6 +113,65 @@ function admitMultimodalInputs(parts: UIMessage["parts"]): {
   return { nativeImages, mediaAttachments, imageBytes, totalBytes };
 }
 
+// Re-validates transient wire attachments re-supplied by the client during an
+// in-session regenerate / reanswer / retry_step. Only permitted when the
+// target turn's persisted user message actually recorded media parts (prevents
+// smuggling new bytes onto a text-only turn); never persisted to SQLite.
+function admitWireMediaAttachments(
+  attachments: AIMediaAttachment[],
+  messages: UIMessage[],
+): {
+  nativeImages: { type: "image"; url: string }[];
+  mediaAttachments: AIMediaAttachment[];
+} | null {
+  if (attachments.length > APP_CONSTANTS.AGENT_IMAGE_MAX_PER_MESSAGE) {
+    return null;
+  }
+  const latestUser = [...messages].reverse().find((m) => m.role === "user");
+  const expectedMediaCount = (latestUser?.parts ?? []).filter(
+    (p) => isAgentImagePart(p) || isAgentMediaPart(p),
+  ).length;
+  if (expectedMediaCount === 0 || attachments.length > expectedMediaCount) {
+    return null;
+  }
+  const nativeImages: { type: "image"; url: string }[] = [];
+  const mediaAttachments: AIMediaAttachment[] = [];
+  for (const item of attachments) {
+    if (typeof item.dataUrl !== "string") return null;
+    if (item.type === "image") {
+      if (item.dataUrl.length > 8 * 1024 * 1024) return null;
+      const decoded = decodeAgentImageDataUrl(item.dataUrl);
+      if (!decoded || decoded.mediaType !== item.mediaType) return null;
+      if (CODEX_NATIVE_IMAGE_MIMES.has(decoded.mediaType)) {
+        nativeImages.push({ type: "image", url: item.dataUrl });
+      }
+      mediaAttachments.push({
+        type: "image",
+        mediaType: decoded.mediaType,
+        dataUrl: item.dataUrl,
+        ...(item.name ? { name: item.name } : {}),
+      });
+    } else {
+      if (item.dataUrl.length > 28 * 1024 * 1024) return null;
+      const decoded = decodeAgentMediaDataUrl(item.dataUrl);
+      if (
+        !decoded ||
+        decoded.kind !== item.type ||
+        decoded.mediaType !== item.mediaType
+      ) {
+        return null;
+      }
+      mediaAttachments.push({
+        type: decoded.kind,
+        mediaType: decoded.mediaType,
+        dataUrl: item.dataUrl,
+        ...(item.name ? { name: item.name } : {}),
+      });
+    }
+  }
+  return { nativeImages, mediaAttachments };
+}
+
 // Cumulative declared bytes over already-admitted image and audio/video parts.
 function conversationMediaBytes(messages: UIMessage[]): { imageBytes: number; totalBytes: number } {
   let imageBytes = 0;
@@ -147,6 +206,7 @@ export type ConversationOperation = {
   turnId?: string;
   stepIndex?: number;
   role?: "pilot" | "insight" | "reflect";
+  attachments?: AIMediaAttachment[];
 };
 export type ConversationRequest = {
   operation?: ConversationOperation["operation"];
@@ -296,6 +356,12 @@ export async function admitConversationRequest(input: ConversationOperation & {
         if (!step || step.userId !== input.userId || step.conversationId !== row.id || !["FAILED", "CANCELLED"].includes(step.status)) {
           return { error: "CONVERSATION_TURN_CONFLICT" as const };
         }
+        if (input.attachments?.length) {
+          const admitted = admitWireMediaAttachments(input.attachments, messages);
+          if (!admitted) return { error: "NATIVE_IMAGE_INPUT_INVALID" as const };
+          if (admitted.nativeImages.length > 0) nativeImages = admitted.nativeImages;
+          if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
+        }
       } else if (input.operation === "reanswer") {
         if (hasBlockingPending || !input.targetMessageId || !input.role) {
           return { error: "CONVERSATION_TURN_CONFLICT" as const };
@@ -303,6 +369,12 @@ export async function admitConversationRequest(input: ConversationOperation & {
         const target = messages.find(m => m.id === input.targetMessageId);
         if (!target || target.role !== "assistant") {
           return { error: "CONVERSATION_TURN_CONFLICT" as const };
+        }
+        if (input.attachments?.length) {
+          const admitted = admitWireMediaAttachments(input.attachments, messages);
+          if (!admitted) return { error: "NATIVE_IMAGE_INPUT_INVALID" as const };
+          if (admitted.nativeImages.length > 0) nativeImages = admitted.nativeImages;
+          if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
         }
         // D05/D06: reanswer appends a new role reply while preserving existing
         // messages, writes and approvals (never deletes or replays the target).
@@ -330,6 +402,12 @@ export async function admitConversationRequest(input: ConversationOperation & {
             if (committed) return { error: "CONVERSATION_TURN_CONFLICT" as const };
           }
           messages.splice(index);
+        }
+        if (input.attachments?.length) {
+          const admitted = admitWireMediaAttachments(input.attachments, messages);
+          if (!admitted) return { error: "NATIVE_IMAGE_INPUT_INVALID" as const };
+          if (admitted.nativeImages.length > 0) nativeImages = admitted.nativeImages;
+          if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
         }
       } else {
         const proposal = pending.find(p => p.part.approval?.id === input.approvalId);

@@ -7,6 +7,7 @@ import {
 } from "@/lib/ai/media";
 import { buildByokModelInput } from "@/lib/ai/byok-execution";
 import { ManagedGatewayRuntime } from "../services/managed-ai/src/gateway";
+import { AgentChatRequestSchema } from "@/models/agent.schema";
 
 const PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -102,5 +103,44 @@ describe("multimodal media contract", () => {
     expect(parts[1]).toEqual({ type: "image_url", image_url: { url: PNG_URL } });
     expect(parts[2]).toEqual({ type: "input_audio", input_audio: { data: WAV_B64, format: "wav" } });
     expect(parts[3]).toEqual({ type: "video_url", video_url: { url: MP4_URL } });
+  });
+
+  it("accepts transient wire attachments on regenerate, reanswer, and retry_step schemas", () => {
+    const base = { conversationId: "conv-1", expectedRevision: 2, requestId: "req-1" };
+    expect(
+      AgentChatRequestSchema.safeParse({
+        ...base,
+        operation: "regenerate",
+        targetMessageId: "a1",
+        attachments: [ATTACHMENTS[0]],
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentChatRequestSchema.safeParse({
+        ...base,
+        operation: "reanswer",
+        targetMessageId: "a1",
+        role: "insight",
+        attachments: [ATTACHMENTS[0]],
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentChatRequestSchema.safeParse({
+        ...base,
+        operation: "retry_step",
+        turnId: "t1",
+        stepIndex: 0,
+        attachments: [ATTACHMENTS[0]],
+      }).success,
+    ).toBe(true);
+    // Rejects unknown extra keys on wire attachments (strict contract)
+    expect(
+      AgentChatRequestSchema.safeParse({
+        ...base,
+        operation: "regenerate",
+        targetMessageId: "a1",
+        attachments: [{ ...ATTACHMENTS[0], extra: "nope" }],
+      }).success,
+    ).toBe(false);
   });
 });

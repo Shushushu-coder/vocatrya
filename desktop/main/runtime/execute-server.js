@@ -262,7 +262,14 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
           sendJson(res, 400, { ok: false, code: "INVALID_PAYLOAD" });
           return;
         }
-        attachments = sanitized;
+        // Forward the validated 4-key wire shape so connection-service's own
+        // defense-in-depth sanitizeMediaAttachments pass accepts it cleanly.
+        attachments = sanitized.map(({ type, mediaType, dataUrl, name }) => ({
+          type,
+          mediaType,
+          dataUrl,
+          name,
+        }));
       } else if (isMultimodalHeader && Buffer.byteLength(raw, "utf8") > bodyCap) {
         // Header claimed multimodal to unlock the larger body cap, yet no
         // attachments were sent — enforce the text-only body limit.

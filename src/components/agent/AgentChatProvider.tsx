@@ -90,6 +90,7 @@ import {
   normalizeMediaType,
   type AgentImageChip,
 } from "@/lib/agent/agentImages";
+import type { AIMediaAttachment } from "@/lib/ai/media";
 import {
   AGENT_CONTEXT_USAGE_PART_TYPE,
   type AgentContextUsage,
@@ -448,6 +449,10 @@ function useAgentChatValue(
     | { operation: "retry_step"; turnId: string; stepIndex: number }
     | null
   >(null);
+  // Transient in-memory cache of media dataUrls sent during this session
+  // (never persisted to storage/DB), so in-session regenerate / reanswer /
+  // retry_step can re-supply media bytes after server-side metadata stripping.
+  const sessionMediaCacheRef = useRef<Map<string, AIMediaAttachment[]>>(new Map());
   const needsDurableSyncRef = useRef(false);
   const completedExecutionRef = useRef<string | null>(null);
   const recoveryRef = useRef<{ conversationId: string; requestId: string } | null>(null);
@@ -815,6 +820,64 @@ function useAgentChatValue(
     );
   }
 
+  const extractWireMediaAttachments = (
+    msg: UIMessage | undefined,
+  ): AIMediaAttachment[] => {
+    const out: AIMediaAttachment[] = [];
+    for (const part of msg?.parts ?? []) {
+      if (isAgentImagePart(part) && typeof part.data.dataUrl === "string") {
+        out.push({
+          type: "image",
+          mediaType: part.data.mediaType,
+          dataUrl: part.data.dataUrl,
+          name: part.data.name,
+        });
+      } else if (isAgentMediaPart(part) && typeof part.data.dataUrl === "string") {
+        out.push({
+          type: part.data.kind,
+          mediaType: part.data.mediaType,
+          dataUrl: part.data.dataUrl,
+          name: part.data.name,
+        });
+      }
+    }
+    return out;
+  };
+  const rememberTurnMedia = (convId: string, msg: UIMessage | undefined) => {
+    if (!msg || msg.role !== "user" || !msg.id) return;
+    const items = extractWireMediaAttachments(msg);
+    if (items.length === 0) return;
+    const cache = sessionMediaCacheRef.current;
+    const key = `${convId}:${msg.id}`;
+    cache.delete(key);
+    cache.set(key, items);
+    while (cache.size > 6) {
+      const oldest = cache.keys().next().value;
+      if (!oldest) break;
+      cache.delete(oldest);
+    }
+  };
+  const lookupTurnMedia = (
+    convId: string,
+    msgs: UIMessage[],
+    targetId?: string,
+  ): AIMediaAttachment[] | undefined => {
+    const targetIdx = targetId ? msgs.findIndex((m) => m.id === targetId) : -1;
+    const searchEnd = targetIdx >= 0 ? targetIdx : msgs.length - 1;
+    let userMsg: UIMessage | undefined;
+    for (let i = searchEnd; i >= 0; i -= 1) {
+      if (msgs[i]?.role === "user") {
+        userMsg = msgs[i];
+        break;
+      }
+    }
+    if (!userMsg) return undefined;
+    const cached = sessionMediaCacheRef.current.get(`${convId}:${userMsg.id}`);
+    if (cached && cached.length > 0) return cached;
+    const inline = extractWireMediaAttachments(userMsg);
+    return inline.length > 0 ? inline : undefined;
+  };
+
   const chat = useChat({
     messages: initial?.messages ?? seedMessages,
     transport: new VocatryaChatTransport({
@@ -835,6 +898,11 @@ function useAgentChatValue(
           recoveryRef.current = null;
           completedExecutionRef.current = null;
           durableApprovalRef.current = false;
+          const specialAttachments = lookupTurnMedia(
+            id,
+            messages,
+            specialOp.operation === "reanswer" ? specialOp.targetMessageId : undefined,
+          );
           return {
             headers: { "x-vocatrya-unified-chat": "1" },
             body: {
@@ -842,6 +910,7 @@ function useAgentChatValue(
               requestId,
               expectedRevision: revisionRef.current,
               ...specialOp,
+              ...(specialAttachments?.length ? { attachments: specialAttachments } : {}),
             },
           };
         }
@@ -850,11 +919,17 @@ function useAgentChatValue(
         replayNextRequestRef.current = false;
         const approval = last?.parts.find(p => isToolUIPart(p) && p.state === "approval-responded" && p.approval?.id === selectedApprovalRef.current);
         const operation = trigger === "regenerate-message" ? "regenerate" : approval ? "approval" : "send";
+        if (operation === "send") rememberTurnMedia(id, last);
+        const regenerateTarget = regenerateTargetRef.current ?? messageId;
+        const regenerateAttachments =
+          operation === "regenerate"
+            ? lookupTurnMedia(id, messages, regenerateTarget)
+            : undefined;
         activeExecutionRef.current = {
           conversationId: id, requestId, existingWrites: savedWriteCallIds(messages), operation,
           ...(replayed ? { retried: true } : {}),
           ...(operation === "send" && last ? { message: last } : {}),
-          ...(operation === "regenerate" ? { targetMessageId: regenerateTargetRef.current ?? messageId } : {}),
+          ...(operation === "regenerate" ? { targetMessageId: regenerateTarget } : {}),
         };
         recoveryRef.current = null;
         completedExecutionRef.current = null;
@@ -863,7 +938,10 @@ function useAgentChatValue(
           headers: { "x-vocatrya-unified-chat": "1" },
           body: {
             conversationId: id, requestId, expectedRevision: revisionRef.current, operation,
-            ...(operation === "send" ? { newMessage: last } : operation === "regenerate" ? { targetMessageId: regenerateTargetRef.current ?? messageId } : {
+            ...(operation === "send" ? { newMessage: last } : operation === "regenerate" ? {
+              targetMessageId: regenerateTarget,
+              ...(regenerateAttachments?.length ? { attachments: regenerateAttachments } : {}),
+            } : {
               approvalId: isToolUIPart(approval!) ? approval!.approval?.id : undefined,
               decision: isToolUIPart(approval!) ? approval!.approval?.approved : undefined,
               reason: isToolUIPart(approval!) ? approval!.approval?.reason : undefined,
@@ -1813,6 +1891,9 @@ function useAgentChatValue(
       if (!result.success) {
         setActionError({ code: result.code ?? "GENERIC" });
         return false;
+      }
+      for (const key of sessionMediaCacheRef.current.keys()) {
+        if (key.startsWith(`${id}:`)) sessionMediaCacheRef.current.delete(key);
       }
       setHistoryVersion((n) => n + 1);
       if (id !== conversationIdRef.current) return true;

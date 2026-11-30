@@ -421,5 +421,58 @@ describe("real SQLite request authority with two independent clients", () => {
         code: "NATIVE_IMAGE_INPUT_INVALID",
       });
     });
+
+    it("admits transient wire attachments on regenerate when the latest user turn has media, and rejects smuggling on text-only turns", async () => {
+      // Seed an image turn + assistant reply (metadata-only persisted).
+      const sent = await sendImage(imageMessage("img-regen"));
+      await finishConversationRequest(
+        sent,
+        [...sent.messages, { id: "a-regen", role: "assistant", parts: [{ type: "text", text: "old" }] }],
+        a,
+      );
+      const rev = (await load()).revision;
+      const regen = await admitConversationRequest(
+        {
+          userId,
+          conversationId,
+          requestId: "req-regen-img",
+          expectedRevision: rev,
+          operation: "regenerate",
+          targetMessageId: "a-regen",
+          attachments: [{ type: "image", mediaType: "image/png", dataUrl: PNG, name: "img-regen.png" }],
+        },
+        a,
+      );
+      expect(regen.mediaAttachments).toHaveLength(1);
+      expect(regen.mediaAttachments?.[0]).toMatchObject({ type: "image", mediaType: "image/png", dataUrl: PNG });
+      expect((await load()).messages).not.toContain("base64");
+      await cancelConversationRequest(userId, conversationId, "req-regen-img", a);
+
+      // Smuggling attachments onto a text-only turn must fail closed.
+      await a.chatConversation.update({
+        where: { id: conversationId },
+        data: {
+          revision: 0,
+          messages: JSON.stringify([
+            { id: "u-text", role: "user", parts: [{ type: "text", text: "plain" }] },
+            { id: "a-text", role: "assistant", parts: [{ type: "text", text: "reply" }] },
+          ]),
+        },
+      });
+      await expect(
+        admitConversationRequest(
+          {
+            userId,
+            conversationId,
+            requestId: "req-smuggle",
+            expectedRevision: 0,
+            operation: "regenerate",
+            targetMessageId: "a-text",
+            attachments: [{ type: "image", mediaType: "image/png", dataUrl: PNG, name: "smuggle.png" }],
+          },
+          a,
+        ),
+      ).rejects.toMatchObject({ code: "NATIVE_IMAGE_INPUT_INVALID" });
+    });
   });
 });

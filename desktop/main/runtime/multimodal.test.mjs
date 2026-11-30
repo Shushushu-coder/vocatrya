@@ -13,6 +13,7 @@ import cursor from "./cursor.js";
 import antigravity from "./antigravity.js";
 import streaming from "./streaming.js";
 import executeServer from "./execute-server.js";
+import connectionService from "./connection-service.js";
 
 const PNG_1X1_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -346,6 +347,208 @@ describe("execute-server multimodal boundary", () => {
       expect(resBad.status).toBe(400);
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("end-to-end execute-server -> real connection-service -> Devin ACP delivers image blocks without double-sanitization failure", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vocatrya-e2e-mm-"));
+    const profilesRoot = path.join(tmpRoot, "profiles");
+    const workRoot = path.join(tmpRoot, "work");
+    const fakeDevinExe = "C:\\fake\\devin.exe";
+    const profileRef = "rp_11111111-1111-4111-8111-111111111111";
+    const acpCalls = [];
+    let probeCount = 0;
+
+    // Pre-seed devin config with org_id so prepareSession skips cloud whoami.
+    const cfgPath = devin.devinConfigPath(path.join(profilesRoot, profileRef));
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify({ devin: { org_id: "org-test" } }), "utf8");
+
+    const fakeRunner = async (inv) => {
+      // Capability probe uses plain `devin -p`
+      if (inv.args[0] === "-p") {
+        probeCount += 1;
+        const reply = `{"probe":"${devin.DEVIN_CAPABILITY_PROBE_TOKEN}","ok":true}`;
+        if (typeof inv.onStdout === "function") {
+          inv.onStdout(Buffer.from(reply, "utf8"));
+        }
+        return { exitCode: 0, stdout: reply, stderr: "", timedOut: false, aborted: false };
+      }
+      // Multimodal execution must invoke `devin acp --process-model in-process`
+      const sentMessages = [];
+      let ended = false;
+      const stdin = {
+        write(chunk) {
+          for (const line of String(chunk).split("\n")) {
+            if (!line.trim()) continue;
+            const msg = JSON.parse(line);
+            sentMessages.push(msg);
+            if (msg.method === "initialize") {
+              inv.onStdout?.(
+                Buffer.from(
+                  `${JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      protocolVersion: 1,
+                      agentCapabilities: {
+                        promptCapabilities: { image: true, audio: false, embeddedContext: true },
+                      },
+                    },
+                  })}\n`,
+                  "utf8",
+                ),
+              );
+            } else if (msg.method === "session/new") {
+              inv.onStdout?.(
+                Buffer.from(
+                  `${JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { sessionId: "sess-e2e" },
+                  })}\n`,
+                  "utf8",
+                ),
+              );
+            } else if (msg.method === "session/prompt") {
+              const answer = '{"type":"assistant_response","tool":null,"arguments":null}';
+              inv.onStdout?.(
+                Buffer.from(
+                  `${JSON.stringify({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "sess-e2e",
+                      update: {
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: answer },
+                      },
+                    },
+                  })}\n${JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { stopReason: "end_turn" },
+                  })}\n`,
+                  "utf8",
+                ),
+              );
+            }
+          }
+        },
+        end() {
+          ended = true;
+        },
+      };
+      inv.onStdinReady?.(stdin);
+      acpCalls.push({ args: inv.args.slice(), sentMessages, ended });
+      return { exitCode: 0, stdout: "", stderr: "", timedOut: false, aborted: false };
+    };
+
+    const realService = connectionService.createConnectionService({
+      profilesRoot,
+      smokeWorkRoot: workRoot,
+      execWorkRoot: workRoot,
+      backend: {
+        resolveTicket: async () => ({
+          ok: true,
+          operation: "executeText",
+          operationId: "op-1",
+          backendKind: "DEVIN_RUNTIME",
+          connection: {
+            id: "c-devin",
+            userId: "u1",
+            provider: "DEVIN",
+            authType: "ACCOUNT_LOGIN",
+            backendKind: "DEVIN_RUNTIME",
+            status: "CONNECTED",
+            archivedAt: null,
+            runtimeProfileRef: profileRef,
+          },
+        }),
+        completeOperation: async () => ({ ok: true }),
+      },
+      deps: {
+        platform: "win32",
+        env: { PATH: "C:\\Windows" },
+        existsSyncImpl: (p) => p === fakeDevinExe || fs.existsSync(p),
+        spawnSyncImpl: (cmd) => {
+          if (cmd === "where.exe") return { status: 0, stdout: `${fakeDevinExe}\r\n`, stderr: "" };
+          return { status: 0, stdout: "devin 3000.15.14\n", stderr: "" };
+        },
+        runner: fakeRunner,
+      },
+    });
+
+    const server = executeServer.createExecutionServer({
+      token: "secret-e2e",
+      service: realService,
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const headers = {
+        authorization: "Bearer secret-e2e",
+        "content-type": "application/json",
+        "x-vocatrya-multimodal": "1",
+      };
+      // 1. Decision step (/execute with structuredOutput + image attachment)
+      const execRes = await fetch(`${base}/internal/ai-connections/execute`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ticket: "t-exec",
+          connectionId: "c-devin",
+          model: "swe-2-1-max",
+          prompt: "Inspect job posting image",
+          permissionScope: "TEXT_ONLY",
+          structuredOutput: {
+            schema: { type: "object" },
+            schemaName: "vocatrya_agent_decision",
+          },
+          attachments: [SAMPLE_IMAGE],
+        }),
+      });
+      expect(execRes.status).toBe(200);
+      const execJson = await execRes.json();
+      expect(execJson.ok).toBe(true);
+      expect(execJson.text).toContain("assistant_response");
+
+      // 2. Final answer stream (/execute-stream with image attachment)
+      const streamRes = await fetch(`${base}/internal/ai-connections/execute-stream`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ticket: "t-stream",
+          connectionId: "c-devin",
+          model: "swe-2-1-max",
+          prompt: "Summarize job posting image",
+          permissionScope: "TEXT_ONLY",
+          attachments: [SAMPLE_IMAGE],
+        }),
+      });
+      expect(streamRes.status).toBe(200);
+      const ndjson = (await streamRes.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(ndjson.some((e) => e.type === "text-delta")).toBe(true);
+      expect(ndjson.at(-1)?.type).toBe("completed");
+
+      expect(probeCount).toBeGreaterThanOrEqual(1);
+      expect(acpCalls).toHaveLength(2);
+      for (const call of acpCalls) {
+        expect(call.args).toEqual(["acp", "--process-model", "in-process", "--model", "swe-2-1-max"]);
+        const promptReq = call.sentMessages.find((m) => m.method === "session/prompt");
+        expect(promptReq.params.prompt[1]).toEqual({
+          type: "image",
+          mimeType: "image/png",
+          data: PNG_1X1_B64,
+        });
+        expect(call.ended).toBe(true);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });
