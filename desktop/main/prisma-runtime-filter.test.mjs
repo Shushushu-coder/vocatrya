@@ -9,8 +9,15 @@ describe("Prisma packaging filter (node_modules-relative paths)", () => {
   it.each([
     "@prisma/engines/node_modules/.cache",
     "@prisma/engines/node_modules/.cache/master/future-hash/windows/engine.gz",
+    "@prisma/engines/query_engine-windows.dll.node",
+    "prisma/query_engine-windows.dll.node",
+    "prisma/build/query_engine_bg.sqlite.wasm",
+    "prisma/build/query_engine_bg.postgresql.wasm",
+    "prisma/build/query_compiler_bg.mysql.wasm",
+    "prisma/prisma-client/runtime/query_engine_bg.sqlite.wasm-base64.js",
     "effect/dist/cjs/Effect.js.map",
     "other/nested/source.js.map",
+    "other/types.d.ts",
     "effect/src", "effect/src/Effect.ts",
     "effect/dist/dts", "effect/dist/dts/Effect.d.ts",
     "effect\\dist\\dts\\Effect.d.ts.map",
@@ -18,14 +25,14 @@ describe("Prisma packaging filter (node_modules-relative paths)", () => {
 
   it.each([
     "@prisma/engines/schema-engine-windows.exe",
-    "@prisma/engines/query_engine-windows.dll.node",
-    "prisma/query_engine-windows.dll.node",
     "prisma/build/index.js", "prisma/package.json", "prisma/LICENSE",
+    "prisma/build/schema_engine_bg.wasm",
+    "prisma/build/prisma_schema_build_bg.wasm",
     "effect/package.json", "effect/LICENSE", "effect/dist/cjs/Effect.js",
     "effect/dist/esm/Effect.js", "effect/src-extra/index.js",
     "effect/dist/dts-extra/index.js", "other/src/index.ts",
     "other/node_modules/.cache/keep.js",
-    "prisma/prisma-client/index.js", "prisma/build/query_engine_bg.sqlite.wasm",
+    "prisma/prisma-client/index.js",
   ])("retains %s", (entry) => expect(isExcludedPrismaRuntimeArtifact(entry)).toBe(false));
 
   it("guards only migration dependencies, including directory reintroductions", () => {
@@ -46,11 +53,20 @@ describe("Prisma packaging filter (node_modules-relative paths)", () => {
   it("applies the policy at recursive package copy boundaries and preserves required payload", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "voc-filter-assemble-"));
     const retained = [
-      "prisma/build/index.js", "prisma/query_engine-windows.dll.node",
-      "@prisma/engines/schema-engine-windows.exe", "@prisma/engines/query_engine-windows.dll.node",
+      "prisma/build/index.js",
+      "prisma/build/schema_engine_bg.wasm",
+      "prisma/build/prisma_schema_build_bg.wasm",
+      "@prisma/engines/schema-engine-windows.exe",
       "effect/dist/cjs/index.js", "effect/dist/esm/index.js", "effect/LICENSE",
     ];
-    const excluded = ["@prisma/engines/node_modules/.cache/new-hash/engine", "effect/src/index.ts", "effect/dist/dts/index.d.ts", "effect/dist/cjs/index.js.map"];
+    const excluded = [
+      "@prisma/engines/node_modules/.cache/new-hash/engine",
+      "@prisma/engines/query_engine-windows.dll.node",
+      "prisma/query_engine-windows.dll.node",
+      "prisma/build/query_engine_bg.sqlite.wasm",
+      "prisma/build/query_compiler_bg.postgresql.wasm",
+      "effect/src/index.ts", "effect/dist/dts/index.d.ts", "effect/dist/cjs/index.js.map",
+    ];
     function write(relative, text = "fixture") {
       const absolute = path.join(root, relative);
       fs.mkdirSync(path.dirname(absolute), { recursive: true });
