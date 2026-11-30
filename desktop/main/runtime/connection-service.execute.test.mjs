@@ -485,6 +485,116 @@ describe("executeTextStream", () => {
     expect(inv.cwd.startsWith(execWorkRoot)).toBe(true);
   });
 
+  it("drives Antigravity stream-json stdin/stdout and reconciles deltas", async () => {
+    const localAppData = fs.mkdtempSync(path.join(os.tmpdir(), "agy-localapp-"));
+    const agyBin = path.join(localAppData, "agy", "bin");
+    fs.mkdirSync(agyBin, { recursive: true });
+    const agyExe = path.join(agyBin, "agy.exe");
+    fs.writeFileSync(agyExe, "");
+    backend.resolveTicket.mockResolvedValue(
+      resolveOk({
+        backendKind: "ANTIGRAVITY_RUNTIME",
+        connection: connectionRow({
+          provider: "ANTIGRAVITY",
+          backendKind: "ANTIGRAVITY_RUNTIME",
+          displayName: "Antigravity",
+        }),
+      }),
+    );
+    service = createConnectionService({
+      profilesRoot,
+      smokeWorkRoot,
+      execWorkRoot,
+      backend,
+      deps: {
+        ...makeDeps(),
+        env: {
+          ...makeDeps().env,
+          LOCALAPPDATA: localAppData,
+          GOOGLE_API_KEY: "secret",
+        },
+        existsSyncImpl: undefined,
+        spawnSyncImpl: () => ({ status: 0, stdout: "agy 1.5.20\n", stderr: "" }),
+      },
+    });
+
+    let stdinPayload = "";
+    runnerScript = [
+      {
+        match: (h) => h.includes("--print="),
+        respond: (inv) => {
+          inv.onStdinReady({
+            on() {},
+            write(chunk) {
+              stdinPayload += String(chunk);
+            },
+            end(chunk) {
+              if (chunk !== undefined) stdinPayload += String(chunk);
+            },
+          });
+          inv.onStdout(
+            Buffer.from(
+              line({ event: "init", init: { cwd: inv.cwd } }) +
+                line({
+                  event: "step_update",
+                  step_update: { step_index: 1, state: "RUNNING", step_type: "agent_response", text_delta: "Hel" },
+                }) +
+                line({
+                  event: "step_update",
+                  step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: "lo" },
+                }),
+            ),
+          );
+          inv.onStdout(
+            Buffer.from(
+              line({
+                event: "result",
+                result: { status: "SUCCESS", response: "Hello" },
+              }),
+            ),
+          );
+          return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+        },
+      },
+    ];
+    const seen = [];
+    const result = await streamExec({
+      ...PROBE,
+      model: "gemini-3.8-flash-low",
+      onEvent: (event) => seen.push(event),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.text).toBe("Hello");
+    expect(result.backendKind).toBe("ANTIGRAVITY_RUNTIME");
+    expect(result.stream.deltaCount).toBe(2);
+    expect(result.stream.reconstruction).toBe("MATCH");
+    expect(result.stream.mechanism).toBe(
+      "agy --print= --input-format stream-json --output-format stream-json",
+    );
+    expect(seen.filter((e) => e.type === "text-delta").map((e) => e.delta)).toEqual([
+      "Hel",
+      "lo",
+    ]);
+    expect(seen.at(-1)).toMatchObject({ type: "completed", text: "Hello" });
+
+    const inv = invocations.find((i) => i.args.includes("--print="));
+    expect(inv.executable).toBe(agyExe);
+    expect(inv.args).toContain("--input-format");
+    expect(inv.args).toContain("--output-format");
+    expect(inv.args).toContain("--sandbox");
+    expect(inv.args).toContain("--disable-slash-commands");
+    expect(inv.args).toContain("gemini-3.8-flash-low");
+    expect(inv.env.GOOGLE_API_KEY).toBeUndefined();
+    expect(JSON.parse(stdinPayload)).toEqual({
+      event: "user",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Summarize this job" }],
+      },
+    });
+    fs.rmSync(localAppData, { recursive: true, force: true });
+  });
+
   it("aborts on signal — terminal ABORTED, no late deltas delivered", async () => {
     runnerScript = [
       {

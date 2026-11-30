@@ -11,7 +11,11 @@ const {
   buildAntigravityLoginInvocation,
   buildAntigravityLogoutInvocation,
   buildAntigravityPrintInvocation,
+  buildAntigravityStreamingInvocation,
+  buildAntigravityStructuredInvocation,
   classifyAntigravityAuthError,
+  listAntigravityModels,
+  parseAntigravityModelList,
   parseAntigravityPrintResult,
   resolveAntigravityExecutable,
   runAntigravityAcpAuthProbe,
@@ -188,6 +192,113 @@ describe("antigravity adapter", () => {
     fs.rmSync(profileDir, { recursive: true, force: true });
     fs.rmSync(work, { recursive: true, force: true });
   });
+  it("wires the stream-json streaming invocation and parser, with ACP for attachments", () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-profile-"));
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "agy-work-"));
+    const invocation = buildAntigravityStreamingInvocation({
+      executablePath: "C:\\agy\\agy.exe",
+      profileDir,
+      baseEnv: { PATH: "C:\\Windows" },
+      workingDirectory: work,
+      model: "gemini-3.8-flash-low",
+      prompt: "stream probe",
+    });
+    expect(invocation.args).toContain("--print=");
+    expect(invocation.args).toContain("--input-format");
+    expect(invocation.args).toContain("--output-format");
+    expect(invocation.args).toContain("--sandbox");
+    expect(invocation.args).toContain("--disable-slash-commands");
+    expect(invocation.stdinPipe).toBe(true);
+    expect(typeof invocation.onStdinReady).toBe("function");
+
+    const parser = antigravityAdapter.createStreamParser({
+      prompt: "stream probe",
+      model: "gemini-3.8-flash-low",
+      workingDirectory: work,
+    });
+    const events = parser.push(
+      Buffer.from(
+        `${JSON.stringify({ event: "step_update", step_update: { text_delta: "Hello" } })}\n` +
+          `${JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Hello" } })}\n`,
+      ),
+    );
+    expect(events).toEqual([
+      { type: "text-delta", delta: "Hello" },
+      { type: "completed", text: "Hello" },
+    ]);
+
+    const attachments = [{ type: "image", dataUrl: "data:image/png;base64,AAAA" }];
+    const acpInvocation = buildAntigravityStreamingInvocation({
+      executablePath: "C:\\agy\\agy.exe",
+      profileDir,
+      baseEnv: { PATH: "C:\\Windows" },
+      workingDirectory: work,
+      model: "gemini-3.8-flash-low",
+      prompt: "image turn",
+      attachments,
+    });
+    expect(typeof acpInvocation.streamParser?.attachStdin).toBe("function");
+    const acpParser = antigravityAdapter.createStreamParser({
+      prompt: "image turn",
+      model: "gemini-3.8-flash-low",
+      workingDirectory: work,
+      attachments,
+    });
+    expect(typeof acpParser.attachStdin).toBe("function");
+    fs.rmSync(profileDir, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("writes the structured schema inside the run cwd and passes only its path", () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-profile-"));
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "agy-work-"));
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["answer"],
+      properties: { answer: { type: "string" } },
+    };
+    const invocation = buildAntigravityStructuredInvocation({
+      executablePath: "C:\\agy\\agy.exe",
+      profileDir,
+      baseEnv: { PATH: "C:\\Windows" },
+      workingDirectory: work,
+      model: "gemini-3.8-flash-low",
+      prompt: "return structured json",
+      schema,
+      schemaName: "answer_probe",
+    });
+    const schemaFlag = invocation.args.indexOf("--json-schema");
+    expect(schemaFlag).toBeGreaterThan(-1);
+    const schemaPath = invocation.args[schemaFlag + 1];
+    expect(path.isAbsolute(schemaPath)).toBe(true);
+    expect(schemaPath.startsWith(work)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(schemaPath, "utf8"))).toEqual(schema);
+    // The serialized schema itself never rides the Windows command line.
+    expect(invocation.args).not.toContain(JSON.stringify(schema));
+    expect(invocation.args).toContain("--sandbox");
+    expect(invocation.args).toContain("--disable-slash-commands");
+
+    const attachmentWork = fs.mkdtempSync(path.join(os.tmpdir(), "agy-work-acp-"));
+    const acpInvocation = buildAntigravityStructuredInvocation({
+      executablePath: "C:\\agy\\agy.exe",
+      profileDir,
+      baseEnv: { PATH: "C:\\Windows" },
+      workingDirectory: attachmentWork,
+      model: "gemini-3.8-flash-low",
+      prompt: "image structured turn",
+      attachments: [{ type: "image", dataUrl: "data:image/png;base64,AAAA" }],
+      schema,
+      schemaName: "answer_probe",
+    });
+    // Multimodal structured turns stay on ACP; the service classifies that
+    // schema path as prompt+validate rather than native enforcement.
+    expect(typeof acpInvocation.streamParser?.attachStdin).toBe("function");
+    expect(fs.readdirSync(attachmentWork)).toEqual([]);
+    fs.rmSync(profileDir, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(attachmentWork, { recursive: true, force: true });
+  });
 });
 
 describe("parseAntigravityPrintResult", () => {
@@ -196,13 +307,45 @@ describe("parseAntigravityPrintResult", () => {
       JSON.stringify({ event: "init", init: { cwd: "C:\\work" } }),
       JSON.stringify({
         event: "step_update",
-        step_update: { step_index: 1, state: "DONE", text_delta: "ignored" },
+        step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: "ignored" },
       }),
       JSON.stringify({
         event: "result",
         result: { status: "SUCCESS", response: "VOCATRYA_ANTIGRAVITY_OK\n" },
       }),
     ].join("\n");
+    expect(parseAntigravityPrintResult({ stdout, stderr: "", exitCode: 0 }))
+      .toEqual({
+        text: "VOCATRYA_ANTIGRAVITY_OK",
+        reportedError: false,
+      });
+  });
+
+  it("prefers terminal structured_output for native schema runs", () => {
+    const stdout = JSON.stringify({
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        response: "{\"answer\":\"plaintext\"}",
+        structured_output: { answer: "structured" },
+      },
+    });
+    expect(parseAntigravityPrintResult({ stdout, stderr: "", exitCode: 0 }))
+      .toEqual({
+        text: "{\"answer\":\"structured\"}",
+        reportedError: false,
+      });
+  });
+
+  it("falls back to result.response when structured_output is null", () => {
+    const stdout = JSON.stringify({
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        response: "VOCATRYA_ANTIGRAVITY_OK",
+        structured_output: null,
+      },
+    });
     expect(parseAntigravityPrintResult({ stdout, stderr: "", exitCode: 0 }))
       .toEqual({
         text: "VOCATRYA_ANTIGRAVITY_OK",
@@ -225,6 +368,92 @@ describe("parseAntigravityPrintResult", () => {
         exitCode: 2,
       }).reportedError,
     ).toBe(true);
+  });
+});
+
+describe("antigravity model discovery", () => {
+  it("parses tab-separated rows, filters noise, and dedupes ids", () => {
+    expect(
+      parseAntigravityModelList(
+        "Fetching available models...\n" +
+          "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n" +
+          "gemini-3.8-flash-low\tDuplicate row ignored\n" +
+          "not a model row\n" +
+          "ID\tDisplay Name\n" +
+          "bad id\tWhitespace ids are not models\n" +
+          "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n",
+      ),
+    ).toEqual([
+      { id: "gemini-3.8-flash-low", displayName: "Gemini 3.8 Flash (Low)" },
+      { id: "claude-sonnet-5-5-medium", displayName: "Claude Sonnet 5.5 (Medium)" },
+    ]);
+  });
+
+  it("runs agy models inside the managed env and returns runtime catalog entries", async () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-profile-"));
+    const calls = [];
+    const runner = async (invocation) => {
+      calls.push(invocation);
+      return {
+        exitCode: 0,
+        stdout:
+          "Fetching available models...\n" +
+          "gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+          "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n",
+        stderr: "",
+      };
+    };
+    const result = await listAntigravityModels({
+      executablePath: "C:\\agy\\agy.exe",
+      profileDir,
+      baseEnv: { PATH: "C:\\Windows", GOOGLE_API_KEY: "secret" },
+      runner,
+      timeoutMs: 1000,
+    });
+    expect(result).toEqual({
+      dynamicDiscoverySupported: true,
+      models: [
+        {
+          id: "gemini-4-neon-high",
+          displayName: "Gemini 4 Neon (High)",
+          source: "RUNTIME",
+          availability: "available",
+        },
+        {
+          id: "gpt-oss-120b-medium",
+          displayName: "GPT-OSS 120B (Medium)",
+          source: "RUNTIME",
+          availability: "available",
+        },
+      ],
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual(["models"]);
+    expect(calls[0].cwd).toBe(profileDir);
+    expect(calls[0].env.GOOGLE_API_KEY).toBeUndefined();
+    expect(calls[0].env.USERPROFILE).toBe(path.join(profileDir, "home"));
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  it("closes discovery on command failure or zero usable rows", async () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-profile-"));
+    for (const result of [
+      { exitCode: 1, stdout: "gemini-4-neon-high\tGemini\n", stderr: "failed" },
+      { exitCode: 0, stdout: "Fetching available models...\n", stderr: "" },
+      { error: new Error("spawn failed"), stdout: "", stderr: "" },
+      { timedOut: true, stdout: "", stderr: "" },
+    ]) {
+      await expect(
+        listAntigravityModels({
+          executablePath: "C:\\agy\\agy.exe",
+          profileDir,
+          baseEnv: { PATH: "C:\\Windows" },
+          runner: async () => result,
+          timeoutMs: 1000,
+        }),
+      ).resolves.toEqual({ ok: false, code: "MODEL_DISCOVERY_UNAVAILABLE" });
+    }
+    fs.rmSync(profileDir, { recursive: true, force: true });
   });
 });
 

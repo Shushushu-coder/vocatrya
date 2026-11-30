@@ -4,9 +4,13 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import cacheModule from "./runtime-capability-cache.js";
 import probeModule from "./devin-capability-probe.js";
+import genericProbeModule from "./runtime-capability-probe.js";
+import antigravityModule from "./antigravity.js";
 
 const { createCapabilityCache } = cacheModule;
 const { evaluateDevinProbe } = probeModule;
+const { runRuntimeCapabilityProbe } = genericProbeModule;
+const { antigravityAdapter } = antigravityModule;
 const K = "DEVIN_RUNTIME";
 
 describe("runtime capability cache", () => {
@@ -143,7 +147,7 @@ describe("evaluateDevinProbe", () => {
 });
 
 describe("multi-runtime capability cache coverage", () => {
-  it("manages all six streaming-capable account runtimes and overlays PENDING/FAIL cleanly", async () => {
+  it("manages all seven streaming-capable account runtimes and overlays PENDING/FAIL cleanly", async () => {
     const c = createCapabilityCache({});
     for (const kind of [
       "CODEX_RUNTIME",
@@ -152,6 +156,7 @@ describe("multi-runtime capability cache coverage", () => {
       "CLAUDE_RUNTIME",
       "CURSOR_RUNTIME",
       "OPENCODE_RUNTIME",
+      "ANTIGRAVITY_RUNTIME",
     ]) {
       expect(c.manages(kind), kind).toBe(true);
     }
@@ -179,6 +184,38 @@ describe("multi-runtime capability cache coverage", () => {
     expect(pending.execution.streamingVerifiedRuntimeVersion).toBe("1.0.92");
     expect(pending.structuredOutput.verification).toBe("PASS");
     expect(pending.structuredOutput.verifiedRuntimeVersion).toBe("1.0.92");
+
+    // Antigravity is cache-managed too: before the first-use probe finishes,
+    // a PENDING verdict still opens the UI/execution gate exactly once so the
+    // production invocation can be verified instead of being statically blocked.
+    const antigravityPending = c.overlayDescriptor(
+      {
+        backendKind: "ANTIGRAVITY_RUNTIME",
+        execution: {
+          streaming: false,
+          streamingVerification: "PENDING",
+          streamingMechanism:
+            "agy --print= --input-format stream-json --output-format stream-json",
+          streamingVerifiedRuntimeVersion: null,
+        },
+        structuredOutput: {
+          strategy: "NATIVE_JSON_SCHEMA",
+          verification: "PENDING",
+          verifiedRuntimeVersion: null,
+        },
+      },
+      "1.5.20",
+    );
+    expect(antigravityPending.execution.streaming).toBe(true);
+    expect(antigravityPending.execution.streamingVerification).toBe("PASS");
+    expect(antigravityPending.execution.streamingVerifiedRuntimeVersion).toBe("1.5.20");
+    expect(antigravityPending.structuredOutput.verification).toBe("PASS");
+    expect(antigravityPending.structuredOutput.verifiedRuntimeVersion).toBe("1.5.20");
+    expect(antigravityPending.capabilityProbe).toMatchObject({
+      version: "1.5.20",
+      streaming: "PENDING",
+      structured: "PENDING",
+    });
 
     // Partial streaming-only verdict leaves structured unjudged (PENDING).
     await c.ensure("GROK_RUNTIME", "1.0.92", "streaming", async () => ({
@@ -212,5 +249,92 @@ describe("multi-runtime capability cache coverage", () => {
     release();
     expect(await p).toBe("PASS");
     expect(c.probing("GROK_RUNTIME", "1.0.99")).toBe(false);
+  });
+});
+
+describe("generic runtime capability probe — Antigravity production hooks", () => {
+  function makeDirs() {
+    return {
+      profileDir: fs.mkdtempSync(path.join(os.tmpdir(), "agy-cap-profile-")),
+      workingDirectory: fs.mkdtempSync(path.join(os.tmpdir(), "agy-cap-work-")),
+    };
+  }
+  function cleanup({ profileDir, workingDirectory }) {
+    fs.rmSync(profileDir, { recursive: true, force: true });
+    fs.rmSync(workingDirectory, { recursive: true, force: true });
+  }
+  const line = (value) => `${JSON.stringify(value)}\n`;
+
+  it("passes streaming when step_update deltas reconcile with the terminal result", async () => {
+    const dirs = makeDirs();
+    const probeJson = JSON.stringify({ probe: "VOCATRYA_CAPABILITY_PROBE", ok: true });
+    const first = probeJson.slice(0, 19);
+    const second = probeJson.slice(19);
+    const transcript =
+      line({ event: "init", init: {} }) +
+      line({ event: "step_update", step_update: { step_index: 1, state: "RUNNING", step_type: "agent_response", text_delta: first } }) +
+      line({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: second } }) +
+      line({ event: "result", result: { status: "SUCCESS", response: `${probeJson}\n` } });
+    let invocationSeen = null;
+    const runner = async (invocation) => {
+      invocationSeen = invocation;
+      const bytes = Buffer.from(transcript, "utf8");
+      invocation.onStdout(bytes.subarray(0, 31));
+      invocation.onStdout(bytes.subarray(31));
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    await expect(
+      runRuntimeCapabilityProbe({
+        adapter: antigravityAdapter,
+        dimension: "streaming",
+        runner,
+        executablePath: "C:\\agy\\agy.exe",
+        profileDir: dirs.profileDir,
+        baseEnv: { PATH: "C:\\Windows" },
+        workingDirectory: dirs.workingDirectory,
+        model: "gemini-3.8-flash-low",
+      }),
+    ).resolves.toEqual({ streaming: "PASS" });
+    expect(invocationSeen.args).toContain("--print=");
+    expect(invocationSeen.args).toContain("stream-json");
+    expect(invocationSeen.args).not.toContain(expect.stringContaining("VOCATRYA_CAPABILITY_PROBE"));
+    cleanup(dirs);
+  });
+
+  it("passes native structured output through --json-schema and structured_output extraction", async () => {
+    const dirs = makeDirs();
+    let schemaOnArgv = null;
+    const runner = async (invocation) => {
+      const flag = invocation.args.indexOf("--json-schema");
+      schemaOnArgv = invocation.args[flag + 1];
+      expect(schemaOnArgv.startsWith(dirs.workingDirectory)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(schemaOnArgv, "utf8"))).toMatchObject({
+        required: ["probe", "ok"],
+      });
+      return {
+        exitCode: 0,
+        stdout: line({
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            structured_output: { probe: "VOCATRYA_CAPABILITY_PROBE", ok: true },
+          },
+        }),
+        stderr: "",
+      };
+    };
+    await expect(
+      runRuntimeCapabilityProbe({
+        adapter: antigravityAdapter,
+        dimension: "structured",
+        runner,
+        executablePath: "C:\\agy\\agy.exe",
+        profileDir: dirs.profileDir,
+        baseEnv: { PATH: "C:\\Windows" },
+        workingDirectory: dirs.workingDirectory,
+        model: "gemini-3.8-flash-low",
+      }),
+    ).resolves.toEqual({ structured: "PASS" });
+    cleanup(dirs);
   });
 });

@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { EventEmitter } from "node:events";
+import { Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import serviceModule from "./connection-service.js";
 import capabilitiesModule from "./capabilities.js";
@@ -862,6 +864,108 @@ describe("verify", () => {
     const result = await service.verify({ connectionId: "conn-1", ticket: "t" });
     expect(result).toEqual({ ok: false, code: "RUNTIME_NOT_INSTALLED" });
     expect(backend.completeOperation).not.toHaveBeenCalled();
+  });
+
+  it("runs the bounded interactive ACP probe on explicit Antigravity verify", async () => {
+    const localAppData = fs.mkdtempSync(path.join(os.tmpdir(), "agy-localapp-"));
+    const agyBin = path.join(localAppData, "agy", "bin");
+    fs.mkdirSync(agyBin, { recursive: true });
+    const agyExe = path.join(agyBin, "agy.exe");
+    fs.writeFileSync(agyExe, "");
+    backend.resolveTicket.mockResolvedValue({
+      ok: true,
+      operationId: "op_v_agy",
+      operation: "verify",
+      backendKind: "ANTIGRAVITY_RUNTIME",
+      connection: connectionRow({
+        provider: "ANTIGRAVITY",
+        backendKind: "ANTIGRAVITY_RUNTIME",
+        displayName: "Antigravity",
+      }),
+    });
+
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    const spawnCalls = [];
+    const terminateCalls = [];
+    child.stdin = new Writable({
+      write(chunk, _enc, done) {
+        const line = String(chunk).trim();
+        if (line) {
+          const msg = JSON.parse(line);
+          const response =
+            msg.method === "initialize"
+              ? {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    protocolVersion: 1,
+                    authMethods: [{ id: "oauth-personal" }],
+                  },
+                }
+              : msg.method === "authenticate"
+                ? {
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      _meta: {
+                        antigravity: {
+                          tier: { id: "free-tier", name: "Antigravity Free" },
+                        },
+                      },
+                    },
+                  }
+                : null;
+          if (response) {
+            setImmediate(() => {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify(response)}\n`));
+            });
+          }
+        }
+        done();
+      },
+    });
+    child.stdin.end = () => {};
+
+    service = createConnectionService({
+      profilesRoot,
+      smokeWorkRoot,
+      backend,
+      deps: {
+        ...makeDeps(),
+        env: {
+          ...makeDeps().env,
+          LOCALAPPDATA: localAppData,
+        },
+        existsSyncImpl: undefined,
+        spawnSyncImpl: () => ({ status: 0, stdout: "agy 1.5.20\n", stderr: "" }),
+        spawnImpl: (cmd, args, opts) => {
+          spawnCalls.push({ cmd, args, opts });
+          return child;
+        },
+        terminateImpl: async (target) => {
+          terminateCalls.push(target);
+        },
+      },
+    });
+
+    const result = await service.verify({ connectionId: "conn-1", ticket: "t" });
+    expect(result.ok).toBe(true);
+    expect(result.authState).toBe("AUTHENTICATED");
+    expect(result.connection.status).toBe("CONNECTED");
+    expect(backend.completeOperation).toHaveBeenCalledWith("op_v_agy", {
+      outcome: "auth_state",
+      authState: "AUTHENTICATED",
+    });
+    // A passive probe would have spawned nothing. The explicit verify path
+    // proves allowInteractiveAuth reached the adapter, and completion waits
+    // for child-tree teardown so no loopback browser/process is orphaned.
+    expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0].cmd).toBe(agyExe);
+    expect(spawnCalls[0].args[0]).toBe("acp");
+    expect(terminateCalls).toEqual([child]);
+    fs.rmSync(localAppData, { recursive: true, force: true });
   });
 });
 

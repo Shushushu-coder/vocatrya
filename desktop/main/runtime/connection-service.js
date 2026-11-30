@@ -1121,11 +1121,18 @@ function createConnectionService({
       const profileDir = profileManager.ensureProfile(
         connection.runtimeProfileRef,
       );
+      // Explicit user-triggered verification is a post-login operation, so
+      // adapters whose only auth evidence is an interactive-capable probe
+      // (Antigravity ACP authenticate) may run it here. Passive/background
+      // probes elsewhere still keep allowInteractiveAuth=false and never
+      // launch a browser; the adapter bounds the exchange and teardown
+      // kills the child tree on timeout/abort.
       const status = await probeAccountStatus(
         adapter,
         runtime.executable,
         profileDir,
         controller.signal,
+        true,
       );
       const reported = adapter.reportableAuthState(status);
       const complete = await backend.completeOperation(

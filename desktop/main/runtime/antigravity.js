@@ -41,9 +41,11 @@
 //   disabled") — it is dropped from the exec args; --sandbox + the
 //   default request-review permission mode remain the gate.
 //
-// Verification of streaming and adversarial permissions is PENDING. The
-// login-verify ACP probe and the --print exec surface are verified on
-// 1.5.14.
+// Streaming and structured output are not statically claimed: the
+// per-version capability probe verifies the installed build on first use.
+// The login-verify ACP probe and the --print exec surface are verified on
+// 1.5.14; the `--json-schema` flag shape was re-checked through 1.5.20
+// (`agy --help`, no managed inference trial).
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
@@ -55,6 +57,7 @@ const {
 const { terminateChildTree } = require("../runtime");
 const { promptStdinWriter } = require("./prompt-input");
 const { createAcpTurnStreamParser } = require("./acp-turn");
+const { createAntigravityStreamParser } = require("./streaming");
 
 const CLIENT_INFO_VERSION = require("../../../package.json").version;
 
@@ -229,9 +232,9 @@ function runAntigravityAcpAuthProbe({
   spawnImpl = spawn,
   terminateImpl = terminateChildTree,
 } = {}) {
-  // authenticate may launch OAuth and mint tokens. Only an explicit login
-  // operation may invoke it; background status queries have no read-only
-  // account signal on this runtime.
+  // authenticate may launch OAuth and mint tokens. Only explicit post-login
+  // operations (login completion or user-triggered verify) may invoke it;
+  // background status queries have no read-only account signal on this runtime.
   if (!allowInteractiveAuth) {
     return Promise.resolve(antigravityAuthResult("UNKNOWN"));
   }
@@ -510,6 +513,53 @@ function buildAntigravityPrintInvocation({
   };
 }
 
+// The plain print invocation already uses the vendor's incremental
+// stream-json output; the streaming hook exists so the capability probe and
+// execution gate can treat it as an explicit streaming mechanism. Multimodal
+// attachments stay on the ACP turn transport, matching the text path.
+function buildAntigravityStreamingInvocation(args) {
+  return buildAntigravityPrintInvocation(args);
+}
+
+// agy accepts `--json-schema` as an inline schema or a file path. The schema
+// is materialized inside the per-run workingDirectory instead of riding the
+// Windows command line; the directory is Vocatrya-owned and removed with the
+// run. Attachments use ACP, where the schema rides inside the prompt and the
+// service classifies the strategy as PROMPT_AND_VALIDATE.
+function buildAntigravityStructuredInvocation(args) {
+  if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+    return buildAntigravityAcpInvocation(args);
+  }
+  const serialized = JSON.stringify(args?.schema);
+  if (typeof serialized !== "string" || serialized.length === 0) {
+    throw new Error("Structured-output schema is not serializable");
+  }
+  const schemaPath = path.join(
+    args.workingDirectory,
+    "vocatrya-antigravity-schema.json",
+  );
+  fs.writeFileSync(schemaPath, serialized, "utf8");
+  const invocation = buildAntigravityPrintInvocation(args);
+  return {
+    ...invocation,
+    args: [...invocation.args, "--json-schema", schemaPath],
+  };
+}
+
+function createAntigravityTurnStreamParser(ctx = {}) {
+  if (Array.isArray(ctx.attachments) && ctx.attachments.length > 0) {
+    return createAcpTurnStreamParser({
+      prompt: ctx.prompt,
+      model: ctx.model,
+      workingDirectory: ctx.workingDirectory,
+      attachments: ctx.attachments,
+      authMethodId: ANTIGRAVITY_ACP_METHOD,
+      setModelViaAcp: true,
+    });
+  }
+  return createAntigravityStreamParser();
+}
+
 // stdout is an NDJSON event stream. The terminal `{"event":"result"}`
 // event carries `result.response`; intermediate step_update text_delta
 // events are ignored for extraction. Anything unparsable degrades to the
@@ -527,14 +577,22 @@ function parseAntigravityPrintResult({ stdout, stderr, exitCode }) {
     } catch {
       continue;
     }
-    if (
-      msg?.event === "result" &&
-      typeof msg?.result?.response === "string"
-    ) {
-      response = msg.result.response;
-      if (msg.result.status && msg.result.status !== "SUCCESS") {
+    if (msg?.event === "result" && msg?.result && typeof msg.result === "object") {
+      const result = msg.result;
+      if (
+        result.structured_output !== undefined &&
+        result.structured_output !== null
+      ) {
+        const serializedStructured = JSON.stringify(result.structured_output);
+        if (typeof serializedStructured === "string") {
+          response = serializedStructured;
+        }
+      } else if (typeof result.response === "string") {
+        response = result.response;
+      }
+      if (result.status && result.status !== "SUCCESS") {
         return {
-          text: response.trim(),
+          text: (response ?? "").trim(),
           reportedError: true,
         };
       }
@@ -554,6 +612,68 @@ function parseAntigravityPrintResult({ stdout, stderr, exitCode }) {
   return {
     text: fallbackLines[fallbackLines.length - 1] ?? "",
     reportedError: exitCode !== 0 && exitCode !== undefined && exitCode !== null,
+  };
+}
+
+// `agy models` first prints progress noise such as
+// "Fetching available models..." and then one `<modelId>\t<displayName>`
+// row per model. Only tabbed rows with an id-like first column count —
+// diagnostics, blank lines and headers never become catalog entries.
+function parseAntigravityModelList(stdout) {
+  const models = [];
+  const seen = new Set();
+  for (const rawLine of `${stdout || ""}`.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    const tabIndex = line.indexOf("\t");
+    if (tabIndex <= 0) continue;
+    const id = line.slice(0, tabIndex).trim();
+    const displayName = line.slice(tabIndex + 1).trim() || id;
+    if (!id || /\s/.test(id) || /^id$/i.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, displayName });
+  }
+  return models;
+}
+
+// Runtime model discovery. The table is static across sign-in state and is
+// therefore never an auth signal, but it is still the runtime-published
+// catalog the user can choose from. Failure or zero usable rows closes the
+// discovery surface rather than inventing a fallback catalog.
+async function listAntigravityModels({
+  executablePath,
+  profileDir,
+  baseEnv,
+  runner,
+  timeoutMs,
+  signal,
+}) {
+  ensureAntigravityHome(profileDir);
+  const result = await runner({
+    executable: executablePath,
+    args: antigravityArgs({
+      profileDir,
+      commandArgs: antigravityDefinition().commands.models,
+    }),
+    cwd: profileDir,
+    env: antigravityEnv({ profileDir, baseEnv }),
+    timeoutMs,
+    signal,
+  });
+  if (result.error || result.timedOut || result.exitCode !== 0) {
+    return { ok: false, code: "MODEL_DISCOVERY_UNAVAILABLE" };
+  }
+  const models = parseAntigravityModelList(result.stdout);
+  if (models.length === 0) {
+    return { ok: false, code: "MODEL_DISCOVERY_UNAVAILABLE" };
+  }
+  return {
+    dynamicDiscoverySupported: true,
+    models: models.map((model) => ({
+      id: model.id,
+      displayName: model.displayName,
+      source: "RUNTIME",
+      availability: "available",
+    })),
   };
 }
 
@@ -595,10 +715,9 @@ const antigravityAdapter = {
     return status.authState;
   },
 
-  // The bundled `agy models` table is not an account catalog.
-  async listModels() {
-    return { ok: false, code: "MODEL_DISCOVERY_UNAVAILABLE" };
-  },
+  // `agy models` is runtime-published catalog discovery only — because it
+  // prints signed-out too, it is never consumed as auth evidence.
+  listModels: listAntigravityModels,
 
   buildSmokeInvocation(args) {
     return buildAntigravityPrintInvocation({
@@ -609,6 +728,19 @@ const antigravityAdapter = {
 
   buildTextInvocation(args) {
     return buildAntigravityPrintInvocation(args);
+  },
+
+  buildStreamingInvocation(args) {
+    return buildAntigravityStreamingInvocation(args);
+  },
+
+  createStreamParser: createAntigravityTurnStreamParser,
+
+  streamMechanism:
+    "agy --print= --input-format stream-json --output-format stream-json",
+
+  buildStructuredInvocation(args) {
+    return buildAntigravityStructuredInvocation(args);
   },
 
   extractText({ result }) {
@@ -631,7 +763,11 @@ module.exports = {
   buildAntigravityLoginInvocation,
   buildAntigravityLogoutInvocation,
   buildAntigravityPrintInvocation,
+  buildAntigravityStreamingInvocation,
+  buildAntigravityStructuredInvocation,
   classifyAntigravityAuthError,
+  listAntigravityModels,
+  parseAntigravityModelList,
   parseAntigravityPrintResult,
   resolveAntigravityExecutable,
   runAntigravityAcpAuthProbe,

@@ -185,6 +185,7 @@ describe("account runtime capability matrix", () => {
       "GROK_RUNTIME",
       "CURSOR_RUNTIME",
       "DEVIN_RUNTIME",
+      "ANTIGRAVITY_RUNTIME",
     ]) {
       expect(models(kind).strategy, kind).toBe(MODEL_STRATEGIES.RUNTIME);
       expect(models(kind).dynamicDiscovery, kind).toBe(true);
@@ -312,11 +313,13 @@ describe("account runtime capability matrix", () => {
   it("classifies structured-output strategy per runtime — CLI mechanism only", () => {
     const so = (kind) => getAccountRuntimeCapabilities(kind).structuredOutput;
     // Native schema transports verified in `--help` on the installed
-    // versions (codex-cli 0.154.0, claude 2.1.203, grok 1.0.41).
+    // versions (codex-cli 0.154.0, claude 2.1.203, grok 1.0.41,
+    // agy 1.5.20).
     for (const kind of [
       "CODEX_RUNTIME",
       "CLAUDE_RUNTIME",
       "GROK_RUNTIME",
+      "ANTIGRAVITY_RUNTIME",
     ]) {
       expect(so(kind).strategy, kind).toBe(
         STRUCTURED_OUTPUT_STRATEGIES.NATIVE_JSON_SCHEMA,

@@ -571,10 +571,11 @@ const ACCOUNT_RUNTIME_CAPABILITY_MATRIX = Object.freeze({
       requiredMethod: "GOOGLE_ACCOUNT",
     }),
     models: Object.freeze({
-      // `agy models` prints a table without a Google session. That table
-      // is not a catalog.
+      // `agy models` prints the runtime-published tab-separated catalog.
+      // It is identical signed-out, so it is discovery metadata only and
+      // never account/auth evidence.
       strategy: MODEL_STRATEGIES.RUNTIME,
-      dynamicDiscovery: false,
+      dynamicDiscovery: true,
       customModel: true,
     }),
     execution: Object.freeze({
@@ -618,10 +619,11 @@ const ACCOUNT_RUNTIME_CAPABILITY_MATRIX = Object.freeze({
       // success ({_meta.antigravity.tier}) and the interactive-block
       // negative shape were both observed, plus a full login round-trip.
       authProbe: VERIFICATION_STATES.PASS,
-      // `agy models` observed on 1.5.14 with the live credential —
-      // gemini-3.8-flash ×3, claude-sonnet-4-6, claude-opus-4-6-thinking,
-      // gpt-oss-120b-medium. The table is identical signed-out, so it is
-      // a static catalog, not account-scoped.
+      // `agy models` observed on 1.5.14 with the live credential and
+      // rechecked on 1.5.20: tab-separated id/display-name rows
+      // (Gemini 4/3.8, Claude 5.5 and GPT-OSS variants). The table is
+      // identical signed-out, so it is runtime-published catalog metadata,
+      // never account-scoped auth evidence.
       realModelCatalog: VERIFICATION_STATES.PASS,
       // `agy --print=` + stream-json stdin/out verified live on 1.5.14
       // under the managed profile + --sandbox: one-shot turn returned
@@ -804,6 +806,7 @@ const CAPABILITY_CACHE_SEEDS = Object.freeze({
   CLAUDE_RUNTIME: Object.freeze({}),
   CURSOR_RUNTIME: Object.freeze({}),
   OPENCODE_RUNTIME: Object.freeze({}),
+  ANTIGRAVITY_RUNTIME: Object.freeze({}),
 });
 
 module.exports = {
