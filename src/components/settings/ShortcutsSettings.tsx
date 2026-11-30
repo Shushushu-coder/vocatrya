@@ -9,6 +9,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { isDesktopShell } from "../desktop/desktopShell";
+import { KeyCombo } from "@/components/shortcuts/KeyCombo";
 import { toastError } from "@/lib/toast";
 import {
   comboFromEvent,
@@ -36,30 +37,6 @@ function useCopy() {
     const translated = t(key);
     return translated === key ? fallback[locale] : translated;
   };
-}
-
-function KeyCombo({
-  keys,
-  joiner = "+",
-}: {
-  keys: string[];
-  // "+" renders a chord (Alt+←), "/" renders alternatives (← / →).
-  joiner?: "+" | "/";
-}) {
-  return (
-    <span className="flex shrink-0 items-center gap-1">
-      {keys.map((key, index) => (
-        <span key={key} className="flex items-center gap-1">
-          {index > 0 && (
-            <span className="text-xs text-muted-foreground">{joiner}</span>
-          )}
-          <kbd className="rounded border bg-muted px-1.5 py-0.5 font-sans text-[11px] font-medium">
-            {key}
-          </kbd>
-        </span>
-      ))}
-    </span>
-  );
 }
 
 function ShortcutRow({

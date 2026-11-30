@@ -38,14 +38,14 @@ export async function register(page, origin, identity) {
 export async function checkNavigation(page, origin) {
   await assertDesktopSurface(page);
   const titlebar = page.getByTestId("desktop-titlebar");
-  await expect(titlebar.getByTestId("header-create-menu")).toBeVisible();
+  await expect(page.getByTestId("header-create-menu")).toHaveCount(0);
   await expect(page.getByTestId("header-upload")).toHaveCount(0);
   await expect(page.locator(".header-global-actions")).toBeHidden();
-  await titlebar.getByTestId("header-create-menu").click();
-  await expect(page.getByRole("menuitem").first()).toBeVisible();
+  await titlebar.getByRole("button", { name: "键盘快捷键" }).click();
+  await expect(page.getByText("展开或收起侧边栏")).toBeVisible();
   await page.keyboard.press("Escape");
   console.log(
-    "PASS desktop titlebar owns create actions and has no upload entry",
+    "PASS desktop titlebar owns utility actions and has no create or upload entry",
   );
 
   const sidebar = page.getByRole("complementary");

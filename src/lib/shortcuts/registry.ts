@@ -122,3 +122,13 @@ export const WINDOW_ACTION_IDS = [
   "zoomOut",
   "zoomReset",
 ] as const satisfies readonly WindowShortcutActionId[];
+
+export const WINDOW_ACTION_LABEL_KEYS: Record<WindowShortcutActionId, string> =
+  {
+    toggleSidebar: "shortcuts.toggleSidebar",
+    historyBack: "shortcuts.goBack",
+    historyForward: "shortcuts.goForward",
+    zoomIn: "shortcuts.zoomIn",
+    zoomOut: "shortcuts.zoomOut",
+    zoomReset: "shortcuts.zoomReset",
+  };

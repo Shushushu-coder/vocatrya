@@ -16,7 +16,6 @@ import { SIDEBAR_LINKS } from "@/lib/constants";
 import { AgentChatTrigger } from "./AgentChatTrigger";
 import { TodayPlanEntry } from "./todayPlan/TodayPlanEntry";
 import { VersionUpdateEntry } from "./desktop/VersionUpdateEntry";
-import { CreateMenu } from "./GlobalActions";
 import { useI18n } from "@/i18n";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
 import { isFreshFullHiddenNavRoute } from "@/lib/career/freshSurfacePolicy";
@@ -104,7 +103,6 @@ function Header() {
           copy is the web-build fallback, hidden via the data-desktop CSS gate
           so the desktop never shows a second action row. */}
       <div className="header-global-actions flex flex-1 items-center gap-2">
-        <CreateMenu />
         <div className="relative ml-auto flex items-center gap-2">
           <VersionUpdateEntry />
           <TodayPlanEntry variant="outline" />

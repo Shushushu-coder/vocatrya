@@ -2,6 +2,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DesktopTitleBar } from "@/components/desktop/DesktopTitleBar";
 
+let mockPathname = "/dashboard";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => mockPathname,
+}));
+
 // jsdom has no Navigation API — stub both it and the preload bridge marker
 // the component uses to tell "running inside Electron" apart from web/test.
 function installDesktopShell({ canGoBack = false, canGoForward = false } = {}) {
@@ -36,6 +42,7 @@ function installDesktopShell({ canGoBack = false, canGoForward = false } = {}) {
 }
 
 afterEach(() => {
+  mockPathname = "/dashboard";
   delete (window as { navigation?: unknown }).navigation;
   delete (window as { vocatryaWindow?: unknown }).vocatryaWindow;
 });
@@ -91,36 +98,78 @@ describe("DesktopTitleBar", () => {
     expect(nav.back).not.toHaveBeenCalled();
   });
 
-  it("exposes empty no-drag slots for dashboard actions", () => {
+  it("exposes the right no-drag slot and places shortcut help in the right utility group", () => {
     installDesktopShell();
     render(<DesktopTitleBar />);
 
-    for (const id of [
-      "desktop-titlebar-actions-left",
-      "desktop-titlebar-actions-right",
-    ]) {
-      const slot = document.getElementById(id);
-      expect(slot).not.toBeNull();
-      expect(slot!.className).toContain("app-region-no-drag");
-    }
+    expect(document.getElementById("desktop-titlebar-actions-left")).toBeNull();
+    const rightSlot = document.getElementById("desktop-titlebar-actions-right");
+    expect(rightSlot).not.toBeNull();
+    expect(rightSlot!.className).toContain("app-region-no-drag");
+
+    const backButton = screen.getByRole("button", { name: "Back" });
+    const forwardButton = screen.getByRole("button", { name: "Forward" });
+    expect(backButton).toHaveAttribute("title", "Back (Alt+←)");
+    expect(forwardButton).toHaveAttribute("title", "Forward (Alt+→)");
+
+    const shortcuts = screen.getByRole("button", {
+      name: "Keyboard shortcuts",
+    });
+    expect(
+      forwardButton.compareDocumentPosition(shortcuts) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      shortcuts.compareDocumentPosition(rightSlot!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
-  it("opens the real shortcut list from the keyboard button", async () => {
+  it("opens the grouped shortcut cheat sheet with a settings link on dashboard routes", async () => {
     installDesktopShell();
+    mockPathname = "/dashboard/myjobs";
     const user = userEvent.setup();
     render(<DesktopTitleBar />);
 
     await user.click(
-      screen.getByRole("button", { name: "Keyboard shortcuts" })
+      screen.getByRole("button", { name: "Keyboard shortcuts" }),
     );
-    // Radix Popover content has no landmark role; assert on its rows.
     expect(
-      await screen.findByText("Expand or collapse the sidebar")
+      await screen.findByText("Expand or collapse the sidebar"),
     ).toBeInTheDocument();
+    expect(screen.getByText("App window")).toBeInTheDocument();
+    expect(screen.getByText("Global shortcut")).toBeInTheDocument();
+    expect(screen.getByText("Show or hide the main window")).toBeInTheDocument();
+    expect(screen.getByText("Off")).toBeInTheDocument();
+    expect(screen.getByText("Common keys")).toBeInTheDocument();
+    expect(screen.getByText("Send AI message")).toBeInTheDocument();
+    expect(screen.getByText("Insert newline in AI input")).toBeInTheDocument();
+    expect(screen.getByText("Close dialogs and popovers")).toBeInTheDocument();
     expect(screen.getByText("Go back one page")).toBeInTheDocument();
     expect(screen.getAllByText("Ctrl").length).toBeGreaterThan(0);
     expect(screen.getByText("=")).toBeInTheDocument();
     expect(screen.getAllByText("Alt")).toHaveLength(2);
+    expect(
+      screen.getByRole("link", { name: "Customize shortcuts" }),
+    ).toHaveAttribute("href", "/dashboard/settings#shortcuts");
+    await user.keyboard("{Escape}");
+  });
+
+  it("hides the settings link outside dashboard routes", async () => {
+    installDesktopShell();
+    mockPathname = "/signin";
+    const user = userEvent.setup();
+    render(<DesktopTitleBar />);
+
+    await user.click(
+      screen.getByRole("button", { name: "Keyboard shortcuts" }),
+    );
+    expect(
+      await screen.findByText("Expand or collapse the sidebar"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Customize shortcuts" }),
+    ).toBeNull();
     await user.keyboard("{Escape}");
   });
 });

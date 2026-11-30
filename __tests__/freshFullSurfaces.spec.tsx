@@ -200,16 +200,9 @@ describe("Header global actions", () => {
     routerPush.mockClear();
   });
 
-  it("offers the three canonical create flows and never automation", async () => {
-    const user = userEvent.setup();
+  it("does not render the retired header create menu", () => {
     render(wrap(<Header />));
-    await user.click(screen.getByTestId("header-create-menu"));
-
-    const menu = await screen.findByRole("menu");
-    for (const name of ["Job", "Tasks", "Question"]) {
-      expect(within(menu).getByText(name)).toBeInTheDocument();
-    }
-    expect(within(menu).queryByText("Automation")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("header-create-menu")).toBeNull();
   });
 
   it("has no global upload entry under fresh + full", () => {

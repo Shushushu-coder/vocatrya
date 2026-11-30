@@ -38,9 +38,6 @@ vi.mock("@/i18n/server", () => ({
 vi.mock("@/components/agent/AgentChatProvider", () => ({
   useAgentChat: () => ({ open: vi.fn() }),
 }));
-vi.mock("@/components/GlobalActions", () => ({
-  CreateMenu: () => null,
-}));
 vi.mock("@/context/CareerSurfacesContext", () => ({
   useCareerSurfaces: () => ({
     freshNativeFull: false,
