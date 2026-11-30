@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.3.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.3.0...v1.3.1) (2026-11-30)
+
+
+### Features
+
+* refine titlebar layout, upgrade shortcut reference popover, and remove create menu
+
+### Bug Fixes
+
+* persist in-flight login state, surface OAuth progress, and support cancel/preempt
+
+### Other Changes
+
+* add 1.3.1 bilingual release notes
+
+
 ## [1.3.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.3.0-rc...v1.3.0) (2026-11-29)
 
 
