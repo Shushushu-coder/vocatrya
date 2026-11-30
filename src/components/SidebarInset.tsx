@@ -11,7 +11,7 @@ function SidebarInset({ children }: { children: React.ReactNode }) {
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-1 flex-col sm:gap-4 sm:py-4",
+        "desktop-main-scroll flex min-w-0 flex-1 flex-col sm:gap-4 sm:py-4",
         // Following the drag handle 200ms late reads as lag, not animation.
         isResizing
           ? "transition-none"

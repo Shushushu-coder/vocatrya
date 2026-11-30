@@ -25,28 +25,31 @@ function bridge(filePath, fsImpl, origin = "http://127.0.0.1:54662") {
   const handlers = new Map();
   const mainFrame = { url: `${origin}/dashboard/myjobs/job-9` };
   const win = { isDestroyed: () => false, webContents: { mainFrame } };
-  registerAgentRoleSlotsIpc({
+  const controller = registerAgentRoleSlotsIpc({
     ipcMain: { on: (name, fn) => handlers.set(name, fn) },
     filePath,
     fsImpl,
     getWindow: () => win,
     getOrigin: () => origin,
   });
-  return (operation, payload, overrides = {}) => {
+  const request = (operation, payload, overrides = {}) => {
     const event = { sender: win.webContents, senderFrame: mainFrame, ...overrides };
     handlers.get(`agentRoleSlots:${operation}`)(event, payload);
     return event.returnValue;
   };
+  request.flush = controller.flush;
+  return request;
 }
 
 describe("agent role slots across loopback ports", () => {
-  it("keeps an explicit clear for one user when the renderer origin changes", () => {
+  it("keeps an explicit clear for one user when the renderer origin changes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vocatrya-agent-slots-"));
     try {
       const file = path.join(dir, "config", "agent-role-slots.json");
       const first = bridge(file, undefined, "http://127.0.0.1:54662");
       expect(first("read", userA)).toEqual({ ok: true, value: null });
       expect(first("write", { userId: userA, raw: cleared })).toEqual({ ok: true });
+      await first.flush();
       const second = bridge(file, undefined, "http://127.0.0.1:62651");
       const restored = JSON.parse(second("read", userA).value);
       expect(restored.slots.pilot.context).toEqual({ version: 1, items: [] });
@@ -88,12 +91,13 @@ describe("agent role slots across loopback ports", () => {
     }
   });
 
-  it("rejects a stale generation and a failed write without replacing the clear", () => {
+  it("rejects a stale generation while asynchronous write failure keeps memory authoritative", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vocatrya-agent-stale-"));
     try {
       const file = path.join(dir, "config", "agent-role-slots.json");
       const store = bridge(file);
       expect(store("write", { userId: userA, raw: cleared })).toEqual({ ok: true });
+      await store.flush();
       const older = record(1, {
         pilot: {
           conversationId: null,
@@ -114,10 +118,9 @@ describe("agent role slots across loopback ports", () => {
         renameSync() { throw new Error("disk full"); },
         rmSync() {},
       });
-      expect(failing("write", { userId: userA, raw: record(3, JSON.parse(cleared).slots) })).toEqual({
-        ok: false,
-        code: "unavailable",
-      });
+      expect(failing("write", { userId: userA, raw: record(3, JSON.parse(cleared).slots) })).toEqual({ ok: true });
+      expect(JSON.parse(failing("read", userA).value).generation).toBe(3);
+      await expect(failing.flush()).rejects.toThrow("disk full");
       expect(JSON.parse(fs.readFileSync(file, "utf8")).users[userA].generation).toBe(2);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

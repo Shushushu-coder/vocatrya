@@ -7,7 +7,7 @@ const {
   isRegisteredBackendKind,
   listRuntimeDefinitions,
 } = require("./registry");
-const { detectRuntime } = require("./detector");
+const { detectRuntimeAsync } = require("./detector");
 const { probeRuntimeAuthState } = require("./auth-probe");
 const { RuntimeProfileManager } = require("./profiles");
 const { createRuntimeUpdateChecker } = require("./update-check");
@@ -24,21 +24,21 @@ const { getCapabilityCache } = require("./runtime-capability-cache");
 // Cache-managed runtimes (Devin) report the capability verdict of the
 // INSTALLED build (runtime-capability-cache.js), so the UI sees the same
 // verified-version binding the desktop gates enforce. Others are static.
-function overlayCapabilities(backendKind, capabilityCache, detect) {
+async function overlayCapabilities(backendKind, capabilityCache, detect) {
   const base = getAccountRuntimeCapabilities(backendKind);
   if (!base || !capabilityCache || !capabilityCache.manages(backendKind)) {
     return base;
   }
   let version = null;
   try {
-    version = detect(backendKind)?.version ?? null;
+    version = (await detect(backendKind))?.version ?? null;
   } catch {
     version = null;
   }
   return capabilityCache.overlayDescriptor(base, version);
 }
 
-function summarizeDefinition(definition, capabilityCache, detect) {
+async function summarizeDefinition(definition, capabilityCache, detect) {
   return {
     backendKind: definition.backendKind,
     runtimeVendor: definition.runtimeVendor,
@@ -48,7 +48,7 @@ function summarizeDefinition(definition, capabilityCache, detect) {
     // The consolidated capability descriptor — the UI and any future
     // execution surface read capabilities ONLY from here, never by
     // branching on backendKind.
-    capabilities: overlayCapabilities(definition.backendKind, capabilityCache, detect),
+    capabilities: await overlayCapabilities(definition.backendKind, capabilityCache, detect),
   };
 }
 
@@ -74,21 +74,23 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
   return {
     profileManager,
 
-    listRuntimes() {
-      return listRuntimeDefinitions().map((definition) =>
-        summarizeDefinition(definition, capabilityCache, (kind) =>
-          this.detectRuntime(kind),
+    async listRuntimes() {
+      return Promise.all(
+        listRuntimeDefinitions().map((definition) =>
+          summarizeDefinition(definition, capabilityCache, (kind) =>
+            this.detectRuntime(kind),
+          ),
         ),
       );
     },
 
-    detectRuntime(backendKind) {
+    async detectRuntime(backendKind) {
       assertKnown(backendKind);
-      return detectRuntime(backendKind, deps);
+      return detectRuntimeAsync(backendKind, deps);
     },
 
-    getRuntimeVersion(backendKind) {
-      const detected = this.detectRuntime(backendKind);
+    async getRuntimeVersion(backendKind) {
+      const detected = await this.detectRuntime(backendKind);
       return {
         backendKind,
         installed: detected.installed,
@@ -106,7 +108,7 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
       const profileDir = runtimeProfileRef
         ? profileManager.resolveProfileDir(runtimeProfileRef)
         : null;
-      const detected = this.detectRuntime(backendKind);
+      const detected = await this.detectRuntime(backendKind);
       const status = { ...detected, authState: null };
       if (!detected.installed || !profileDir) return status;
       if (!profileManager.profileExists(runtimeProfileRef)) {
@@ -128,7 +130,7 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
 
     // The consolidated capability descriptor for one runtime — the unified
     // query entry for Settings and future execution surfaces.
-    getRuntimeCapabilities(backendKind) {
+    async getRuntimeCapabilities(backendKind) {
       assertKnown(backendKind);
       return overlayCapabilities(backendKind, capabilityCache, (kind) =>
         this.detectRuntime(kind),
@@ -164,6 +166,10 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
     // with its timestamp, and the exact-version compatibility axis.
     async checkRuntimeUpdate(backendKind, { force } = {}) {
       assertKnown(backendKind);
+      // Warm (or reuse) the asynchronous detector cache first. update-check's
+      // existing synchronous facade then reads the fresh memory entry instead
+      // of creating child processes on the Electron main thread.
+      const detected = await this.detectRuntime(backendKind);
       const result = await updateChecker.checkRuntimeUpdate(backendKind, {
         force,
       });
@@ -172,7 +178,6 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
       // install flavor can actually run — the renderer renders buttons
       // from this, never guesses commands itself.
       const definition = getRuntimeDefinition(backendKind);
-      const detected = this.detectRuntime(backendKind);
       return {
         ...result,
         requiredVersion: requiredVersionFor(backendKind),

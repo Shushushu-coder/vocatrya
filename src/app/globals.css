@@ -45,6 +45,49 @@ html[data-desktop="true"] .desktop-hidden {
   display: none;
 }
 
+/* Electron scroll containment: the root document never scrolls, so the
+   titlebar's -webkit-app-region drag strip stays outside every scrolling
+   box. Dashboard content scrolls only inside SidebarInset; auth/fallback
+   pages use the same explicit scroll region. The plain web build is not
+   gated by data-desktop and keeps its existing document scrolling. */
+html[data-desktop="true"] {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+html[data-desktop="true"] body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+html[data-desktop="true"] .desktop-dashboard-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: calc(100vh - var(--desktop-titlebar-height, 0px));
+  overflow: hidden;
+}
+html[data-desktop="true"] .desktop-sidebar {
+  position: relative;
+  top: auto;
+  height: calc(100% - 2rem);
+}
+html[data-desktop="true"] .desktop-main-scroll {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+html[data-desktop="true"] .desktop-scroll-region {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  justify-content: safe center;
+  align-items: safe center;
+}
+
 /* Bundled offline CJK fallback (Noto Sans SC v2.004-H2, OFL). Exposed under a
    private family alias and ranked after the system Chinese families so an
    installed Noto is never picked ahead of YaHei/PingFang on machines that have

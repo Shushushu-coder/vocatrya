@@ -33,7 +33,7 @@ const ROLE_BLINK_DELAY: Record<AgentRole, string> = {
 };
 
 const MOTION_CLASS: Record<AgentAvatarMotion, string | undefined> = {
-  static: undefined,
+  static: styles.static,
   idle: styles.idle,
   working: styles.working,
   responding: styles.responding,

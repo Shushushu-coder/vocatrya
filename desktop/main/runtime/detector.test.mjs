@@ -3,6 +3,7 @@ import detector from "./detector.js";
 
 const {
   detectRuntime,
+  detectRuntimeAsync,
   expandKnownLocation,
   parseVersionFromOutput,
 } = detector;
@@ -108,5 +109,46 @@ describe("runtime detector", () => {
     expect(parseVersionFromOutput("codex 0.42.1")).toBe("0.42.1");
     expect(parseVersionFromOutput("v1.2")).toBe("1.2");
     expect(parseVersionFromOutput("no version here")).toBeNull();
+  });
+
+  it("detects asynchronously with spawnCapture-style process results", async () => {
+    const result = await detectRuntimeAsync("CLAUDE_RUNTIME", {
+      platform: "win32",
+      env: {},
+      existsAsyncImpl: async () => false,
+      statAsyncImpl: async () => ({ mtimeMs: 10, size: 20 }),
+      spawnCaptureImpl: async (command, args) => {
+        if (command === "where.exe") {
+          return args[0] === "claude.exe"
+            ? { status: 0, stdout: "C:\\Tools\\claude.exe\r\n", stderr: "" }
+            : { status: 1, stdout: "", stderr: "" };
+        }
+        if (command === "C:\\Tools\\claude.exe" && args[0] === "--version") {
+          return { status: 0, stdout: "claude 2.3.4\n", stderr: "" };
+        }
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+    expect(result.state).toBe("READY");
+    expect(result.executablePath).toBe("C:\\Tools\\claude.exe");
+    expect(result.version).toBe("2.3.4");
+  });
+
+  it("keeps injected spawnSync test doubles compatible with async detection", async () => {
+    const result = await detectRuntimeAsync("CLAUDE_RUNTIME", {
+      platform: "win32",
+      env: {},
+      existsSyncImpl: () => false,
+      spawnSyncImpl: fakeSpawnSync((command, args) => {
+        if (command === "where.exe") {
+          return args[0] === "claude.exe"
+            ? { status: 0, stdout: "C:\\Tools\\claude.exe\r\n" }
+            : { status: 1, stdout: "" };
+        }
+        return { status: 0, stdout: "claude 2.3.5\n", stderr: "" };
+      }),
+    });
+    expect(result.state).toBe("READY");
+    expect(result.version).toBe("2.3.5");
   });
 });

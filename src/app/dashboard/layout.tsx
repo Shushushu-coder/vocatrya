@@ -100,7 +100,7 @@ export default async function RootLayout({
             userId={user.id}
           >
             <SaveStatusProvider>
-              <div className="flex min-h-[calc(100vh-var(--desktop-titlebar-height,0px))] w-full bg-muted/40">
+              <div className="desktop-dashboard-shell flex min-h-[calc(100vh-var(--desktop-titlebar-height,0px))] w-full bg-muted/40">
                 <Sidebar user={user} signOutAction={signOutAction} />
                 <SidebarInset>
                   {/* Renders only portals into DesktopTitleBar's slots; kept

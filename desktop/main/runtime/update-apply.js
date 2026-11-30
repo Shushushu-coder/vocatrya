@@ -20,8 +20,7 @@
 // npm failures (EPERM/registry errors) are the actionable part users see.
 const { getRuntimeDefinition } = require("./registry");
 const { getAccountRuntimeCapabilities } = require("./capabilities");
-const { detectRuntime } = require("./detector");
-const { invalidateCodexDiscovery } = require("./codex-install");
+const { detectRuntimeAsync, invalidateRuntimeDetection } = require("./detector");
 const { collectCertifiedVersions } = require("./update-check");
 const { runRuntimeCommand } = require("./runner");
 
@@ -118,8 +117,8 @@ function createRuntimeUpdateApplier(deps = {}) {
     if (inFlight.has(backendKind)) return fail("IN_PROGRESS");
     inFlight.add(backendKind);
     try {
-      invalidateCodexDiscovery();
-      const detected = detectRuntime(backendKind, deps);
+      invalidateRuntimeDetection(backendKind);
+      const detected = await detectRuntimeAsync(backendKind, deps);
       const executable = detected.executablePath ?? null;
       const npmPackage = npmPackageFor(definition);
       const npmGlobal = isNpmGlobalPath(executable) || (target === "required" && hasNpmInstall(detected));
@@ -175,8 +174,8 @@ function createRuntimeUpdateApplier(deps = {}) {
       }
       // Honest completion: re-probe the installed version after the run —
       // a 0 exit is not proof the expected binary landed.
-      invalidateCodexDiscovery();
-      const after = detectRuntime(backendKind, deps);
+      invalidateRuntimeDetection(backendKind);
+      const after = await detectRuntimeAsync(backendKind, deps);
       // A pinned "required" install is judged by the binary native sessions
       // will run (selected per purpose), not the login/default one.
       const pinned = target === "required" ? after.installs?.find((i) => i.selectedFor?.includes("native")) : null;

@@ -55,7 +55,7 @@ function SortableJobCard({
         <JobDragHandle
           handleProps={handleProps}
           disabled={dragDisabled}
-          className="absolute left-1 top-1 z-10 bg-card/80 backdrop-blur-sm"
+          className="absolute left-1 top-1 z-10 bg-card/95"
         />
       )}
       {children}

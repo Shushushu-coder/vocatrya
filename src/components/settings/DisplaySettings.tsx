@@ -609,6 +609,7 @@ function DisplaySettingsPanel() {
                           <AgentRoleAvatar
                             role={role}
                             size={22}
+                            motion="static"
                             colorOverride={currentStyle.color}
                             shapeOverride={shapeId}
                           />

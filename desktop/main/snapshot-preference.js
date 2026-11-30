@@ -8,6 +8,49 @@ const path = require("node:path");
 function registerSnapshotPreferenceIpc({ ipcMain, filePath, getWindow, getOrigin, channels, validate, fsImpl = fs }) {
   let loaded = false;
   let snapshot = null;
+  let persistQueued = false;
+  let persistChain = Promise.resolve();
+  let lastPersistError = null;
+
+  const promises = fsImpl.promises || null;
+  const callAsync = async (method, args) => {
+    if (promises?.[method]) return promises[method](...args);
+    if (typeof fsImpl[method] === "function") return fsImpl[method](...args);
+    return fsImpl[`${method}Sync`](...args);
+  };
+
+  async function persistSnapshot(value) {
+    await callAsync("mkdir", [path.dirname(filePath), { recursive: true }]);
+    const temporary = `${filePath}.${process.pid}.tmp`;
+    try {
+      await callAsync("writeFile", [temporary, value, "utf8"]);
+      await callAsync("rename", [temporary, filePath]);
+    } catch (error) {
+      try { await callAsync("rm", [temporary, { force: true }]); } catch { /* Preserve the write failure. */ }
+      throw error;
+    }
+  }
+
+  function schedulePersist() {
+    persistQueued = true;
+    persistChain = persistChain.then(async () => {
+      while (persistQueued) {
+        persistQueued = false;
+        const value = snapshot;
+        try {
+          await persistSnapshot(value);
+          lastPersistError = null;
+        } catch (error) {
+          // The synchronous IPC contract already acknowledged the in-memory
+          // write. Keep the newer snapshot resident and retry with the next
+          // write rather than blocking the window message loop on disk I/O.
+          lastPersistError = error;
+        }
+      }
+    });
+    return persistChain;
+  }
+
   function read() {
     if (!loaded) {
       try { snapshot = validate(fsImpl.readFileSync(filePath, "utf8")); }
@@ -21,18 +64,15 @@ function registerSnapshotPreferenceIpc({ ipcMain, filePath, getWindow, getOrigin
   }
   function write(raw) {
     const next = validate(raw);
-    fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
-    const temporary = `${filePath}.${process.pid}.tmp`;
-    try {
-      fsImpl.writeFileSync(temporary, next, "utf8");
-      fsImpl.renameSync(temporary, filePath);
-    } catch (error) {
-      try { fsImpl.rmSync(temporary, { force: true }); } catch { /* Preserve write failure. */ }
-      throw error;
-    }
     snapshot = next;
     loaded = true;
+    schedulePersist();
     return next;
+  }
+  function flush() {
+    return persistChain.then(() => {
+      if (lastPersistError) throw lastPersistError;
+    });
   }
   const handlers = {
     [channels.read]: () => read(),
@@ -51,6 +91,7 @@ function registerSnapshotPreferenceIpc({ ipcMain, filePath, getWindow, getOrigin
       }
     });
   }
+  return { read, write, flush };
 }
 
 module.exports = { registerSnapshotPreferenceIpc };
