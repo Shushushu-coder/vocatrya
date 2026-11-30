@@ -2,33 +2,35 @@ const els = {
   status: document.getElementById("status"),
   openOptions: document.getElementById("openOptions"),
   startAutofillBtn: document.getElementById("startAutofillBtn"),
+  previewAutofillBtn: document.getElementById("previewAutofillBtn"),
+  confirmAutofillBtn: document.getElementById("confirmAutofillBtn"),
+  undoAutofillBtn: document.getElementById("undoAutofillBtn"),
   showProfilePanelBtn: document.getElementById("showProfilePanelBtn"),
   clearMarksBtn: document.getElementById("clearMarksBtn"),
-  updateStatus: document.getElementById("updateStatus"),
-  checkUpdateBtn: document.getElementById("checkUpdateBtn"),
-  openUpdateBtn: document.getElementById("openUpdateBtn"),
   vocatryaStatus: document.getElementById("vocatryaStatus"),
   syncVocatryaBtn: document.getElementById("syncVocatryaBtn")
 };
 
 const DEFAULT_START_LABEL = els.startAutofillBtn.textContent;
-const DEFAULT_CHECK_UPDATE_LABEL = els.checkUpdateBtn.textContent;
 
 els.openOptions.addEventListener("click", () => chrome.runtime.openOptionsPage());
 els.startAutofillBtn.addEventListener("click", () => {
   void startAutofill();
+});
+els.previewAutofillBtn.addEventListener("click", () => {
+  void previewAutofill();
+});
+els.confirmAutofillBtn.addEventListener("click", () => {
+  void confirmAutofill();
+});
+els.undoAutofillBtn.addEventListener("click", () => {
+  void undoAutofill();
 });
 els.showProfilePanelBtn.addEventListener("click", () => {
   void showProfilePanel();
 });
 els.clearMarksBtn.addEventListener("click", () => {
   void clearMarks();
-});
-els.checkUpdateBtn.addEventListener("click", () => {
-  void checkUpdate();
-});
-els.openUpdateBtn.addEventListener("click", () => {
-  void openUpdatePage();
 });
 els.syncVocatryaBtn?.addEventListener("click", () => {
   void syncVocatryaProfile();
@@ -39,7 +41,7 @@ initialize();
 async function initialize() {
   try {
     setStatus("点击开始填写后，右下角会实时显示当前是本地规则还是 AI；AI 不可用也能继续用本地规则填写。");
-    await Promise.allSettled([syncUpdateStatus(), syncVocatryaStatus()]);
+    await Promise.allSettled([syncVocatryaStatus()]);
     await syncRuntimeState();
   } catch (error) {
     setStatus(`读取页面失败：${error.message}`, true);
@@ -60,6 +62,10 @@ function applyRuntimeState(state = {}, options = {}) {
   const busy = Boolean(state.autofillInProgress);
   els.startAutofillBtn.disabled = busy;
   els.startAutofillBtn.textContent = busy ? "扫描中..." : DEFAULT_START_LABEL;
+  els.previewAutofillBtn.disabled = busy;
+  if (busy) {
+    els.confirmAutofillBtn.hidden = true;
+  }
 
   if (options.updateStatus === false) {
     return;
@@ -118,6 +124,102 @@ async function startAutofill() {
     await syncRuntimeState({ updateStatus: false });
   } catch (error) {
     setStatus(`开始填写失败：${error.message}`, true);
+    await syncRuntimeState({ updateStatus: false });
+  }
+}
+
+function formatPreviewFieldLine(field) {
+  const label = field.label || field.candidateId || "字段";
+  const value = String(field.value ?? "").slice(0, 24);
+  const current = String(field.currentValue ?? "").slice(0, 16);
+  if (field.alreadyMatches) {
+    return `${label}：已是资料值`;
+  }
+  return current ? `${label}：${current} → ${value}` : `${label}：→ ${value}`;
+}
+
+async function previewAutofill() {
+  try {
+    els.previewAutofillBtn.disabled = true;
+    els.previewAutofillBtn.textContent = "预览中...";
+    els.confirmAutofillBtn.hidden = true;
+    setStatus("正在本地生成填写预览，不会写入页面。");
+    const response = await sendToActiveTab({ type: "OJAF_PREVIEW_AUTOFILL" });
+    const data = response?.data || {};
+    if (data.ok && data.preview) {
+      const preview = data.preview;
+      const fields = Array.isArray(preview.fields) ? preview.fields : [];
+      const willFill = fields.filter((field) => field.willFill);
+      if (!willFill.length) {
+        const unmatchedNote = preview.counts?.unmatchedBlocks
+          ? `，另有 ${preview.counts.unmatchedBlocks} 个重复块无匹配资料条目`
+          : "";
+        setStatus(`预览完成：没有可自动填写的字段${unmatchedNote}。`);
+        return;
+      }
+      const lines = willFill.slice(0, 6).map(formatPreviewFieldLine);
+      const more = willFill.length > lines.length ? ` 等 ${willFill.length} 项` : ` 共 ${willFill.length} 项`;
+      setStatus(`预览${more}：${lines.join("；")}。点击“确认填写”后才会写入页面。`);
+      els.confirmAutofillBtn.hidden = false;
+      return;
+    }
+    if (data.reason === "busy") {
+      setStatus("当前已有扫描任务在运行，请稍候。", true);
+    } else {
+      setStatus(`生成预览未完成：${data.reason || "未知原因"}`, true);
+    }
+  } catch (error) {
+    setStatus(`生成预览失败：${error.message}`, true);
+  } finally {
+    els.previewAutofillBtn.disabled = false;
+    els.previewAutofillBtn.textContent = "预览填写内容";
+    await syncRuntimeState({ updateStatus: false });
+  }
+}
+
+async function confirmAutofill() {
+  try {
+    els.confirmAutofillBtn.disabled = true;
+    els.confirmAutofillBtn.textContent = "填写中...";
+    setStatus("正在把预览内容写入页面。");
+    const response = await sendToActiveTab({ type: "OJAF_CONFIRM_AUTOFILL" });
+    const data = response?.data || {};
+    if (data.ok) {
+      setStatus(`已完成确认填写：已填写 ${data.filled || 0} 项，待处理 ${getPendingCount(data)} 项。${formatUnmatchedNote(data)}${formatAiCompletionNote(data.aiUsage || {})}`);
+    } else if (data.reason === "no pending preview") {
+      setStatus("预览已失效，请重新预览后再确认。", true);
+    } else if (data.reason === "busy") {
+      setStatus("当前已有填写任务在运行，请稍候。", true);
+    } else {
+      setStatus(`确认填写未完成：${data.reason || "未知原因"}`, true);
+    }
+  } catch (error) {
+    setStatus(`确认填写失败：${error.message}`, true);
+  } finally {
+    els.confirmAutofillBtn.hidden = true;
+    els.confirmAutofillBtn.disabled = false;
+    els.confirmAutofillBtn.textContent = "确认填写";
+    await syncRuntimeState({ updateStatus: false });
+  }
+}
+
+async function undoAutofill() {
+  try {
+    els.undoAutofillBtn.disabled = true;
+    els.undoAutofillBtn.textContent = "撤销中...";
+    const response = await sendToActiveTab({ type: "OJAF_UNDO_AUTOFILL" });
+    const data = response?.data || {};
+    if (data.ok) {
+      const skippedNote = data.skipped ? `，${data.skipped} 项需人工核对` : "";
+      setStatus(`已撤销上次填写：还原 ${data.restored || 0} 项${skippedNote}。橙色标记需重新处理。`);
+    } else {
+      setStatus(data.reason || "没有可撤销的填写记录。", true);
+    }
+  } catch (error) {
+    setStatus(`撤销失败：${error.message}`, true);
+  } finally {
+    els.undoAutofillBtn.disabled = false;
+    els.undoAutofillBtn.textContent = "撤销上次填写";
     await syncRuntimeState({ updateStatus: false });
   }
 }
@@ -207,74 +309,6 @@ function renderVocatryaStatus(state = {}) {
     return;
   }
   els.vocatryaStatus.textContent = "已连接 Vocatrya，尚未同步资料。";
-}
-
-async function syncUpdateStatus() {
-  try {
-    const state = await sendRuntimeMessage({ type: "OJAF_GET_UPDATE_STATUS" });
-    renderUpdateStatus(state || {});
-  } catch (error) {
-    renderUpdateStatus({ status: "error", error: error.message });
-  }
-}
-
-async function checkUpdate() {
-  els.checkUpdateBtn.disabled = true;
-  els.checkUpdateBtn.textContent = "检查中...";
-  renderUpdateStatus({ status: "checking" });
-  try {
-    const state = await sendRuntimeMessage({
-      type: "OJAF_CHECK_FOR_UPDATE",
-      payload: { reason: "manual-popup" }
-    });
-    renderUpdateStatus(state || {});
-  } catch (error) {
-    renderUpdateStatus({ status: "error", error: error.message });
-  } finally {
-    els.checkUpdateBtn.disabled = false;
-    els.checkUpdateBtn.textContent = DEFAULT_CHECK_UPDATE_LABEL;
-  }
-}
-
-async function openUpdatePage() {
-  try {
-    await sendRuntimeMessage({ type: "OJAF_OPEN_UPDATE_PAGE" });
-    renderUpdateStatus({
-      message: "已打开 Release 页面。更新前建议先到设置页导出资料备份；更新时不要卸载扩展，覆盖或重新加载后本机资料和 API 设置会保留。"
-    });
-  } catch (error) {
-    renderUpdateStatus({ status: "error", error: error.message });
-  }
-}
-
-function renderUpdateStatus(state = {}) {
-  if (!els.updateStatus) {
-    return;
-  }
-
-  els.updateStatus.textContent = formatUpdateStatus(state);
-  els.updateStatus.classList.toggle("is-new", state.status === "available");
-  els.updateStatus.classList.toggle("error", state.status === "error");
-}
-
-function formatUpdateStatus(state = {}) {
-  if (state.message) {
-    return state.message;
-  }
-  if (state.status === "checking") {
-    return "正在检查 GitHub Release...";
-  }
-  if (state.status === "available") {
-    const version = state.latestVersion ? ` ${state.latestVersion}` : "";
-    return `发现新版本${version}。更新前建议先到设置页导出资料备份；点击“打开 Release 页面”下载更新。不要卸载扩展，覆盖或重新加载后本机资料和 API 设置会保留。`;
-  }
-  if (state.status === "current") {
-    return `当前已是最新版本 ${state.currentVersion || chrome.runtime.getManifest().version}。`;
-  }
-  if (state.status === "error") {
-    return `检查更新失败：${state.error || "请稍后重试"}`;
-  }
-  return `当前版本 ${chrome.runtime.getManifest().version}。插件会定期检查 GitHub Release。`;
 }
 
 function formatRuntimeAiNote(aiUsage = {}, elapsed = "") {
