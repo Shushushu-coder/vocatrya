@@ -245,7 +245,7 @@ export function DesktopTitleBar() {
     <header
       data-testid="desktop-titlebar"
       className={cn(
-        "desktop-titlebar app-region-drag sticky top-0 z-50 h-9 select-none items-center gap-1 border-b bg-background pl-2",
+        "desktop-titlebar app-region-drag z-50 h-9 shrink-0 select-none items-center gap-1 border-b bg-background pl-2",
         // Keep interactive content clear of the native caption buttons the OS
         // draws at the top-right (~46px each on Windows).
         "pr-[140px]",

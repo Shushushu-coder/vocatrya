@@ -10,6 +10,15 @@
   transform: scale(1.07) rotate(-3deg);
 }
 
+.static {
+  contain: layout paint;
+  transition: none;
+}
+
+.static:hover {
+  transform: none;
+}
+
 .svg {
   display: block;
   overflow: visible;

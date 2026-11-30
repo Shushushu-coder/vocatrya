@@ -54,6 +54,7 @@ export function AgentChatPanel() {
           messages[messages.length - 1]?.role === "user"),
     ),
   });
+  const brandAnimated = status === "submitted" || status === "streaming" || brandState === "complete";
 
   return (
     <Sheet
@@ -86,7 +87,7 @@ export function AgentChatPanel() {
           <VocatryaMark
             key={conversationId ?? "draft"}
             size={26}
-            animated={hasTranscript}
+            animated={brandAnimated}
             state={hasTranscript ? brandState : "idle"}
           />
           {/* D05: pure conversation title in header; role avatars/names live on each assistant message */}

@@ -94,34 +94,75 @@ function loadUsers(filePath, fsImpl) {
   }
 }
 
-function writeUsers(filePath, users, fsImpl) {
-  const next = `${JSON.stringify({ version: 1, users })}\n`;
-  if (next.length > MAX_DOCUMENT_CHARS) {
-    const error = new Error("Agent role slot document is too large");
-    error.code = "INVALID";
-    throw error;
-  }
-  fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
-  const temporary = `${filePath}.${process.pid}.tmp`;
-  try {
-    fsImpl.writeFileSync(temporary, next, "utf8");
-    fsImpl.renameSync(temporary, filePath);
-  } catch (error) {
-    try { fsImpl.rmSync(temporary, { force: true }); } catch { /* Preserve the write failure. */ }
-    throw error;
-  }
-}
-
 function createAgentRoleSlotStore({ filePath, fsImpl = fs } = {}) {
   if (typeof filePath !== "string" || !filePath.trim()) {
     throw new Error("Agent role slot file path is required");
   }
 
+  let loaded = false;
+  let users = null;
+  let persistQueued = false;
+  let persistChain = Promise.resolve();
+  let lastPersistError = null;
+  const promises = fsImpl.promises || null;
+  const callAsync = async (method, args) => {
+    if (promises?.[method]) return promises[method](...args);
+    if (typeof fsImpl[method] === "function") return fsImpl[method](...args);
+    return fsImpl[`${method}Sync`](...args);
+  };
+
+  async function writeUsersAsync(nextUsers) {
+    const next = `${JSON.stringify({ version: 1, users: nextUsers })}\n`;
+    if (next.length > MAX_DOCUMENT_CHARS) {
+      const error = new Error("Agent role slot document is too large");
+      error.code = "INVALID";
+      throw error;
+    }
+    await callAsync("mkdir", [path.dirname(filePath), { recursive: true }]);
+    const temporary = `${filePath}.${process.pid}.tmp`;
+    try {
+      await callAsync("writeFile", [temporary, next, "utf8"]);
+      await callAsync("rename", [temporary, filePath]);
+    } catch (error) {
+      try { await callAsync("rm", [temporary, { force: true }]); } catch { /* Preserve the write failure. */ }
+      throw error;
+    }
+  }
+
+  function loadDocument() {
+    if (!loaded) {
+      const result = loadUsers(filePath, fsImpl);
+      users = result.ok ? result.users : null;
+      loaded = true;
+    }
+    return users;
+  }
+
+  function schedulePersist() {
+    persistQueued = true;
+    persistChain = persistChain.then(async () => {
+      while (persistQueued) {
+        persistQueued = false;
+        const snapshot = { ...(users || {}) };
+        try {
+          await writeUsersAsync(snapshot);
+          lastPersistError = null;
+        } catch (error) {
+          // The sendSync contract has already acknowledged the validated
+          // in-memory write. Keep it resident and retry with the next write;
+          // never block the window message pump behind disk latency.
+          lastPersistError = error;
+        }
+      }
+    });
+    return persistChain;
+  }
+
   function read(userId) {
     if (!USER_ID_RE.test(userId)) return null;
-    const loaded = loadUsers(filePath, fsImpl);
-    if (!loaded.ok) return null;
-    const record = sanitizeRecord(loaded.users[userId]);
+    const current = loadDocument();
+    if (!current) return null;
+    const record = sanitizeRecord(current[userId]);
     return record ? JSON.stringify(record) : null;
   }
 
@@ -142,29 +183,41 @@ function createAgentRoleSlotStore({ filePath, fsImpl = fs } = {}) {
       error.code = "INVALID";
       throw error;
     }
-    const loaded = loadUsers(filePath, fsImpl);
-    if (!loaded.ok) {
+    const current = loadDocument();
+    if (!current) {
       const error = new Error("Agent role slot document is unreadable");
       error.code = "UNAVAILABLE";
       throw error;
     }
-    const existing = sanitizeRecord(loaded.users[userId]);
+    const existing = sanitizeRecord(current[userId]);
     if (existing && record.generation <= existing.generation) {
       const error = new Error("Stale agent slot record");
       error.code = "STALE";
       throw error;
     }
-    if (!existing && Object.keys(loaded.users).length >= MAX_USERS) {
+    if (!existing && Object.keys(current).length >= MAX_USERS) {
       const error = new Error("Agent role slot document is full");
       error.code = "INVALID";
       throw error;
     }
-    const users = { ...loaded.users, [userId]: record };
-    writeUsers(filePath, users, fsImpl);
+    const nextUsers = { ...current, [userId]: record };
+    if (`${JSON.stringify({ version: 1, users: nextUsers })}\n`.length > MAX_DOCUMENT_CHARS) {
+      const error = new Error("Agent role slot document is too large");
+      error.code = "INVALID";
+      throw error;
+    }
+    users = nextUsers;
+    schedulePersist();
     return JSON.stringify(record);
   }
 
-  return { filePath, read, write };
+  function flush() {
+    return persistChain.then(() => {
+      if (lastPersistError) throw lastPersistError;
+    });
+  }
+
+  return { filePath, read, write, flush };
 }
 
 function trustedSender(event, getWindow, getOrigin) {

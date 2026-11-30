@@ -71,7 +71,7 @@ function Sidebar({ user, signOutAction }: SidebarProps) {
           // instead of running a full-height hard divider down the window.
           // Sticky offset reserves room for the desktop titlebar; the CSS
           // var is 0 outside Electron so the web layout is unchanged.
-          "sticky top-[calc(var(--desktop-titlebar-height,0px)+1rem)] z-10 my-4 ml-4 hidden h-[calc(100vh-var(--desktop-titlebar-height,0px)-2rem)] shrink-0 flex-col self-start rounded-xl border bg-background shadow-sm sm:flex",
+          "desktop-sidebar sticky top-[calc(var(--desktop-titlebar-height,0px)+1rem)] z-10 my-4 ml-4 hidden h-[calc(100vh-var(--desktop-titlebar-height,0px)-2rem)] shrink-0 flex-col self-start rounded-xl border bg-background shadow-sm sm:flex",
           // Following the drag handle late reads as lag, not animation.
           isResizing
             ? "transition-none"
