@@ -13,6 +13,7 @@ const {
   STREAM_ABORTED_CODE,
   STREAM_FAILURE_CODES,
   createAnthropicStreamParser,
+  createAntigravityStreamParser,
   createCodexStreamParser,
   createCumulativeDiffer,
   createCursorStreamParser,
@@ -258,6 +259,108 @@ describe("anthropic/claude stream parser", () => {
     );
     expect(deltas(events)).toEqual(["ab", "cd"]);
     expect(completedEvent(events)?.text).toBe("abcd");
+  });
+});
+
+describe("antigravity stream-json parser", () => {
+  const line = (obj) => JSON.stringify(obj) + "\n";
+  const step = (text, extra = {}) =>
+    line({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "agent_response",
+        text_delta: text,
+        ...extra,
+      },
+    });
+  const result = (payload) => line({ event: "result", result: payload });
+
+  it("emits step_update text deltas and completes with the canonical result response", () => {
+    const parser = createAntigravityStreamParser();
+    const events = feedChunked(
+      parser,
+      line({ event: "init", init: { cwd: "C:\\work" } }) +
+        step("你") +
+        step("好") +
+        line({ event: "step_update", step_update: { step_index: 2, state: "RUNNING", tool_name: "read_file" } }) +
+        result({ status: "SUCCESS", response: "你好" }),
+      2,
+    );
+    expect(deltas(events)).toEqual(["你", "好"]);
+    expect(completedEvent(events)?.text).toBe("你好");
+    expect(events.filter((e) => e.type === "error")).toEqual([]);
+    expect(parser.stats().ignoredLineCount).toBe(2);
+  });
+
+  it("ignores text fields on non-agent step updates", () => {
+    const parser = createAntigravityStreamParser();
+    const events = feedChunked(
+      parser,
+      step("answer") +
+        step("tool diagnostics", { step_index: 2, step_type: "tool" }) +
+        result({ status: "SUCCESS", response: "answer" }),
+    );
+    expect(deltas(events)).toEqual(["answer"]);
+    expect(completedEvent(events)?.text).toBe("answer");
+    expect(events.filter((e) => e.type === "error")).toEqual([]);
+  });
+
+  it("tolerates trim-only terminal whitespace variance but not content mismatch", () => {
+    const trailing = createAntigravityStreamParser();
+    const trailingEvents = feedChunked(
+      trailing,
+      step("VOCATRYA_ANTIGRAVITY_OK") +
+        result({ status: "SUCCESS", response: "VOCATRYA_ANTIGRAVITY_OK\n" }),
+    );
+    expect(completedEvent(trailingEvents)?.text).toBe(
+      "VOCATRYA_ANTIGRAVITY_OK\n",
+    );
+
+    const mismatch = createAntigravityStreamParser();
+    const mismatchEvents = feedChunked(
+      mismatch,
+      step("partial") + result({ status: "SUCCESS", response: "different" }),
+    );
+    expect(completedEvent(mismatchEvents)).toBeUndefined();
+    expect(mismatchEvents.find((e) => e.type === "error")?.code).toBe(
+      STREAM_FAILURE_CODES.STREAM_COMPLETION_INCONSISTENT,
+    );
+  });
+
+  it("maps a non-SUCCESS terminal result to a vendor error", () => {
+    const parser = createAntigravityStreamParser();
+    const events = feedChunked(
+      parser,
+      step("partial") +
+        result({ status: "ERROR", response: "partial", error_message: "turn failed" }),
+    );
+    expect(completedEvent(events)).toBeUndefined();
+    expect(events.find((e) => e.type === "error")?.code).toBe(
+      STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR,
+    );
+  });
+
+  it("fails closed when the terminal result frame is missing", () => {
+    const parser = createAntigravityStreamParser();
+    const events = feedChunked(parser, step("truncated answer"));
+    expect(completedEvent(events)).toBeUndefined();
+    expect(events.find((e) => e.type === "error")?.code).toBe(
+      STREAM_FAILURE_CODES.STREAM_PROTOCOL_PARSE_FAILED,
+    );
+  });
+
+  it("fails closed when the terminal result lacks response text", () => {
+    const parser = createAntigravityStreamParser();
+    const events = feedChunked(
+      parser,
+      step("partial") + result({ status: "SUCCESS" }),
+    );
+    expect(completedEvent(events)).toBeUndefined();
+    expect(events.find((e) => e.type === "error")?.code).toBe(
+      STREAM_FAILURE_CODES.STREAM_PROTOCOL_PARSE_FAILED,
+    );
   });
 });
 

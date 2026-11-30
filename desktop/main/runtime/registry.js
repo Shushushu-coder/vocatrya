@@ -1178,8 +1178,8 @@ const RUNTIME_DEFINITIONS = Object.freeze([
       login: ["acp", "--login"],
       // No headless logout exists. See antigravity.js.
       logout: ["--version"],
-      // `agy models` prints the model table regardless of sign-in — the
-      // adapter never treats it as a catalog or an auth signal.
+      // `agy models` prints the runtime model table regardless of sign-in —
+      // usable as catalog discovery, never as an auth signal.
       models: ["models"],
       // --print is a VALUE flag on 1.5.14; the stdin prompt channel is
       // `--print=` + stream-json in/out (see antigravity.js).
@@ -1187,7 +1187,7 @@ const RUNTIME_DEFINITIONS = Object.freeze([
     },
     capabilities: {
       accountLogin: true,
-      modelDiscovery: false,
+      modelDiscovery: true,
       // File-home redirect is not keyring isolation.
       multiAccountIsolation: false,
     },

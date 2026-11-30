@@ -370,6 +370,103 @@ function createAnthropicEventMapper() {
   };
 }
 
+// Antigravity `--print= --input-format stream-json --output-format
+// stream-json`: stdout is a typed NDJSON event stream
+// (init/step_update/result). Only step_update text_delta payloads are
+// assistant deltas; init, tool/action progress and usage never become
+// content. The terminal result frame carries the canonical response and
+// must agree with the reconstructed delta text — edge whitespace alone is
+// tolerated because the execution layer already treats trim-only variance
+// as the same answer. A missing terminal result is a protocol failure,
+// never a truncated answer passed off as complete.
+function createAntigravityEventMapper() {
+  let deltaText = "";
+  let sawResult = false;
+  let terminalSettled = false;
+
+  function compatibleWithDeltas(response) {
+    return response === deltaText || response.trim() === deltaText.trim();
+  }
+
+  function fail(code) {
+    terminalSettled = true;
+    return errorEvent(code);
+  }
+
+  return {
+    mapEvent(frame) {
+      if (!frame || typeof frame !== "object") return null;
+      if (terminalSettled) return null;
+      if (frame.is_error === true || frame.event === "error" || frame.type === "error") {
+        return fail(STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR);
+      }
+      const kind = frame.event ?? frame.type;
+      if (kind === "step_update") {
+        const update =
+          frame.step_update && typeof frame.step_update === "object"
+            ? frame.step_update
+            : frame.stepUpdate && typeof frame.stepUpdate === "object"
+              ? frame.stepUpdate
+              : null;
+        const stepType = update?.step_type ?? update?.stepType;
+        if (typeof stepType === "string" && stepType !== "agent_response") {
+          return null;
+        }
+        const text =
+          typeof update?.text_delta === "string"
+            ? update.text_delta
+            : typeof update?.textDelta === "string"
+              ? update.textDelta
+              : null;
+        if (text == null) return null;
+        deltaText += text;
+        return text ? [textDelta(text)] : [];
+      }
+      if (kind === "result") {
+        const result =
+          frame.result && typeof frame.result === "object" ? frame.result : frame;
+        const status = typeof result.status === "string" ? result.status : null;
+        const errorText =
+          typeof result.error_message === "string" && result.error_message
+            ? result.error_message
+            : typeof result.errorMessage === "string" && result.errorMessage
+              ? result.errorMessage
+              : typeof result.error === "string" && result.error
+                ? result.error
+                : typeof result.error?.message === "string"
+                  ? result.error.message
+                  : null;
+        sawResult = true;
+        if ((status && status !== "SUCCESS") || result.is_error === true || errorText) {
+          return fail(STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR);
+        }
+        const response =
+          typeof result.response === "string"
+            ? result.response
+            : typeof result.text === "string"
+              ? result.text
+              : null;
+        if (response == null) {
+          return fail(STREAM_FAILURE_CODES.STREAM_PROTOCOL_PARSE_FAILED);
+        }
+        if (!compatibleWithDeltas(response)) {
+          return fail(STREAM_FAILURE_CODES.STREAM_COMPLETION_INCONSISTENT);
+        }
+        terminalSettled = true; // terminal success — no later frame can rewrite it
+        return completed(response);
+      }
+      return null;
+    },
+    finishEvent() {
+      if (terminalSettled) return null;
+      if (!sawResult) {
+        return errorEvent(STREAM_FAILURE_CODES.STREAM_PROTOCOL_PARSE_FAILED);
+      }
+      return null;
+    },
+  };
+}
+
 // ACP `session/update` NDJSON (cursor-agent streaming-json; the generic
 // Agent Client Protocol notification channel). Only agent_message_chunk
 // text content is assistant text — thought chunks, tool calls, plans and
@@ -917,6 +1014,13 @@ function createAnthropicStreamParser() {
     finishEvent: mapper.finishEvent,
   });
 }
+function createAntigravityStreamParser() {
+  const mapper = createAntigravityEventMapper();
+  return createNdjsonStreamParser({
+    mapEvent: mapper.mapEvent,
+    finishEvent: mapper.finishEvent,
+  });
+}
 function createAcpStreamParser() {
   const mapper = createAcpEventMapper();
   return createNdjsonStreamParser({
@@ -940,6 +1044,7 @@ module.exports = {
   STREAM_FAILURE_CODES,
   createAcpStreamParser,
   createAnthropicStreamParser,
+  createAntigravityStreamParser,
   createCodexStreamParser,
   createCumulativeDiffer,
   createCursorStreamParser,
