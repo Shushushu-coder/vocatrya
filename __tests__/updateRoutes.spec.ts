@@ -8,8 +8,9 @@ vi.mock("@/auth", () => ({ auth: vi.fn() }));
 
 vi.mock("next/server", () => ({
   NextResponse: {
-    json: (data: unknown, init?: { status?: number }) => ({
+    json: (data: unknown, init?: { status?: number; headers?: Record<string, string> }) => ({
       status: init?.status ?? 200,
+      headers: init?.headers,
       json: async () => data,
     }),
   },
@@ -51,12 +52,16 @@ import { auth } from "@/auth";
 
 const authed = () => (auth as any).mockResolvedValue({ user: { id: "user-1" } });
 
-const reqWithChannel = (channel: string | null) =>
-  ({
+const reqWithChannel = (channel: string | null, force: string | null = null) => {
+  const params = new URLSearchParams();
+  if (channel) params.set("channel", channel);
+  if (force) params.set("force", force);
+  return {
     nextUrl: {
-      searchParams: new URLSearchParams(channel ? `channel=${channel}` : ""),
+      searchParams: params,
     },
-  }) as any;
+  } as any;
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -70,17 +75,56 @@ beforeEach(() => {
 describe("GET /api/version — channel flag", () => {
   it("defaults to the stable channel", async () => {
     await versionGET(reqWithChannel(null));
-    expect(mockFetchLatest).toHaveBeenCalledWith({ channel: "stable" });
+    expect(mockFetchLatest).toHaveBeenCalledWith({
+      channel: "stable",
+      force: false,
+      throwOnFailure: true,
+    });
   });
 
   it("forwards an explicit rc channel", async () => {
     await versionGET(reqWithChannel("rc"));
-    expect(mockFetchLatest).toHaveBeenCalledWith({ channel: "rc" });
+    expect(mockFetchLatest).toHaveBeenCalledWith({
+      channel: "rc",
+      force: false,
+      throwOnFailure: true,
+    });
   });
 
   it("normalizes unknown channel values back to stable", async () => {
     await versionGET(reqWithChannel("nightly"));
-    expect(mockFetchLatest).toHaveBeenCalledWith({ channel: "stable" });
+    expect(mockFetchLatest).toHaveBeenCalledWith({
+      channel: "stable",
+      force: false,
+      throwOnFailure: true,
+    });
+  });
+
+  it("forwards an explicit force refresh through the cache layer", async () => {
+    await versionGET(reqWithChannel("stable", "1"));
+    expect(mockFetchLatest).toHaveBeenCalledWith({
+      channel: "stable",
+      force: true,
+      throwOnFailure: true,
+    });
+  });
+
+  it("marks lookup failure explicitly instead of reporting a successful no-update result", async () => {
+    mockFetchLatest.mockRejectedValue(new Error("offline"));
+    const res = await versionGET(reqWithChannel(null, "true"));
+    const data = await res.json();
+    expect(data).toMatchObject({
+      latest: null,
+      updateAvailable: false,
+      checkFailed: true,
+    });
+  });
+
+  it("returns checkFailed false and disables response caching on a completed lookup", async () => {
+    const res = await versionGET(reqWithChannel(null));
+    const data = await res.json();
+    expect(data.checkFailed).toBe(false);
+    expect((res as any).headers).toEqual({ "Cache-Control": "no-store" });
   });
 
   it("rejects unauthenticated callers", async () => {
@@ -93,7 +137,21 @@ describe("GET /api/version — channel flag", () => {
 describe("GET /api/release-notes — channel flag", () => {
   it("forwards the rc channel to the release lookup", async () => {
     await releaseNotesGET(reqWithChannel("rc"));
-    expect(mockFetchLatest).toHaveBeenCalledWith({ channel: "rc" });
+    expect(mockFetchLatest).toHaveBeenCalledWith({
+      channel: "rc",
+      force: false,
+      throwOnFailure: true,
+    });
+  });
+
+  it("forwards force=true to the release lookup and disables response caching", async () => {
+    const res = await releaseNotesGET(reqWithChannel("rc", "true"));
+    expect(mockFetchLatest).toHaveBeenCalledWith({
+      channel: "rc",
+      force: true,
+      throwOnFailure: true,
+    });
+    expect((res as any).headers).toEqual({ "Cache-Control": "no-store" });
   });
 });
 

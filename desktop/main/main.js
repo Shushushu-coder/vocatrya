@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, nativeTheme, nativeImage, Menu, Tray, session, globalShortcut } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, nativeTheme, nativeImage, Menu, Tray, session, globalShortcut, net } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { DESKTOP_APP_ID, PRODUCT_NAME } = require("./installer-identity");
@@ -109,6 +109,7 @@ if (!singleInstance) {
   let migrationChild = null;
   let shuttingDown = false;
   let backendExpectedExit = false;
+  let appUpdateCheckTimer = null;
   let logDirectory;
 
   function runtimeRoot() {
@@ -642,6 +643,7 @@ if (!singleInstance) {
       // a channel and start/cancel/install — no paths or URLs cross it.
       const appUpdateService = createAppUpdateService({
         app,
+        electronNet: net,
         cacheDir: path.join(foundationLayout ? foundationLayout.tmpDir : path.join(stateRoot(), "tmp"), "updates"),
         channelStore: createUpdateChannelStore({
           filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), UPDATE_CHANNEL_FILE_NAME),
@@ -662,6 +664,12 @@ if (!singleInstance) {
         getWindow: () => mainWindow,
         getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
       });
+      appUpdateCheckTimer = setInterval(() => {
+        void appUpdateService.checkForUpdate({ automatic: true }).catch((error) => {
+          console.warn("[app-update] automatic update check failed", error);
+        });
+      }, 60 * 60 * 1000);
+      if (typeof appUpdateCheckTimer.unref === "function") appUpdateCheckTimer.unref();
       hostedSessionBroker = await startHostedSessionBroker({ token: internalToken,
         store: createHostedSessionStore({ directory: resolveHostedSessionDirectory({ isPackaged: app.isPackaged, foundationLayout, stateRoot: stateRoot() }), safeStorage, logger: console }),
         logger: console,
@@ -769,6 +777,10 @@ if (!singleInstance) {
         // Closing the loopback listener must never block shutdown.
       }
       console.log("[desktop-quit] loopback listeners closed");
+      if (appUpdateCheckTimer) {
+        clearInterval(appUpdateCheckTimer);
+        appUpdateCheckTimer = null;
+      }
       desktopLifecycle.dispose();
       try {
         globalToggleHotkey.dispose();

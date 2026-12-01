@@ -15,27 +15,36 @@ import { log } from "@/lib/telemetry";
 // page or two, and a pathological body must not bloat this response.
 const MAX_RELEASE_BODY_CHARS = 32_000;
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+    return NextResponse.json(
+      { error: "Not authenticated" },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
   }
 
   const channel = normalizeUpdateChannel(req?.nextUrl?.searchParams?.get("channel"));
+  const forceRaw = req?.nextUrl?.searchParams?.get("force")?.toLowerCase();
+  const force = forceRaw === "1" || forceRaw === "true";
   const locale = await getServerLocale();
   const current = resolveAppVersion();
   const source = await loadReleaseNotesSource(current);
 
   let release: Awaited<ReturnType<typeof fetchLatestRelease>> = null;
+  let checkFailed = false;
   try {
-    release = await fetchLatestRelease({ channel });
+    release = await fetchLatestRelease({ channel, force, throwOnFailure: true });
   } catch (error) {
-    // Same policy as /api/version: an offline or rate-limited check degrades
-    // silently — the current-version notes still render.
+    // Current-version notes still render; checkFailed tells callers the
+    // latest-release lookup itself failed.
+    checkFailed = true;
     log.error("[ReleaseNotes] Update check failed", { error: String(error) });
   }
 
-  const info: ReleaseNotesInfo = {
+  const info: ReleaseNotesInfo & { checkFailed: boolean } = {
     current: {
       version: current,
       notes: source ? extractReleaseNotesSection(source, locale) : null,
@@ -53,7 +62,8 @@ export async function GET(req: NextRequest) {
             url: release.url,
           }
         : null,
+    checkFailed,
   };
 
-  return NextResponse.json(info, { status: 200 });
+  return NextResponse.json(info, { status: 200, headers: NO_STORE_HEADERS });
 }

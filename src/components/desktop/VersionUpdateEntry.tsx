@@ -32,6 +32,29 @@ interface ActivitySnapshot {
   busy: boolean;
 }
 
+type VersionCheckInfo = AppVersionInfo & { checkFailed?: boolean };
+
+const RELEASE_NOTE_SECTIONS = new Set(["zh-CN", "en"]);
+
+function extractReleaseNotesSection(source: string, locale: string): string | null {
+  if (typeof source !== "string") return null;
+  const sections = new Map<string, string[]>();
+  let collecting: string[] | null = null;
+  for (const line of source.replace(/\r\n?/g, "\n").split("\n")) {
+    const heading = line.match(/^##\s+(.+?)\s*$/);
+    if (heading) {
+      collecting = RELEASE_NOTE_SECTIONS.has(heading[1]) ? [] : null;
+      if (collecting) sections.set(heading[1], collecting);
+      continue;
+    }
+    collecting?.push(line);
+  }
+  const picked =
+    sections.get(locale) ?? sections.get("zh-CN") ?? sections.get("en");
+  const text = picked?.join("\n").trim();
+  return text ? text : null;
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 MB";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -46,13 +69,13 @@ export function VersionUpdateEntry({
   // Injection seam for tests; production always uses the deferred check.
   checkDelayMs?: number;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   // Both probes wait for mount: SSR and the first client paint stay
   // identical, then the real host decides what the entry can do.
   const [desktop, setDesktop] = useState(false);
   const [bridge, setBridge] = useState<VocatryaUpdateBridge | null>(null);
   const [updateState, setUpdateState] = useState<VocatryaUpdateState | null>(null);
-  const [versionInfo, setVersionInfo] = useState<AppVersionInfo | null>(null);
+  const [versionInfo, setVersionInfo] = useState<VersionCheckInfo | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const [checking, setChecking] = useState(false);
   const [notes, setNotes] = useState<ReleaseNotesInfo | null>(null);
@@ -62,26 +85,89 @@ export function VersionUpdateEntry({
   const [installRequested, setInstallRequested] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const notesFetchedForRef = useRef<string | null>(null);
+  const notesForceRef = useRef(false);
+  const [notesRefreshSeq, setNotesRefreshSeq] = useState(0);
 
   const channel: VocatryaUpdateChannel =
     updateState?.channel === "rc" ? "rc" : "stable";
   const channelRef = useRef(channel);
   channelRef.current = channel;
 
-  const recheck = useCallback(async () => {
-    setChecking(true);
-    try {
-      const res = await fetch(`/api/version?channel=${channelRef.current}`);
-      if (!res.ok) throw new Error(`status ${res.status}`);
-      const data = (await res.json()) as AppVersionInfo;
-      setVersionInfo(data);
-      setCheckFailed(false);
-    } catch {
-      setCheckFailed(true);
-    } finally {
-      setChecking(false);
-    }
+  const usesMainProcessCheck = Boolean(
+    bridge && typeof bridge.checkForUpdate === "function",
+  );
+  const mainCheck = updateState?.check ?? null;
+  const mainVersionInfo: VersionCheckInfo | null =
+    usesMainProcessCheck && updateState && mainCheck
+      ? {
+          current: updateState.currentVersion,
+          latest: mainCheck.latestTag,
+          updateAvailable: mainCheck.updateAvailable === true,
+          releaseUrl: mainCheck.releaseUrl,
+          checkFailed: mainCheck.status === "error",
+        }
+      : null;
+  const effectiveVersionInfo = usesMainProcessCheck ? mainVersionInfo : versionInfo;
+  const effectiveCheckFailed = usesMainProcessCheck
+    ? checkFailed || mainCheck?.status === "error"
+    : checkFailed || versionInfo?.checkFailed === true;
+  const effectiveChecking =
+    checking ||
+    (usesMainProcessCheck &&
+      (mainCheck?.status === "checking" ||
+        (!checkFailed && (!mainCheck || mainCheck.status === "idle"))));
+
+  const queueForcedNotesRefresh = useCallback(() => {
+    notesForceRef.current = true;
+    notesFetchedForRef.current = null;
+    setNotesRefreshSeq((value) => value + 1);
   }, []);
+
+  const runWebCheck = useCallback(
+    async ({ force = false }: { force?: boolean } = {}) => {
+      if (force) queueForcedNotesRefresh();
+      setChecking(true);
+      try {
+        const res = await fetch(
+          `/api/version?channel=${channelRef.current}${force ? "&force=1" : ""}`,
+        );
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        const data = (await res.json()) as VersionCheckInfo;
+        setVersionInfo(data);
+        setCheckFailed(data.checkFailed === true);
+      } catch {
+        setCheckFailed(true);
+      } finally {
+        setChecking(false);
+      }
+    },
+    [queueForcedNotesRefresh],
+  );
+
+  const runCheck = useCallback(
+    async ({ automatic = false, force = false }: { automatic?: boolean; force?: boolean } = {}) => {
+      if (bridge && typeof bridge.checkForUpdate === "function") {
+        setChecking(true);
+        try {
+          const options = force ? { force: true } : automatic ? { automatic: true } : {};
+          const result = await bridge.checkForUpdate(options);
+          if (result?.state) {
+            setUpdateState(result.state);
+            setCheckFailed(false);
+          } else {
+            setCheckFailed(true);
+          }
+        } catch {
+          setCheckFailed(true);
+        } finally {
+          setChecking(false);
+        }
+        return;
+      }
+      await runWebCheck({ force });
+    },
+    [bridge, runWebCheck],
+  );
 
   // Host probe + live update-state subscription.
   useEffect(() => {
@@ -110,20 +196,23 @@ export function VersionUpdateEntry({
   // changes (the RC toggle in Settings → About writes through the same
   // bridge, and the pushed snapshot re-runs this effect).
   useEffect(() => {
-    const timer = setTimeout(() => void recheck(), checkDelayMs);
+    const timer = setTimeout(() => void runCheck({ automatic: true }), checkDelayMs);
     return () => clearTimeout(timer);
-  }, [recheck, channel, checkDelayMs]);
+  }, [runCheck, channel, checkDelayMs]);
 
   // Release notes load lazily — only when the popover opens and only once
   // per (channel, latest-tag) pair.
   useEffect(() => {
-    if (!open) return;
-    const tag = versionInfo?.latest ?? "";
-    const key = `${channel}:${tag}`;
+    if (!open || usesMainProcessCheck) return;
+    if (checking && notesForceRef.current) return;
+    const tag = effectiveVersionInfo?.latest ?? "";
+    const key = `${channel}:${tag}:${locale}`;
     if (notesFetchedForRef.current === key) return;
     notesFetchedForRef.current = key;
+    const force = notesForceRef.current;
+    notesForceRef.current = false;
     let cancelled = false;
-    fetch(`/api/release-notes?channel=${channel}`)
+    fetch(`/api/release-notes?channel=${channel}${force ? "&force=1" : ""}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: ReleaseNotesInfo | null) => {
         if (!cancelled && data) setNotes(data);
@@ -132,7 +221,7 @@ export function VersionUpdateEntry({
     return () => {
       cancelled = true;
     };
-  }, [open, channel, versionInfo?.latest]);
+  }, [open, usesMainProcessCheck, checking, channel, effectiveVersionInfo?.latest, locale, notesRefreshSeq]);
 
   const startDownload = useCallback(async () => {
     if (!bridge) return;
@@ -202,14 +291,30 @@ export function VersionUpdateEntry({
   const operation = updateState?.operation ?? null;
   const phase = operation?.phase ?? null;
   const supported = bridge !== null && updateState?.supported === true;
-  const updateAvailable = versionInfo?.updateAvailable === true;
+  const updateAvailable = effectiveVersionInfo?.updateAvailable === true;
   const releasePageUrl =
-    versionInfo?.releaseUrl ??
+    effectiveVersionInfo?.releaseUrl ??
     `https://github.com/${APP_CONSTANTS.GITHUB_REPO}/releases/latest`;
 
   const capsuleVersion =
-    versionInfo?.current ?? updateState?.currentVersion ?? "…";
+    effectiveVersionInfo?.current ?? updateState?.currentVersion ?? "…";
   const dot = updateAvailable && phase !== "installing" && !installRequested;
+  const mainLatestNotes =
+    usesMainProcessCheck && mainCheck?.updateAvailable && mainCheck.latestVersion
+      ? {
+          version: mainCheck.latestVersion,
+          notes: mainCheck.releaseNotesBody
+            ? extractReleaseNotesSection(mainCheck.releaseNotesBody, locale)
+            : null,
+          url: mainCheck.releaseUrl,
+        }
+      : null;
+  const expectedLatestVersion = effectiveVersionInfo?.latest?.replace(/^v/, "") ?? null;
+  const webLatestNotes =
+    !usesMainProcessCheck && notes?.latest && notes.latest.version === expectedLatestVersion
+      ? notes.latest
+      : null;
+  const latestNotes = usesMainProcessCheck ? mainLatestNotes : webLatestNotes;
 
   const received = operation?.receivedBytes ?? null;
   const total = operation?.totalBytes ?? null;
@@ -259,13 +364,13 @@ export function VersionUpdateEntry({
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>
                 {t("settings.update.currentVersion", {
-                  version: versionInfo?.current ?? capsuleVersion,
+                  version: effectiveVersionInfo?.current ?? capsuleVersion,
                 })}
               </span>
               <span data-testid="update-latest">
-                {versionInfo?.latest
+                {effectiveVersionInfo?.latest
                   ? t("settings.update.latestVersion", {
-                      version: versionInfo.latest,
+                      version: effectiveVersionInfo.latest,
                     })
                   : "—"}
               </span>
@@ -273,7 +378,12 @@ export function VersionUpdateEntry({
           </div>
 
           <div className="text-sm" data-testid="update-status">
-            {checkFailed ? (
+            {effectiveChecking ? (
+              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                {t("settings.update.checking")}
+              </span>
+            ) : effectiveCheckFailed ? (
               <span className="text-muted-foreground">
                 {t("settings.update.checkFailed")}
               </span>
@@ -281,7 +391,7 @@ export function VersionUpdateEntry({
               <span className="font-medium">
                 {t("settings.update.available")}
               </span>
-            ) : versionInfo ? (
+            ) : effectiveVersionInfo ? (
               <span className="text-muted-foreground">
                 {t("settings.update.upToDate")}
               </span>
@@ -293,9 +403,9 @@ export function VersionUpdateEntry({
             )}
           </div>
 
-          {updateAvailable && notes?.latest ? (
+          {updateAvailable && latestNotes ? (
             <div className="max-h-32 overflow-y-auto rounded-md bg-muted/50 p-2 text-xs text-muted-foreground whitespace-pre-wrap" data-testid="update-notes">
-              {notes.latest.notes ?? t("settings.update.notesUnavailable")}
+              {latestNotes.notes ?? t("settings.update.notesUnavailable")}
             </div>
           ) : null}
 
@@ -445,11 +555,11 @@ export function VersionUpdateEntry({
               variant="ghost"
               className="h-7 gap-1 px-2 text-xs"
               data-testid="update-recheck"
-              disabled={checking}
-              onClick={() => void recheck()}
+              disabled={effectiveChecking}
+              onClick={() => void runCheck({ force: true })}
             >
               <RefreshCw
-                className={cn("h-3.5 w-3.5", checking && "animate-spin")}
+                className={cn("h-3.5 w-3.5", effectiveChecking && "animate-spin")}
                 aria-hidden
               />
               {t("settings.update.recheck")}

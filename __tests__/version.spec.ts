@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { isNewerVersion } from "@/lib/version";
+import { fetchLatestRelease } from "@/lib/latestRelease";
 
 describe("isNewerVersion", () => {
   it("detects a newer patch, minor and major", () => {
@@ -60,5 +61,53 @@ describe("isNewerVersion", () => {
     expect(isNewerVersion("latest", "1.1.17")).toBe(false);
     expect(isNewerVersion("1.2.0", "")).toBe(false);
     expect(isNewerVersion("", "")).toBe(false);
+  });
+});
+
+describe("fetchLatestRelease transport contract", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubReleaseFetch(response: { ok: boolean; status?: number; payload?: unknown }) {
+    const spy = vi.fn().mockResolvedValue({
+      ok: response.ok,
+      status: response.status ?? (response.ok ? 200 : 500),
+      json: async () => response.payload ?? {},
+    });
+    vi.stubGlobal("fetch", spy);
+    return spy;
+  }
+
+  it("sends a GitHub-compatible user agent and uses the ten-minute revalidate window", async () => {
+    const fetchSpy = stubReleaseFetch({
+      ok: true,
+      payload: { tag_name: "v1.4.1", html_url: "https://example.com/r" },
+    });
+    await fetchLatestRelease();
+    const init = fetchSpy.mock.calls[0][1] as any;
+    expect(init.headers).toMatchObject({
+      Accept: "application/vnd.github+json",
+      "User-Agent": "vocatrya-update",
+    });
+    expect(init.next).toEqual({ revalidate: 600 });
+    expect(init.cache).toBeUndefined();
+  });
+
+  it("uses no-store without a Next revalidate hint when force is requested", async () => {
+    const fetchSpy = stubReleaseFetch({
+      ok: true,
+      payload: { tag_name: "v1.4.1" },
+    });
+    await fetchLatestRelease({ force: true });
+    const init = fetchSpy.mock.calls[0][1] as any;
+    expect(init.cache).toBe("no-store");
+    expect(init.next).toBeUndefined();
+  });
+
+  it("keeps legacy null-on-HTTP-failure by default but throws in strict route mode", async () => {
+    stubReleaseFetch({ ok: false, status: 403 });
+    await expect(fetchLatestRelease()).resolves.toBeNull();
+    await expect(fetchLatestRelease({ throwOnFailure: true })).rejects.toThrow(/HTTP 403/);
   });
 });

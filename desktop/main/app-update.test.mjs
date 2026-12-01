@@ -3,6 +3,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 
@@ -13,6 +15,8 @@ const {
   expectedInstallerName,
   isNewerVersion,
   parseSha256Sums,
+  registerAppUpdateIpc,
+  UPDATE_CHANNELS,
 } = createRequire(import.meta.url)("./app-update.js");
 
 const INSTALLER_NAME = expectedInstallerName("1.4.0");
@@ -95,12 +99,13 @@ function standardHandler({ base, payload, sumsBody, installerBody = INSTALLER_BO
   };
 }
 
-function makeService(root, { apiBaseUrl, channel = "stable", spawnImpl, requestQuit, isPackaged = true, platform = "win32", appVersion = "1.0.0", snapshots } = {}) {
+function makeService(root, { apiBaseUrl, channel = "stable", spawnImpl, requestQuit, isPackaged = true, platform = "win32", appVersion = "1.0.0", snapshots, electronNet } = {}) {
   return createAppUpdateService({
     isPackaged,
     platform,
     appVersion,
     apiBaseUrl,
+    electronNet,
     allowedHttpHosts: ["127.0.0.1"],
     cacheDir: path.join(root, "updates"),
     channelStore: makeStore(root, channel),
@@ -115,6 +120,55 @@ function makeService(root, { apiBaseUrl, channel = "stable", spawnImpl, requestQ
 }
 
 const validSums = () => `${INSTALLER_SHA}  ${INSTALLER_NAME}\n`;
+
+function makeFakeElectronNet(onRequest) {
+  const requests = [];
+  return {
+    requests,
+    request(options) {
+      const request = new EventEmitter();
+      request.options = options;
+      request.headers = {};
+      request.setHeader = (name, value) => {
+        request.headers[name] = value;
+      };
+      request.abort = vi.fn();
+      request.end = vi.fn(() => onRequest(request, options));
+      requests.push(request);
+      return request;
+    },
+  };
+}
+
+function emitElectronJson(request, payload, statusCode = 200) {
+  setImmediate(() => {
+    const response = new PassThrough();
+    response.statusCode = statusCode;
+    response.headers = { "content-type": "application/json" };
+    request.emit("response", response);
+    setImmediate(() => response.end(JSON.stringify(payload)));
+  });
+}
+
+function makeUpdateIpcHarness(service) {
+  const handlers = new Map();
+  const ipcMain = {
+    handle: (channel, handler) => handlers.set(channel, handler),
+    removeHandler: (channel) => handlers.delete(channel),
+  };
+  const mainFrame = { url: "http://127.0.0.1:3737/index.html" };
+  const webContents = { mainFrame };
+  const win = { webContents };
+  registerAppUpdateIpc(ipcMain, {
+    service,
+    getWindow: () => win,
+    getOrigin: () => "http://127.0.0.1:3737",
+  });
+  return {
+    handlers,
+    event: { sender: webContents, senderFrame: mainFrame },
+  };
+}
 
 describe("parseSha256Sums", () => {
   it("parses sha256sum-format lines into a name→hash map", () => {
@@ -197,6 +251,259 @@ describe("assertAllowedUrl", () => {
     expect(codeOf(() => s.assertAllowedUrl("https://github.com.evil.example.com/x"))).toBe("URL_NOT_ALLOWED");
     expect(codeOf(() => s.assertAllowedUrl("http://github.com/x"))).toBe("URL_NOT_ALLOWED");
     expect(codeOf(() => s.assertAllowedUrl("not-a-url"))).toBe("URL_NOT_ALLOWED");
+  });
+});
+
+describe("checkForUpdate", () => {
+  it("checks updates read-only even when one-click execution is unsupported", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      const payload = releasePayload({ base, tag: "v1.4.0" });
+      payload.body = `## en\n\n- New stuff\n${"x".repeat(33_000)}`;
+      standardHandler({ base, payload, sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base, isPackaged: false, appVersion: "1.3.0" });
+    const result = await service.checkForUpdate({ force: true });
+
+    expect(result.ok).toBe(true);
+    expect(result.state.supported).toBe(false);
+    expect(result.state.check).toMatchObject({
+      status: "checked",
+      channel: "stable",
+      latestTag: "v1.4.0",
+      latestVersion: "1.4.0",
+      updateAvailable: true,
+      error: null,
+    });
+    expect(result.state.check.checkedAt).toEqual(expect.any(String));
+    expect(result.state.check.releaseNotesBody.length).toBe(32_000);
+    await expect(service.startDownload()).rejects.toMatchObject({ code: "UPDATE_NOT_SUPPORTED" });
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("reuses a fresh automatic result but manual checks always bypass it", async () => {
+    const root = makeRoot();
+    let metadataHits = 0;
+    const rig = await startServer((req, res) => {
+      const url = new URL(req.url, "http://x");
+      if (url.pathname.endsWith("/releases/latest")) metadataHits += 1;
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+
+    const first = await service.checkForUpdate({ automatic: true });
+    expect(first.ok).toBe(true);
+    const cached = await service.checkForUpdate({ automatic: true });
+    expect(cached).toMatchObject({ ok: true, cached: true });
+    expect(metadataHits).toBe(1);
+
+    await service.checkForUpdate({ force: true });
+    expect(metadataHits).toBe(2);
+    await service.checkForUpdate();
+    expect(metadataHits).toBe(3);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("merges concurrent checks for the same channel into one metadata request", async () => {
+    const root = makeRoot();
+    let metadataHits = 0;
+    let finishResponse;
+    const gate = new Promise((resolve) => {
+      finishResponse = resolve;
+    });
+    const rig = await startServer((req, res) => {
+      const url = new URL(req.url, "http://x");
+      if (url.pathname.endsWith("/releases/latest")) {
+        metadataHits += 1;
+        const base = `http://127.0.0.1:${rig.server.address().port}`;
+        gate.then(() => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(releasePayload({ base })));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+
+    const first = service.checkForUpdate({ force: true });
+    const second = service.checkForUpdate({ force: true });
+    expect(second).toBe(first);
+    await vi.waitFor(() => expect(metadataHits).toBe(1));
+    finishResponse();
+    const result = await first;
+    expect(result.ok).toBe(true);
+    expect(metadataHits).toBe(1);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("records a failed check explicitly instead of masquerading as up to date", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      res.writeHead(500);
+      res.end();
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+
+    const result = await service.checkForUpdate({ force: true });
+    expect(result.ok).toBe(false);
+    expect(result.state.check).toMatchObject({
+      status: "error",
+      latestTag: null,
+      latestVersion: null,
+      updateAvailable: false,
+      error: { code: "DOWNLOAD_FAILED" },
+    });
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("invalidates the old channel result when the channel changes", async () => {
+    const root = makeRoot();
+    const seenUrls = [];
+    const rig = await startServer((req, res) => {
+      seenUrls.push(req.url);
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base });
+
+    await service.checkForUpdate({ automatic: true });
+    service.setChannel("rc");
+    expect(service.getState().check).toMatchObject({ status: "idle", channel: "rc" });
+    const result = await service.checkForUpdate({ automatic: true });
+    expect(result.ok).toBe(true);
+    expect(result.state.check.channel).toBe("rc");
+    expect(seenUrls.some((url) => url.includes("per_page=20"))).toBe(true);
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("uses Electron net.request with manual redirects when injected", async () => {
+    const root = makeRoot();
+    const payload = releasePayload({ base: "https://github.com", tag: "v1.4.0" });
+    const electronNet = makeFakeElectronNet((request) => emitElectronJson(request, payload));
+    const service = makeService(root, {
+      apiBaseUrl: "https://api.github.com",
+      electronNet,
+      appVersion: "1.3.0",
+    });
+
+    const result = await service.checkForUpdate({ force: true });
+    expect(result.ok).toBe(true);
+    expect(result.state.check.updateAvailable).toBe(true);
+    expect(electronNet.requests).toHaveLength(1);
+    expect(electronNet.requests[0].options).toMatchObject({
+      method: "GET",
+      redirect: "manual",
+    });
+    expect(electronNet.requests[0].options.url).toContain("https://api.github.com/");
+    expect(electronNet.requests[0].headers["User-Agent"]).toBe("vocatrya-update");
+    expect(electronNet.requests[0].headers["Cache-Control"]).toBe("no-cache");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("cancels cleanly and cleans .part when Electron net response emits aborted instead of close", async () => {
+    const root = makeRoot();
+    const payload = releasePayload({ base: "https://github.com", tag: "v1.4.0" });
+    let resolveChunkSent;
+    const chunkSent = new Promise((resolve) => {
+      resolveChunkSent = resolve;
+    });
+    const electronNet = makeFakeElectronNet((request) => {
+      const url = request.options.url;
+      if (url.includes("/releases/latest")) {
+        emitElectronJson(request, payload);
+        return;
+      }
+      if (url.endsWith("/assets/SHA256SUMS.txt")) {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = { "content-type": ["text/plain"] };
+        setImmediate(() => {
+          request.emit("response", res);
+          setImmediate(() => {
+            res.emit("data", Buffer.from(validSums(), "utf8"));
+            res.emit("end");
+          });
+        });
+        return;
+      }
+      // Installer download: emit one chunk, then hang until cancelled via abort().
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      res.headers = { "content-length": [String(INSTALLER_BODY.length)] };
+      request.abort.mockImplementation(() => {
+        setImmediate(() => res.emit("aborted"));
+      });
+      setImmediate(() => {
+        request.emit("response", res);
+        setImmediate(() => {
+          res.emit("data", Buffer.from("partial"));
+          resolveChunkSent();
+        });
+      });
+    });
+    const service = makeService(root, {
+      apiBaseUrl: "https://api.github.com",
+      electronNet,
+      appVersion: "1.3.0",
+    });
+
+    const downloadError = service.startDownload().catch((error) => error);
+    await chunkSent;
+    const cancelRes = await service.cancelDownload();
+    expect(cancelRes).toEqual({ ok: true, cancelled: true });
+    await expect(downloadError).resolves.toMatchObject({ code: "CANCELLED" });
+    expect(service.getState().operation.phase).toBe("cancelled");
+    expect(fs.existsSync(path.join(root, "updates", "1.4.0", `${INSTALLER_NAME}.part`))).toBe(false);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("validates every Electron net redirect hop against the exact-host whitelist", async () => {
+    const root = makeRoot();
+    const evil = "https://evil.example.com/installer.exe";
+    const electronNet = makeFakeElectronNet((request) => {
+      setImmediate(() => request.emit("redirect", 302, "GET", evil, { location: [evil] }));
+    });
+    const service = makeService(root, {
+      apiBaseUrl: "https://api.github.com",
+      electronNet,
+    });
+
+    const result = await service.checkForUpdate({ force: true });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe("URL_NOT_ALLOWED");
+    expect(electronNet.requests).toHaveLength(1);
+    expect(electronNet.requests[0].abort).toHaveBeenCalled();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("accepts only boolean automatic/force fields on the trusted IPC surface", async () => {
+    const checkForUpdate = vi.fn().mockResolvedValue({ ok: true, state: {} });
+    const service = {
+      getState: vi.fn(() => ({})),
+      setChannel: vi.fn(),
+      checkForUpdate,
+      startDownload: vi.fn(),
+      cancelDownload: vi.fn(),
+      install: vi.fn(),
+    };
+    const { handlers, event } = makeUpdateIpcHarness(service);
+    const handler = handlers.get(UPDATE_CHANNELS.checkForUpdate);
+
+    await handler(event, { automatic: true });
+    expect(checkForUpdate).toHaveBeenLastCalledWith({ automatic: true, force: false });
+    await handler(event, undefined);
+    expect(checkForUpdate).toHaveBeenLastCalledWith({ automatic: false, force: false });
+    expect(() => handler(event, { automatic: true, extra: true })).toThrow(/Unknown update check option/);
+    expect(() => handler(event, { force: "yes" })).toThrow(/must be boolean/);
   });
 });
 

@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld("vocatryaWindow", {
 const APP_UPDATE_CHANNELS = Object.freeze({
   getState: "appUpdate:getState",
   setChannel: "appUpdate:setChannel",
+  checkForUpdate: "appUpdate:checkForUpdate",
   startDownload: "appUpdate:startDownload",
   cancelDownload: "appUpdate:cancelDownload",
   install: "appUpdate:install",
@@ -77,6 +78,8 @@ contextBridge.exposeInMainWorld("vocatryaUpdate", {
   // is rejected rather than silently coerced.
   setChannel: (channel) =>
     ipcRenderer.invoke(APP_UPDATE_CHANNELS.setChannel, { channel }),
+  checkForUpdate: (options) =>
+    ipcRenderer.invoke(APP_UPDATE_CHANNELS.checkForUpdate, options),
   startDownload: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.startDownload),
   cancelDownload: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.cancelDownload),
   install: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.install),

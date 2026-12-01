@@ -310,6 +310,20 @@ interface VocatryaUpdateOperation {
   error?: { code: string };
 }
 
+type VocatryaUpdateCheckStatus = "idle" | "checking" | "checked" | "error";
+
+interface VocatryaUpdateCheckState {
+  status: VocatryaUpdateCheckStatus;
+  channel: VocatryaUpdateChannel;
+  checkedAt: string | null;
+  latestTag: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  releaseNotesBody: string | null;
+  error: { code: string } | null;
+}
+
 interface VocatryaUpdateState {
   /** True only on a packaged Windows install — every other host degrades. */
   supported: boolean;
@@ -319,6 +333,14 @@ interface VocatryaUpdateState {
   operation: VocatryaUpdateOperation | null;
   /** Exit code of the last install attempt, reported once then cleared. */
   lastInstall: { exitCode: number } | null;
+  check: VocatryaUpdateCheckState;
+}
+
+interface VocatryaUpdateCheckResult {
+  ok: boolean;
+  code?: string;
+  cached?: boolean;
+  state: VocatryaUpdateState;
 }
 
 type VocatryaUpdateOpResult =
@@ -328,6 +350,10 @@ type VocatryaUpdateOpResult =
 interface VocatryaUpdateBridge {
   getState(): Promise<VocatryaUpdateState>;
   setChannel(channel: VocatryaUpdateChannel): Promise<VocatryaUpdateState>;
+  checkForUpdate(options?: {
+    automatic?: boolean;
+    force?: boolean;
+  }): Promise<VocatryaUpdateCheckResult>;
   startDownload(): Promise<VocatryaUpdateOpResult>;
   cancelDownload(): Promise<{ ok: boolean; cancelled: boolean }>;
   install(): Promise<VocatryaUpdateOpResult>;
