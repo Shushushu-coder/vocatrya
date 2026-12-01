@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.2](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.1...v1.4.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* improve application profile autosave safety, folding, archive undo, and copy output
+
+### Other Changes
+
+* add 1.4.2 bilingual release notes
+
+
 ## [1.4.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.0...v1.4.1) (2026-12-01)
 
 
