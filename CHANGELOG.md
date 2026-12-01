@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.4.3](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.2...v1.4.3) (2026-12-01)
+
+
+### Features
+
+* tune reflect routing and add job filtering, batch compare, and match summaries
+* redesign resume-variant import UX with real progress stages
+* promote memory settings under Preferences and optimize memory pipeline
+
+### Bug Fixes
+
+* address v1.4.3 pre-release edge cases across managed cache, approval preview, education dates, and resume import
+* merge education graduation/end dates into one synced row
+
+### Other Changes
+
+* add 1.4.3 bilingual release notes
+* add add_job span anchors, disableReasoning routing, and managed preflight cache
+
+
 ## [1.4.2](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.1...v1.4.2) (2026-12-01)
 
 
