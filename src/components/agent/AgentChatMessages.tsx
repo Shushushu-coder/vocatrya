@@ -25,6 +25,11 @@ import {
   hasResumeEvidenceDraftBlock,
 } from "@/lib/agent/skills/resumeEvidence";
 import { AgentStatusRow } from "@/components/agent/AgentStatusRow";
+import {
+  detectPreToolInputCue,
+  PRE_TOOL_STEP_LABEL_KEYS,
+  PRE_TOOL_WAIT_LABEL_KEYS,
+} from "@/lib/agent/waitingStage";
 import { AgentNativeSearchCard } from "@/components/agent/AgentNativeSearchCard";
 import { AgentNativeToolCard } from "@/components/agent/AgentNativeToolCard";
 import { AgentToolRunningCard } from "@/components/agent/AgentToolRunningCard";
@@ -468,18 +473,25 @@ export function AgentChatMessages() {
               label={t(
                 unifiedStatus.phase === "step_handoff"
                   ? "agent.unifiedStepHandoff"
-                  : "agent.unifiedStepRunning",
+                  : (() => {
+                      const cue = detectPreToolInputCue(messages);
+                      return cue
+                        ? PRE_TOOL_STEP_LABEL_KEYS[cue]
+                        : "agent.unifiedStepRunning";
+                    })(),
                 { role: copy(AGENT_ROLE_KEYS.name[unifiedStatus.role]) },
               )}
             />
           </div>
         ) : thinking ? (
           <AgentStatusRow
-            label={
-              status === "submitted"
+            label={(() => {
+              const cue = detectPreToolInputCue(messages);
+              if (cue) return t(PRE_TOOL_WAIT_LABEL_KEYS[cue]);
+              return status === "submitted"
                 ? t("agent.connecting")
-                : t("agent.thinkingTurn")
-            }
+                : t("agent.thinkingTurn");
+            })()}
           />
         ) : null}
       </ConversationContent>
