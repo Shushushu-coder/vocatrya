@@ -1,8 +1,32 @@
 "use client";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {
+  Archive,
+  Clock3,
+  FileText,
+  FileUp,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Target,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { DeleteAlertDialog } from "@/components/DeleteAlertDialog";
 import {
@@ -13,6 +37,7 @@ import {
 } from "@/actions/resumeVariant.actions";
 import { toastError, toastSuccess } from "@/lib/toast";
 import { useI18n } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { CanonicalResumeImport } from "./CanonicalResumeImport";
 
 type VariantRow = {
@@ -34,6 +59,13 @@ function statusKey(status: string): string {
   if (status === "SUBMITTED") return "resumeVariants.statusSubmitted";
   if (status === "ARCHIVED") return "resumeVariants.statusArchived";
   return "resumeVariants.statusDraft";
+}
+
+function statusBadgeClass(status: string): string {
+  if (status === "FROZEN") return "border-primary/30 bg-primary/10 text-primary";
+  if (status === "SUBMITTED") return "border-success/30 bg-success/10 text-success";
+  if (status === "ARCHIVED") return "border-muted-foreground/30 bg-muted text-muted-foreground";
+  return "border-warning/30 bg-warning/10 text-warning";
 }
 
 export function ResumeVariantList() {
@@ -105,45 +137,90 @@ export function ResumeVariantList() {
     await load();
   };
 
+  const emptySteps = [
+    t("resumeVariants.emptyStep1"),
+    t("resumeVariants.emptyStep2"),
+    t("resumeVariants.emptyStep3"),
+    t("resumeVariants.emptyStep4"),
+  ];
+
   return (
     <div className="space-y-4">
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t("resumeVariants.createTitle")}</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          <Input
-            ref={nameInputRef}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder={t("resumeVariants.name")}
-            className="max-w-sm"
-            data-testid="resume-variant-name-input"
-          />
-          <Button onClick={() => void onCreate()} disabled={creating}>
-            {t("resumeVariants.create")}
-          </Button>
-          <CanonicalResumeImport />
-        </CardContent>
-      </Card>
+      <div className="grid gap-3 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                <Plus className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <CardTitle className="text-base">{t("resumeVariants.blankCreateTitle")}</CardTitle>
+                <CardDescription>{t("resumeVariants.blankCreateDescription")}</CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                ref={nameInputRef}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder={t("resumeVariants.name")}
+                className="min-w-0 flex-1"
+                data-testid="resume-variant-name-input"
+              />
+              <Button onClick={() => void onCreate()} disabled={creating}>
+                {t("resumeVariants.create")}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                <FileUp className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <CardTitle className="text-base">{t("resumeVariants.importCreateTitle")}</CardTitle>
+                <CardDescription>{t("resumeVariants.importCreateDescription")}</CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <CanonicalResumeImport />
+          </CardContent>
+        </Card>
+      </div>
 
       {rows.length === 0 ? (
-        <Card data-testid="resume-variant-empty-state">
-          <CardContent className="space-y-3 p-4">
-            <p className="text-sm text-muted-foreground">
+        <Card data-testid="resume-variant-empty-state" className="border-dashed">
+          <CardContent className="flex flex-col items-center px-6 py-10 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+              <FileText className="h-6 w-6" />
+            </div>
+            <h2 className="mt-4 text-lg font-semibold">{t("resumeVariants.empty")}</h2>
+            <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
               {t("resumeVariants.emptyLead")}
             </p>
-            <p className="text-sm font-medium">{t("resumeVariants.emptyHowTo")}</p>
-            <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
-              <li>{t("resumeVariants.emptyStep1")}</li>
-              <li>{t("resumeVariants.emptyStep2")}</li>
-              <li>{t("resumeVariants.emptyStep3")}</li>
-              <li>{t("resumeVariants.emptyStep4")}</li>
-            </ol>
-            <p className="text-sm text-muted-foreground">
+            <div className="mt-5 w-full max-w-md rounded-lg bg-muted/40 p-4 text-left">
+              <p className="text-sm font-medium">{t("resumeVariants.emptyHowTo")}</p>
+              <ol className="mt-3 space-y-2 text-sm text-muted-foreground">
+                {emptySteps.map((step, index) => (
+                  <li key={step} className="flex items-center gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-background text-xs font-medium">
+                      {index + 1}
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+            <p className="mt-4 text-sm text-muted-foreground">
               {t("resumeVariants.emptyProfileHint")}
             </p>
-            <div className="flex flex-wrap gap-2">
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
               <Button
                 onClick={() => {
                   nameInputRef.current?.scrollIntoView({
@@ -165,70 +242,104 @@ export function ResumeVariantList() {
         </Card>
       ) : (
         <div className="space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-sm font-medium">{t("resumeVariants.listTitle")}</h2>
+            <span className="text-xs text-muted-foreground">
+              {t("resumeVariants.count", { count: rows.length })}
+            </span>
+          </div>
           {rows.map((row) => (
             <Card key={row.id} data-testid="resume-variant-row">
-              <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  {renamingId === row.id ? (
-                    <div className="flex flex-wrap gap-2">
-                      <Input
-                        value={renameValue}
-                        onChange={(event) => setRenameValue(event.target.value)}
-                        className="max-w-sm"
-                      />
-                      <Button size="sm" onClick={() => void onRename(row.id)}>
-                        {t("common.save")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setRenamingId(null)}
-                      >
-                        {t("common.cancel")}
-                      </Button>
+              <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                    <FileText className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    {renamingId === row.id ? (
+                      <div className="flex flex-wrap gap-2">
+                        <Input
+                          value={renameValue}
+                          onChange={(event) => setRenameValue(event.target.value)}
+                          className="max-w-sm"
+                        />
+                        <Button size="sm" onClick={() => void onRename(row.id)}>
+                          {t("common.save")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setRenamingId(null)}
+                        >
+                          {t("common.cancel")}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`/dashboard/profile/resumes/${row.id}`}
+                          className="min-w-0 truncate font-medium transition-colors hover:text-primary"
+                        >
+                          {row.name}
+                        </Link>
+                        {row.currentVersion && (
+                          <>
+                            <Badge variant="outline">
+                              {t("resumeVariants.versionNumber", { number: row.currentVersion.versionNumber })}
+                            </Badge>
+                            <Badge variant="outline" className={cn(statusBadgeClass(row.currentVersion.status))}>
+                              {t(statusKey(row.currentVersion.status))}
+                            </Badge>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Target className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
+                          {row.targetJobTitle ?? t("resumeVariants.noTargetJob")}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1.5 whitespace-nowrap">
+                        <Clock3 className="h-3.5 w-3.5 shrink-0" />
+                        {t("resumeVariants.updatedAt")} {formatDateTime(row.updatedAt)}
+                      </span>
                     </div>
-                  ) : (
-                    <div className="font-medium">{row.name}</div>
-                  )}
-                  <div className="mt-1 text-sm text-muted-foreground">
-                    {row.targetJobTitle
-                      ? `${t("resumeVariants.targetJob")}: ${row.targetJobTitle}`
-                      : t("resumeVariants.noTargetJob")}
-                    {" · "}
-                    {row.currentVersion
-                      ? `${t("resumeVariants.versionNumber", {
-                          number: row.currentVersion.versionNumber,
-                        })} · ${t(statusKey(row.currentVersion.status))}`
-                      : t("resumeVariants.version")}
-                    {" · "}
-                    {t("resumeVariants.updatedAt")}{" "}
-                    {formatDateTime(row.updatedAt)}
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex shrink-0 items-center justify-end gap-1">
                   <Button size="sm" asChild>
                     <Link href={`/dashboard/profile/resumes/${row.id}`}>
                       {t("resumeVariants.open")}
                     </Link>
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setRenamingId(row.id);
-                      setRenameValue(row.name);
-                    }}
-                  >
-                    {t("resumeVariants.rename")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-muted-foreground"
-                    onClick={() => setArchiveId(row.id)}
-                  >
-                    {t("resumeVariants.archive")}
-                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button size="icon" variant="ghost" aria-label={t("common.actions")}>
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuItem
+                        className="cursor-pointer"
+                        onClick={() => {
+                          setRenamingId(row.id);
+                          setRenameValue(row.name);
+                        }}
+                      >
+                        <Pencil className="mr-2 h-4 w-4" />
+                        {t("resumeVariants.rename")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="cursor-pointer text-muted-foreground"
+                        onClick={() => setArchiveId(row.id)}
+                      >
+                        <Archive className="mr-2 h-4 w-4" />
+                        {t("resumeVariants.archive")}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
               </CardContent>
             </Card>
