@@ -53,19 +53,37 @@ function pickLatestAcrossChannels(payload: unknown): GitHubReleasePayload | null
   return best;
 }
 
-// A self-hosted instance can be offline or rate-limited; that is not an error
-// worth surfacing, so every failure degrades to "no update available". Shared
-// by /api/version and /api/release-notes — both calls hit the same Next fetch
-// cache entry.
+export interface FetchLatestReleaseOptions {
+  channel?: UpdateChannel;
+  force?: boolean;
+  throwOnFailure?: boolean;
+}
+
+// The default keeps the legacy null-on-HTTP-failure contract for existing
+// callers; throwOnFailure lets update routes distinguish a failed lookup from
+// a successful lookup that simply has no newer release.
 export async function fetchLatestRelease(
-  options: { channel?: UpdateChannel } = {},
+  options: FetchLatestReleaseOptions = {},
 ): Promise<LatestRelease | null> {
   const channel = normalizeUpdateChannel(options.channel);
-  const res = await fetch(channel === "rc" ? RECENT_RELEASES_URL : STABLE_RELEASE_URL, {
-    headers: { Accept: "application/vnd.github+json" },
-    next: { revalidate: APP_CONSTANTS.UPDATE_CHECK_REVALIDATE_SECONDS },
-  });
-  if (!res.ok) return null;
+  const init: RequestInit & { next?: { revalidate: number } } = {
+    headers: {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "vocatrya-update",
+    },
+  };
+  if (options.force === true) {
+    init.cache = "no-store";
+  } else {
+    init.next = { revalidate: APP_CONSTANTS.UPDATE_CHECK_REVALIDATE_SECONDS };
+  }
+  const res = await fetch(channel === "rc" ? RECENT_RELEASES_URL : STABLE_RELEASE_URL, init);
+  if (!res.ok) {
+    if (options.throwOnFailure === true) {
+      throw new Error(`GitHub release lookup returned HTTP ${res.status}`);
+    }
+    return null;
+  }
 
   const data = await res.json();
   return toLatestRelease(channel === "rc" ? pickLatestAcrossChannels(data) : data);

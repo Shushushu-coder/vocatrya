@@ -49,9 +49,10 @@ export const APP_CONSTANTS = {
   SIDEBAR_DOM_ID: "app-sidebar",
 
   // Update check: the upstream repo and how long a GitHub release lookup is
-  // cached. A day is plenty — releases are rare and the check is unauthenticated.
+  // cached. Ten minutes keeps fallback checks fresh without hammering the
+  // unauthenticated GitHub API.
   GITHUB_REPO: "Shushushu-coder/vocatrya",
-  UPDATE_CHECK_REVALIDATE_SECONDS: 86_400,
+  UPDATE_CHECK_REVALIDATE_SECONDS: 600,
   // Document meta tag carrying the server-resolved running version
   // (resolveAppVersion) to client surfaces such as the About settings page.
   APP_VERSION_META_NAME: "vocatrya-app-version",

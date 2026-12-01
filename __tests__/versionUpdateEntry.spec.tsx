@@ -38,6 +38,29 @@ const versionInfo = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const checkState = (over: Partial<VocatryaUpdateCheckState> = {}): VocatryaUpdateCheckState => ({
+  status: "checked",
+  channel: "stable",
+  checkedAt: "2026-01-01T00:00:00.000Z",
+  latestTag: null,
+  latestVersion: null,
+  updateAvailable: false,
+  releaseUrl: null,
+  releaseNotesBody: null,
+  error: null,
+  ...over,
+});
+
+const availableCheckState = (over: Partial<VocatryaUpdateCheckState> = {}): VocatryaUpdateCheckState =>
+  checkState({
+    latestTag: "v1.4.0",
+    latestVersion: "1.4.0",
+    updateAvailable: true,
+    releaseUrl: "https://github.com/x/releases/v1.4.0",
+    releaseNotesBody: "## en\n\n- New stuff\n\n## zh-CN\n\n- 新内容\n",
+    ...over,
+  });
+
 const updateState = (over: Partial<VocatryaUpdateState> = {}): VocatryaUpdateState => ({
   supported: true,
   reason: "ok",
@@ -45,14 +68,19 @@ const updateState = (over: Partial<VocatryaUpdateState> = {}): VocatryaUpdateSta
   currentVersion: "1.3.0",
   operation: null,
   lastInstall: null,
+  check: checkState(),
   ...over,
 });
 
 function makeBridge(state = updateState(), overrides: Record<string, unknown> = {}) {
   const listeners = new Set<(s: unknown) => void>();
+  let currentState = state;
   const bridge = {
     getState: vi.fn().mockResolvedValue(state),
     setChannel: vi.fn().mockResolvedValue(state),
+    checkForUpdate: vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, state: currentState }),
+    ),
     startDownload: vi.fn().mockResolvedValue({ ok: true }),
     cancelDownload: vi.fn().mockResolvedValue({ ok: true, cancelled: true }),
     install: vi.fn().mockResolvedValue({ ok: true }),
@@ -64,8 +92,10 @@ function makeBridge(state = updateState(), overrides: Record<string, unknown> = 
   } as unknown as VocatryaUpdateBridge;
   return {
     bridge,
-    push: (s: VocatryaUpdateState) =>
-      act(() => listeners.forEach((cb) => cb(s))),
+    push: (s: VocatryaUpdateState) => {
+      currentState = s;
+      act(() => listeners.forEach((cb) => cb(s)));
+    },
   };
 }
 
@@ -84,16 +114,19 @@ const routes = {
   },
 };
 
+const routeData = (data: unknown, url: string) =>
+  typeof data === "function" ? data(url) : data;
+
 const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   const url = String(input);
   if (url.startsWith("/api/version")) {
     return routes.version.ok
-      ? { ok: true, json: async () => routes.version.data }
+      ? { ok: true, json: async () => routeData(routes.version.data, url) }
       : { ok: false, status: 500, json: async () => ({}) };
   }
   if (url.startsWith("/api/release-notes")) {
     return routes.notes.ok
-      ? { ok: true, json: async () => routes.notes.data }
+      ? { ok: true, json: async () => routeData(routes.notes.data, url) }
       : { ok: false, status: 500, json: async () => ({}) };
   }
   if (url.startsWith("/api/system/activity")) {
@@ -125,6 +158,13 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   routes.version = { ok: true, data: versionInfo() };
+  routes.notes = {
+    ok: true,
+    data: {
+      current: { version: "1.3.0", notes: "- Current notes" },
+      latest: { version: "1.4.0", notes: "- New stuff", url: "https://example.com/r" },
+    },
+  };
   routes.activity = { ok: true, data: { activeConversations: 0, activeTasks: 0, busy: false } };
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -186,6 +226,62 @@ describe("version capsule", () => {
     );
   });
 
+  it("honors an explicit checkFailed signal from the version route", async () => {
+    routes.version.data = versionInfo({ checkFailed: true });
+    const user = userEvent.setup();
+    renderEntry();
+    await openPopover(user);
+    await waitFor(() =>
+      expect(screen.getByTestId("update-status")).toHaveTextContent(
+        "Couldn't check for updates",
+      ),
+    );
+  });
+
+  it("forces version and release-notes refreshes on a web fallback recheck", async () => {
+    (routes.version as any).data = (url: string) => {
+      const forced = url.includes("force=1");
+      return versionInfo({
+        latest: forced ? "v1.4.1" : "v1.4.0",
+        updateAvailable: true,
+        releaseUrl: forced ? "https://example.com/r141" : "https://example.com/r140",
+      });
+    };
+    (routes.notes as any).data = (url: string) => {
+      const forced = url.includes("force=1");
+      return {
+        current: { version: "1.3.0", notes: "- Current notes" },
+        latest: {
+          version: forced ? "1.4.1" : "1.4.0",
+          notes: forced ? "- Fresh stuff" : "- Old stuff",
+          url: forced ? "https://example.com/r141" : "https://example.com/r140",
+        },
+      };
+    };
+    const user = userEvent.setup();
+    renderEntry();
+    await openPopover(user);
+    await waitFor(() => expect(screen.getByTestId("update-notes")).toHaveTextContent("Old stuff"));
+    await waitFor(() => expect(screen.getByTestId("update-recheck")).toBeEnabled());
+    fetchMock.mockClear();
+
+    await user.click(screen.getByTestId("update-recheck"));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).startsWith("/api/version?channel=stable&force=1"),
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("update-notes")).toHaveTextContent("Fresh stuff"),
+    );
+    const noteUrls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.startsWith("/api/release-notes"));
+    expect(noteUrls).toEqual(["/api/release-notes?channel=stable&force=1"]);
+  });
+
   it("keeps the version-capsule text in zh-CN", async () => {
     routes.version.data = versionInfo({ latest: "v1.4.0", updateAvailable: true });
     const user = userEvent.setup();
@@ -218,7 +314,7 @@ describe("desktop update flow", () => {
 
   it("runs Update now → downloading → ready → install through bridge snapshots", async () => {
     markDesktopShell();
-    const { bridge, push } = makeBridge();
+    const { bridge, push } = makeBridge(updateState({ check: availableCheckState() }));
     window.vocatryaUpdate = bridge;
     routes.version.data = versionInfo({ latest: "v1.4.0", updateAvailable: true });
     const user = userEvent.setup();
@@ -231,6 +327,7 @@ describe("desktop update flow", () => {
 
     push(
       updateState({
+        check: availableCheckState(),
         operation: {
           phase: "downloading",
           version: "1.4.0",
@@ -243,7 +340,12 @@ describe("desktop update flow", () => {
       expect(screen.getByTestId("update-progress")).toHaveTextContent("50%"),
     );
 
-    push(updateState({ operation: { phase: "ready", version: "1.4.0" } }));
+    push(
+      updateState({
+        check: availableCheckState(),
+        operation: { phase: "ready", version: "1.4.0" },
+      }),
+    );
     await waitFor(() => expect(screen.getByTestId("update-install")).toBeInTheDocument());
     expect(screen.getByTestId("update-notes")).toHaveTextContent("New stuff");
 
@@ -333,22 +435,111 @@ describe("desktop update flow", () => {
     );
   });
 
-  it("re-checks against the rc channel after the pushed channel changes", async () => {
+  it("forces a fresh main-process check when the user clicks recheck", async () => {
+    markDesktopShell();
+    const { bridge } = makeBridge();
+    window.vocatryaUpdate = bridge;
+    const user = userEvent.setup();
+    renderEntry();
+    await openPopover(user);
+    await waitFor(() =>
+      expect(bridge.checkForUpdate).toHaveBeenCalledWith({ automatic: true }),
+    );
+    await waitFor(() => expect(screen.getByTestId("update-recheck")).toBeEnabled());
+
+    await user.click(screen.getByTestId("update-recheck"));
+    await waitFor(() =>
+      expect(bridge.checkForUpdate).toHaveBeenLastCalledWith({ force: true }),
+    );
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).startsWith("/api/version")),
+    ).toBe(false);
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).startsWith("/api/release-notes")),
+    ).toBe(false);
+  });
+
+  it("renders main-process check failure honestly instead of as up to date", async () => {
+    markDesktopShell();
+    const { bridge } = makeBridge(
+      updateState({
+        check: checkState({
+          status: "error",
+          checkedAt: null,
+          error: { code: "DOWNLOAD_FAILED" },
+        }),
+      }),
+    );
+    window.vocatryaUpdate = bridge;
+    const user = userEvent.setup();
+    renderEntry();
+    await openPopover(user);
+    await waitFor(() =>
+      expect(screen.getByTestId("update-status")).toHaveTextContent(
+        "Couldn't check for updates",
+      ),
+    );
+  });
+
+  it("parses the main-process release body in the current locale", async () => {
+    markDesktopShell();
+    const { bridge } = makeBridge(updateState({ check: availableCheckState() }));
+    window.vocatryaUpdate = bridge;
+    const user = userEvent.setup();
+    renderEntry("zh-CN");
+    await openPopover(user);
+    await waitFor(() =>
+      expect(screen.getByTestId("update-notes")).toHaveTextContent("新内容"),
+    );
+    expect(screen.getByTestId("update-notes")).not.toHaveTextContent("New stuff");
+  });
+
+  it("re-checks through the main process after the pushed channel changes", async () => {
     markDesktopShell();
     const { bridge, push } = makeBridge();
     window.vocatryaUpdate = bridge;
     renderEntry();
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/api/version?channel=stable"),
-      ),
+      expect(bridge.checkForUpdate).toHaveBeenCalledWith({ automatic: true }),
     );
-    push(updateState({ channel: "rc" }));
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).startsWith("/api/version")),
+    ).toBe(false);
+
+    push(
+      updateState({
+        channel: "rc",
+        check: checkState({ channel: "rc", status: "idle", checkedAt: null }),
+      }),
+    );
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/api/version?channel=rc"),
+      expect(bridge.checkForUpdate).toHaveBeenCalledTimes(2),
+    );
+    expect(bridge.checkForUpdate).toHaveBeenLastCalledWith({ automatic: true });
+  });
+
+  it("shows checkFailed and keeps Recheck enabled if checkForUpdate rejects while check state is idle", async () => {
+    const { bridge } = makeBridge(
+      updateState({
+        check: checkState({ status: "idle", checkedAt: null, latestTag: null, latestVersion: null }),
+      }),
+    );
+    (bridge.checkForUpdate as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("IPC disconnected"),
+    );
+    window.vocatryaUpdate = bridge;
+    const user = userEvent.setup();
+    renderEntry();
+
+    await waitFor(() => expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByTestId("version-capsule"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("update-status")).toHaveTextContent(
+        /Couldn't check for updates right now/i,
       ),
     );
+    expect(screen.getByTestId("update-recheck")).not.toBeDisabled();
   });
 });
 

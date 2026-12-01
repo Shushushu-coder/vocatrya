@@ -19,6 +19,7 @@ const { spawn } = require("node:child_process");
 const UPDATE_CHANNELS = Object.freeze({
   getState: "appUpdate:getState",
   setChannel: "appUpdate:setChannel",
+  checkForUpdate: "appUpdate:checkForUpdate",
   startDownload: "appUpdate:startDownload",
   cancelDownload: "appUpdate:cancelDownload",
   install: "appUpdate:install",
@@ -49,6 +50,8 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const JSON_BODY_MAX_BYTES = 4 * 1024 * 1024;
 const SUMS_MAX_BYTES = 64 * 1024;
 const INSTALLER_MAX_BYTES = 512 * 1024 * 1024;
+const RELEASE_NOTES_MAX_CHARS = 32_000;
+const CHECK_CACHE_TTL_MS = 10 * 60 * 1000;
 
 class UpdateError extends Error {
   constructor(code, message) {
@@ -59,6 +62,28 @@ class UpdateError extends Error {
 
 function updateError(code, message) {
   return new UpdateError(code, message);
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function readCheckForUpdateOptions(payload) {
+  if (payload === undefined) return { automatic: false, force: false };
+  if (!isPlainObject(payload)) {
+    throw updateError("INVALID_CHECK_OPTIONS", "Update check options must be an object");
+  }
+  for (const key of Object.keys(payload)) {
+    if (key !== "automatic" && key !== "force") {
+      throw updateError("INVALID_CHECK_OPTIONS", `Unknown update check option: ${key}`);
+    }
+  }
+  for (const key of ["automatic", "force"]) {
+    if (payload[key] !== undefined && typeof payload[key] !== "boolean") {
+      throw updateError("INVALID_CHECK_OPTIONS", `Update check option ${key} must be boolean`);
+    }
+  }
+  return { automatic: payload.automatic === true, force: payload.force === true };
 }
 
 // Semver compare kept in lockstep with src/lib/version.ts: the numeric core
@@ -178,6 +203,7 @@ function createAppUpdateService({
   fsImpl = fs,
   httpImpl = http,
   httpsImpl = https,
+  electronNet = null,
   spawnImpl = spawn,
   cacheDir,
   channelStore,
@@ -225,6 +251,10 @@ function createAppUpdateService({
   let aborted = false;
   let activeRequest = null;
   let activeStream = null;
+  let activeDownloadController = null;
+  let check = initialCheckState(channelStore ? channelStore.read() : "stable");
+  let activeCheck = null;
+  let checkGeneration = 0;
 
   function emit() {
     if (typeof emitState === "function") {
@@ -272,10 +302,131 @@ function createAppUpdateService({
     throw updateError("URL_NOT_ALLOWED", `Blocked update URL scheme: ${parsedUrl.protocol}`);
   }
 
+  function normalizeElectronHeaders(headers) {
+    const normalized = {};
+    if (!headers || typeof headers !== "object") return normalized;
+    for (const [key, value] of Object.entries(headers)) {
+      normalized[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
+    }
+    return normalized;
+  }
+
+  function patchElectronResponse(response, request) {
+    try {
+      response.headers = normalizeElectronHeaders(response.headers);
+    } catch {
+      // Header normalization is best-effort; Electron exposes the same keys lowercase.
+    }
+    if (typeof response.resume !== "function") response.resume = () => {};
+    if (typeof response.pause !== "function") response.pause = () => {};
+    if (typeof response.destroy !== "function") {
+      response.destroy = () => {
+        if (typeof request.abort === "function") request.abort();
+        else if (typeof request.destroy === "function") request.destroy();
+      };
+    }
+    return response;
+  }
+
+  function electronRequestOnce(url, { headers = {}, signal } = {}) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let request;
+      let timeout = null;
+      let cleanup = () => {};
+      const destroyRequest = () => {
+        if (!request) return;
+        try {
+          if (typeof request.abort === "function") request.abort();
+          else if (typeof request.destroy === "function") request.destroy();
+        } catch {
+          // The request may already be gone.
+        }
+      };
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const succeed = (response) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(response);
+      };
+      const onAbort = () => {
+        destroyRequest();
+        fail(updateError("CANCELLED", "Update download was cancelled"));
+      };
+      const cancellationHandle = { destroy: destroyRequest };
+      try {
+        const parsed = assertAllowedUrl(url);
+        request = electronNet.request({
+          url: parsed.toString(),
+          method: "GET",
+          redirect: "manual",
+        });
+        for (const [name, value] of Object.entries(headers)) {
+          if (typeof request.setHeader === "function") request.setHeader(name, value);
+        }
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      cleanup = () => {
+        if (timeout) clearTimeout(timeout);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        try {
+          request.removeAllListeners();
+        } catch {
+          // Listener cleanup is best-effort once the request has settled.
+        }
+        if (activeRequest === cancellationHandle) activeRequest = null;
+      };
+      if (signal) activeRequest = cancellationHandle;
+      timeout = setTimeout(() => {
+        destroyRequest();
+        fail(updateError("DOWNLOAD_TIMEOUT", "Update request timed out"));
+      }, REQUEST_TIMEOUT_MS);
+      if (typeof timeout.unref === "function") timeout.unref();
+      request.once("error", (error) => {
+        fail(updateError("DOWNLOAD_FAILED", `Update request failed: ${error.code || error.message}`));
+      });
+      request.once("redirect", (statusCode, _method, redirectUrl, responseHeaders) => {
+        const normalized = normalizeElectronHeaders(responseHeaders);
+        if (redirectUrl) normalized.location = redirectUrl;
+        succeed({
+          statusCode: typeof statusCode === "number" ? statusCode : 0,
+          headers: normalized,
+          resume: () => {},
+          pause: () => {},
+          destroy: () => {},
+        });
+        destroyRequest();
+      });
+      request.once("response", (response) => {
+        succeed(patchElectronResponse(response, request));
+      });
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        request.end();
+      } catch (error) {
+        fail(error);
+      }
+    });
+  }
+
   // One GET with manual redirect handling: each hop is re-validated through
   // the same whitelist so a whitelisted entry point can never bounce the
   // download onto an arbitrary host or downgrade to plain http.
-  function requestOnce(url, { headers = {}, signal } = {}) {
+  function nodeRequestOnce(url, { headers = {}, signal } = {}) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let request;
@@ -312,9 +463,9 @@ function createAppUpdateService({
         if (signal) signal.removeEventListener("abort", onAbort);
         request.setTimeout(0);
         request.removeListener("error", fail);
-        activeRequest = null;
+        if (activeRequest === request) activeRequest = null;
       };
-      activeRequest = request;
+      if (signal) activeRequest = request;
       request.setTimeout(REQUEST_TIMEOUT_MS, () => {
         request.destroy();
         fail(updateError("DOWNLOAD_TIMEOUT", "Update request timed out"));
@@ -330,6 +481,14 @@ function createAppUpdateService({
         signal.addEventListener("abort", onAbort, { once: true });
       }
     });
+  }
+
+  function requestOnce(url, options = {}) {
+    const parsed = assertAllowedUrl(url);
+    if (electronNet && typeof electronNet.request === "function") {
+      return electronRequestOnce(parsed.toString(), options);
+    }
+    return nodeRequestOnce(parsed.toString(), options);
   }
 
   async function requestWithRedirects(url, options = {}, redirectsLeft = MAX_REDIRECTS) {
@@ -360,7 +519,11 @@ function createAppUpdateService({
 
   async function downloadToString(url, { signal, maxBytes = JSON_BODY_MAX_BYTES } = {}) {
     const response = await requestWithRedirects(url, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "vocatrya-update" },
+      headers: {
+        Accept: "application/vnd.github+json",
+        "Cache-Control": "no-cache",
+        "User-Agent": "vocatrya-update",
+      },
       signal,
     });
     const status = response.statusCode || 0;
@@ -370,17 +533,33 @@ function createAppUpdateService({
     }
     // While the body streams, the cancellable unit is the response — the
     // request object was already retired when headers arrived.
-    activeRequest = response;
-    // A cancel landing in the header/body handoff gap must still abort.
-    if (aborted) response.destroy();
+    if (signal) activeRequest = response;
     return new Promise((resolve, reject) => {
       let settled = false;
+      const onSignalAbort = () => {
+        try {
+          response.destroy();
+        } catch {
+          // Already closed.
+        }
+        done(updateError("CANCELLED", "Update download was cancelled"));
+      };
       const done = (error, text) => {
         if (settled) return;
         settled = true;
-        activeRequest = null;
+        if (signal) signal.removeEventListener("abort", onSignalAbort);
+        if (activeRequest === response) activeRequest = null;
         response.removeAllListeners();
         error ? reject(error) : resolve(text);
+      };
+      const onEarlyClose = () => {
+        if (!settled) {
+          done(
+            signal?.aborted
+              ? updateError("CANCELLED", "Update download was cancelled")
+              : updateError("DOWNLOAD_FAILED", "Update metadata stream closed early"),
+          );
+        }
       };
       const chunks = [];
       let size = 0;
@@ -397,15 +576,15 @@ function createAppUpdateService({
       response.once("error", (error) =>
         done(updateError("DOWNLOAD_FAILED", `Update metadata failed: ${error.message}`)),
       );
-      response.once("close", () => {
-        if (!settled) {
-          done(
-            aborted
-              ? updateError("CANCELLED", "Update download was cancelled")
-              : updateError("DOWNLOAD_FAILED", "Update metadata stream closed early"),
-          );
+      response.once("aborted", onEarlyClose);
+      response.once("close", onEarlyClose);
+      if (signal) {
+        if (signal.aborted) {
+          onSignalAbort();
+          return;
         }
-      });
+        signal.addEventListener("abort", onSignalAbort, { once: true });
+      }
     });
   }
 
@@ -465,28 +644,41 @@ function createAppUpdateService({
     return { installer: toAsset(installer), sums: toAsset(sums) };
   }
 
-  async function resolveTargetRelease(channel, signal) {
+  async function resolveLatestRelease(channel, signal) {
     const payload = await fetchJson(releaseApiUrl(channel), { signal });
     const release = pickReleaseForChannel(channel, payload);
     if (!release || typeof release.tag_name !== "string" || !parseVersion(release.tag_name)) {
       throw updateError("RELEASE_NOT_FOUND", "No usable release was found");
     }
-    if (!isNewerVersion(release.tag_name, currentVersion)) {
-      throw updateError("NOT_NEWER", `Release ${release.tag_name} is not newer than ${currentVersion}`);
-    }
     const { installer, sums } = selectAssets(release);
-    if (!installer) {
-      throw updateError("ASSET_NOT_FOUND", `Release ${release.tag_name} carries no x64 installer asset`);
-    }
-    if (!sums) {
-      throw updateError("CHECKSUM_MISSING", `Release ${release.tag_name} carries no ${SUMS_FILE_NAME}`);
-    }
+    const body = typeof release.body === "string" ? release.body : null;
     return {
       tag: release.tag_name,
       version: tagVersion(release.tag_name),
       releaseUrl: typeof release.html_url === "string" ? release.html_url : null,
+      releaseNotesBody: body ? body.slice(0, RELEASE_NOTES_MAX_CHARS) : null,
       installer,
       sums,
+    };
+  }
+
+  async function resolveTargetRelease(channel, signal) {
+    const release = await resolveLatestRelease(channel, signal);
+    if (!isNewerVersion(release.tag, currentVersion)) {
+      throw updateError("NOT_NEWER", `Release ${release.tag} is not newer than ${currentVersion}`);
+    }
+    if (!release.installer) {
+      throw updateError("ASSET_NOT_FOUND", `Release ${release.tag} carries no x64 installer asset`);
+    }
+    if (!release.sums) {
+      throw updateError("CHECKSUM_MISSING", `Release ${release.tag} carries no ${SUMS_FILE_NAME}`);
+    }
+    return {
+      tag: release.tag,
+      version: release.version,
+      releaseUrl: release.releaseUrl,
+      installer: release.installer,
+      sums: release.sums,
     };
   }
 
@@ -511,9 +703,7 @@ function createAppUpdateService({
     activeStream = stream;
     // While the body streams, the cancellable unit is the response — the
     // request object was already retired when headers arrived.
-    activeRequest = response;
-    // A cancel landing in the header/body handoff gap must still abort.
-    if (aborted) response.destroy();
+    if (signal) activeRequest = response;
     let received = 0;
     try {
       await new Promise((resolve, reject) => {
@@ -522,14 +712,34 @@ function createAppUpdateService({
         // response's own "close" can fire first on a normal completion —
         // only an early close (before "end") is an abort/failure.
         let ended = false;
+        const onSignalAbort = () => {
+          try {
+            response.destroy();
+          } catch {
+            // Already closed.
+          }
+          stream.destroy();
+          done(updateError("CANCELLED", "Update download was cancelled"));
+        };
         const done = (error) => {
           if (settled) return;
           settled = true;
+          if (signal) signal.removeEventListener("abort", onSignalAbort);
           response.removeAllListeners();
           stream.removeAllListeners();
           activeStream = null;
-          activeRequest = null;
+          if (activeRequest === response) activeRequest = null;
           error ? reject(error) : resolve();
+        };
+        const onEarlyClose = () => {
+          if (!settled && !ended) {
+            stream.destroy();
+            done(
+              signal?.aborted
+                ? updateError("CANCELLED", "Update download was cancelled")
+                : updateError("DOWNLOAD_FAILED", "Installer stream closed early"),
+            );
+          }
         };
         response.on("data", (chunk) => {
           received += chunk.length;
@@ -559,20 +769,19 @@ function createAppUpdateService({
           stream.destroy();
           done(updateError("DOWNLOAD_FAILED", `Installer stream failed: ${error.message}`));
         });
-        response.once("close", () => {
-          if (!settled && !ended) {
-            stream.destroy();
-            done(
-              aborted
-                ? updateError("CANCELLED", "Update download was cancelled")
-                : updateError("DOWNLOAD_FAILED", "Installer stream closed early"),
-            );
-          }
-        });
+        response.once("aborted", onEarlyClose);
+        response.once("close", onEarlyClose);
         stream.once("error", (error) => {
           response.destroy();
           done(updateError("DOWNLOAD_FAILED", `Installer write failed: ${error.message}`));
         });
+        if (signal) {
+          if (signal.aborted) {
+            onSignalAbort();
+            return;
+          }
+          signal.addEventListener("abort", onSignalAbort, { once: true });
+        }
       });
       await fsImpl.promises.rename(partPath, destPath);
       return { filePath: destPath, receivedBytes: received, totalBytes: total };
@@ -626,25 +835,25 @@ function createAppUpdateService({
     }
   }
 
-  async function runPipeline(channel) {
+  async function runPipeline(channel, signal) {
     const snapshot = { phase: "resolving", channel };
     setOperation(snapshot);
-    const release = await resolveTargetRelease(channel, null);
+    const release = await resolveTargetRelease(channel, signal);
     const tagDir = path.join(cacheDir, release.version);
     await fsImpl.promises.mkdir(tagDir, { recursive: true });
     const installerPath = path.join(tagDir, release.installer.name);
 
     // Checksum manifest first: a release that cannot prove its hashes is a
     // release we never download the body of.
-    if (aborted) throw updateError("CANCELLED", "Update download was cancelled");
+    if (aborted || signal?.aborted) throw updateError("CANCELLED", "Update download was cancelled");
     let sumsText;
     try {
       sumsText = await downloadToString(assetDownloadUrl(release.sums), {
-        signal: null,
+        signal,
         maxBytes: SUMS_MAX_BYTES,
       });
     } catch (error) {
-      if (aborted) throw updateError("CANCELLED", "Update download was cancelled");
+      if (aborted || signal?.aborted) throw updateError("CANCELLED", "Update download was cancelled");
       if (error instanceof UpdateError && error.code !== "DOWNLOAD_FAILED") throw error;
       throw updateError("CHECKSUM_MISSING", `${SUMS_FILE_NAME} could not be fetched`);
     }
@@ -659,7 +868,7 @@ function createAppUpdateService({
 
     setOperation({ ...snapshot, phase: "downloading", tag: release.tag, version: release.version, receivedBytes: 0, totalBytes: null });
     const result = await downloadFile(assetDownloadUrl(release.installer), installerPath, {
-      signal: null,
+      signal,
       onProgress: (receivedBytes, totalBytes) => {
         if (operation && operation.phase === "downloading") {
           setOperation({ ...operation, receivedBytes, totalBytes });
@@ -707,21 +916,30 @@ function createAppUpdateService({
     }
     aborted = false;
     const channel = channelStore ? channelStore.read() : "stable";
+    const controller = new AbortController();
+    activeDownloadController = controller;
     try {
-      return await runPipeline(channel);
+      return await runPipeline(channel, controller.signal);
     } catch (error) {
-      const code = aborted ? "CANCELLED" : error instanceof UpdateError ? error.code : "DOWNLOAD_FAILED";
+      const code = aborted || controller.signal.aborted
+        ? "CANCELLED"
+        : error instanceof UpdateError
+          ? error.code
+          : "DOWNLOAD_FAILED";
       if (code === "CANCELLED") {
         setOperation({ phase: "cancelled", channel });
       } else {
         setOperation({ phase: "error", channel, error: { code } });
       }
       throw error;
+    } finally {
+      if (activeDownloadController === controller) activeDownloadController = null;
     }
   }
 
   async function cancelDownload() {
     aborted = true;
+    activeDownloadController?.abort();
     cancelActiveTransfer();
     const cancelled = Boolean(operation && ["resolving", "downloading", "verifying"].includes(operation.phase));
     if (cancelled && operation) {
@@ -799,6 +1017,102 @@ function createAppUpdateService({
     return Number.isFinite(code) ? { exitCode: code } : null;
   }
 
+  function initialCheckState(channel) {
+    return {
+      status: "idle",
+      channel,
+      checkedAt: null,
+      latestTag: null,
+      latestVersion: null,
+      updateAvailable: false,
+      releaseUrl: null,
+      releaseNotesBody: null,
+      error: null,
+    };
+  }
+
+  function copyCheckState() {
+    return { ...check, error: check.error ? { ...check.error } : null };
+  }
+
+  function setCheck(next) {
+    check = { ...next, error: next.error ? { ...next.error } : null };
+    emit();
+  }
+
+  function currentChannel() {
+    return channelStore ? channelStore.read() : "stable";
+  }
+
+  function canReuseAutomaticCheck(channel) {
+    if (check.status !== "checked" || check.channel !== channel || !check.checkedAt) return false;
+    const checkedAtMs = Date.parse(check.checkedAt);
+    return Number.isFinite(checkedAtMs) && Date.now() - checkedAtMs < CHECK_CACHE_TTL_MS;
+  }
+
+  function checkIsStale(channel, generation) {
+    return generation !== checkGeneration || currentChannel() !== channel;
+  }
+
+  async function performCheck(channel, generation) {
+    const previous = check.channel === channel ? copyCheckState() : initialCheckState(channel);
+    setCheck({ ...previous, status: "checking", channel, error: null });
+    try {
+      const release = await resolveLatestRelease(channel, null);
+      if (checkIsStale(channel, generation)) {
+        return { ok: false, code: "CHECK_CHANNEL_CHANGED", state: getState() };
+      }
+      setCheck({
+        status: "checked",
+        channel,
+        checkedAt: new Date().toISOString(),
+        latestTag: release.tag,
+        latestVersion: release.version,
+        updateAvailable: isNewerVersion(release.tag, currentVersion),
+        releaseUrl: release.releaseUrl,
+        releaseNotesBody: release.releaseNotesBody,
+        error: null,
+      });
+      return { ok: true, state: getState() };
+    } catch (error) {
+      if (checkIsStale(channel, generation)) {
+        return { ok: false, code: "CHECK_CHANNEL_CHANGED", state: getState() };
+      }
+      const code = error instanceof UpdateError ? error.code : "CHECK_FAILED";
+      setCheck({
+        status: "error",
+        channel,
+        checkedAt: null,
+        latestTag: null,
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: null,
+        releaseNotesBody: null,
+        error: { code },
+      });
+      return { ok: false, code, state: getState() };
+    }
+  }
+
+  function checkForUpdate(rawOptions) {
+    const options = readCheckForUpdateOptions(rawOptions);
+    const channel = currentChannel();
+    if (activeCheck && activeCheck.channel === channel) return activeCheck.promise;
+    if (options.automatic && !options.force && canReuseAutomaticCheck(channel)) {
+      return Promise.resolve({ ok: true, cached: true, state: getState() });
+    }
+    const generation = ++checkGeneration;
+    const promise = (async () => {
+      try {
+        return await performCheck(channel, generation);
+      } finally {
+        if (activeCheck && activeCheck.generation === generation) activeCheck = null;
+      }
+    })();
+    activeCheck = { channel, generation, promise };
+    return promise;
+  }
+
   function getState() {
     const snapshot = operation ? { ...operation } : null;
     if (snapshot) delete snapshot.filePath;
@@ -806,16 +1120,20 @@ function createAppUpdateService({
     return {
       supported: isSupported(),
       reason: supportReason(),
-      channel: channelStore ? channelStore.read() : "stable",
+      channel: currentChannel(),
       currentVersion,
       operation: snapshot,
       lastInstall: readInstallResult(),
+      check: copyCheckState(),
     };
   }
 
   function setChannel(channel) {
     if (!channelStore) throw updateError("INVALID_CHANNEL", "No update channel store is configured");
     const written = channelStore.write(channel);
+    checkGeneration += 1;
+    activeCheck = null;
+    check = initialCheckState(written);
     emit();
     return written;
   }
@@ -823,6 +1141,7 @@ function createAppUpdateService({
   return {
     getState,
     setChannel,
+    checkForUpdate,
     startDownload,
     cancelDownload,
     install,
@@ -867,6 +1186,8 @@ function registerAppUpdateIpc(ipcMain, { service, getWindow, getOrigin }) {
       service.setChannel(readChannelArgument(payload));
       return service.getState();
     },
+    [UPDATE_CHANNELS.checkForUpdate]: (_event, payload) =>
+      service.checkForUpdate(readCheckForUpdateOptions(payload)),
     [UPDATE_CHANNELS.startDownload]: () => service.startDownload().then(
       (result) => result,
       (error) => ({ ok: false, code: error instanceof UpdateError ? error.code : "DOWNLOAD_FAILED" }),
