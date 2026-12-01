@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.4.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.0...v1.4.1) (2026-12-01)
+
+
+### Features
+
+* remove fixed 15s slow warning and add deterministic pre-tool stage copy (PROG-WAIT)
+
+### Bug Fixes
+
+* enable Antigravity streaming, structured output, model discovery, and verify probe
+
+### Other Changes
+
+* add 1.4.1 bilingual release notes
+
+
 ## [1.4.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.3.1...v1.4.0) (2026-11-30)
 
 
