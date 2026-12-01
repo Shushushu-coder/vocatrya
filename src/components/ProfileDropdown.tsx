@@ -14,21 +14,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import UserAvatar from "./UserAvatar";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
-import type { AppVersionInfo } from "@/models/version.model";
 
 interface ProfileDropdownProps {
   user: any;
   expanded: boolean;
   signOutAction: () => void;
-  // Owned by the sidebar so one fetch serves the update badge.
-  version?: AppVersionInfo | null;
 }
 
 export function ProfileDropdown({
   user,
   expanded,
   signOutAction,
-  version,
 }: ProfileDropdownProps) {
   const { t } = useI18n();
   const label = user?.email ?? t("nav.userMenu");
@@ -44,17 +40,8 @@ export function ProfileDropdown({
 
   const triggerContent = (
     <>
-      <span className="relative flex h-full w-14 shrink-0 items-center justify-center">
+      <span className="flex h-full w-14 shrink-0 items-center justify-center">
         <UserAvatar user={user} />
-        {version?.updateAvailable && (
-          <>
-            <span
-              aria-hidden
-              className="absolute right-3 top-1 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-background"
-            />
-            <span className="sr-only">{t("nav.updateAvailable")}</span>
-          </>
-        )}
       </span>
       <span
         className={cn(

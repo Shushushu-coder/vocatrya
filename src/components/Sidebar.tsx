@@ -6,7 +6,6 @@ import { VocatryaMark } from "@/components/brand/VocatryaMark";
 import { APP_CONSTANTS, SIDEBAR_LINKS } from "@/lib/constants";
 import NavLink from "./NavLink";
 import { ProfileDropdown } from "./ProfileDropdown";
-import { useAppVersion } from "@/hooks/useAppVersion";
 import { usePathname } from "next/navigation";
 import { useSidebar } from "@/context/SidebarContext";
 import { cn } from "@/lib/utils";
@@ -20,12 +19,10 @@ function SidebarFooter({
   user,
   expanded,
   signOutAction,
-  version,
 }: {
   user: CurrentUser | null;
   expanded: boolean;
   signOutAction: () => void;
-  version: ReturnType<typeof useAppVersion>;
 }) {
   const { t } = useI18n();
   const path = usePathname();
@@ -43,7 +40,6 @@ function SidebarFooter({
         user={user}
         expanded={expanded}
         signOutAction={signOutAction}
-        version={version}
       />
     </div>
   );
@@ -60,7 +56,6 @@ function Sidebar({ user, signOutAction }: SidebarProps) {
   const { expanded, width, isResizing, toggle, startResize, resizeByKey } =
     useSidebar();
   const { freshNativeFull, resumeV1Enabled } = useCareerSurfaces();
-  const version = useAppVersion();
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -136,7 +131,6 @@ function Sidebar({ user, signOutAction }: SidebarProps) {
           user={user}
           expanded={expanded}
           signOutAction={signOutAction}
-          version={version}
         />
 
         {/* Edge resize handle. Below the collapse threshold the rail snaps
