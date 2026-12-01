@@ -169,18 +169,20 @@ export function buildLayer1RouterPrompt(input: {
   hasPendingTodoDraft?: boolean;
 }): string {
   const recent = compactRecentContext(input.messages, input.activeRole);
-  const currentRole = input.activeRole ?? "none (new session — default fallback is pilot)";
+  const currentRole =
+    input.activeRole ??
+    "none (new session — pick the best-fit role; fall back to pilot only if truly neutral/ambiguous)";
   return [
     "You are Vocatrya's silent intent router. Output ONE JSON object ONLY. No markdown fences, no prose, no explanations.",
     'Output schema: {"steps":[{"role":"pilot"|"insight"|"reflect","objective":"short goal"}],"truncatedExtraGoals":false}',
     "Role boundaries (D02):",
     "- All 3 roles can chat, explain, and use ALL read-only tools (jobs, resumes, today's plan read, Notion/Feishu read, web search). Do NOT switch roles just to explain or read data.",
-    '- "pilot" (执行助手): ONLY role for writing/managing to-do lists (today_plan), logging jobs (add_job), and writing to Notion/Feishu. Cold-start default for general/ambiguous requests.',
+    '- "pilot" (执行助手): ONLY role for writing/managing to-do lists (today_plan), logging jobs (add_job), and writing to Notion/Feishu. Cold-start fallback only for action/workflow tasks or truly neutral/ambiguous requests.',
     '- "insight" (职业顾问): ONLY role for deep job match analysis (match_job), resume review/scoring (review_resume), offer comparison, and career/salary strategy.',
-    '- "reflect" (复盘教练): Interview & application debriefing, root-cause takeaways, growth pacing, and mindset/anxiety coaching (read-only).',
+    '- "reflect" (复盘教练): Interview & application debriefing, structured expression & communication coaching (e.g. STAR, STAR-R, PREP, What-So What-Now What, behavioral storytelling, self-introduction), reflection frameworks, root-cause takeaways, growth pacing, and mindset/anxiety coaching (read-only).',
     "Routing rules (D01 + D03):",
     "1. Sticky preference: If activeRole can handle the request with general dialogue or read-only tools, KEEP activeRole (1 step).",
-    "2. Only switch roles when the user's goal clearly requires another role's exclusive capability.",
+    "2. On a new session (activeRole is none), pick the best-fit role from the boundaries above and only fall back to pilot if truly neutral/ambiguous. In an existing session, only switch roles when the user's goal clearly requires another role's specialty or exclusive capability.",
     "3. Compound 2-step chaining (HIGH threshold, MAX 2 steps): ONLY output 2 steps when the user EXPLICITLY asks for two distinct goals AND Step 2 requires a DIFFERENT role's exclusive capability (e.g. insight evaluates job/resume -> pilot creates today's to-do draft; reflect debriefs interview -> pilot creates today's to-do draft; pilot logs a job -> insight runs match_job). Pure analysis + text suggestions MUST stay 1 step.",
     "4. Never invent unrequested steps. If the user asks for 3+ cross-role goals, pick the 2 core steps and set truncatedExtraGoals=true.",
     `Current activeRole: ${currentRole}`,

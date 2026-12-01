@@ -173,17 +173,73 @@ export const AgentSuggestRoleSchema = z.object({
 
 export type AgentSuggestRoleInput = z.infer<typeof AgentSuggestRoleSchema>;
 
-export const AgentListJobsSchema = z.object({});
+export const AGENT_LIST_JOBS_STATUS_VALUES = [
+  "draft",
+  "applied",
+  "interview",
+  "offer",
+  "offer-accepted",
+  "offer-declined",
+  "rejected",
+  "expired",
+] as const;
+
+export type AgentListJobsStatus = (typeof AGENT_LIST_JOBS_STATUS_VALUES)[number];
+
+export const AgentListJobsSchema = z.object({
+  query: z
+    .string()
+    .max(200)
+    .optional()
+    .describe(
+      "Optional text search over company, job title, location, source, and job description text. Omit it, or pass an empty string, for no text filter.",
+    ),
+  status: z
+    .enum(AGENT_LIST_JOBS_STATUS_VALUES)
+    .optional()
+    .describe(
+      `Optional status filter. One of: ${AGENT_LIST_JOBS_STATUS_VALUES.join(", ")}. 'applied' means ever applied, including jobs now at interview, offer, or rejected. 'archived' and 'dismissed' are not accepted.`,
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(40)
+    .optional()
+    .describe("Maximum number of jobs to return (1-40). Defaults to 40 when omitted."),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Zero-based number of matching jobs to skip. Use offset 40 with limit 40 to read jobs 41-80."),
+});
 
 export type AgentListJobsInput = z.infer<typeof AgentListJobsSchema>;
 
-// jobId is the id list_jobs already returned for this user, or omitted so the
-// server uses the page-context job. userId is never accepted from the model.
+// jobId / jobIds are ids list_jobs already returned for this user, or omitted
+// so the server uses the page-context job. userId is never accepted from the model.
 export const AgentGetJobSchema = z.object({
   jobId: z
     .string()
     .optional()
-    .describe("Id of the job to read, as returned by list_jobs. Omit this entirely when the user is asking about the job currently open on the page."),
+    .describe(
+      "Id of a single job to read, as returned by list_jobs. Omit this when reading the job currently open on the page, or pass jobIds to read/compare up to 5 jobs in one call.",
+    ),
+  jobIds: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(5)
+    .optional()
+    .describe(
+      "Optional list of 1-5 job ids (as returned by list_jobs) to read and compare together in a single call with bounded job descriptions.",
+    ),
+  includeDescription: z
+    .boolean()
+    .optional()
+    .describe(
+      "Whether to include jobDescription text (default true). Set to false when you only need metadata, salary, location, status, deadline, and latest match summary.",
+    ),
 });
 
 export type AgentGetJobInput = z.infer<typeof AgentGetJobSchema>;

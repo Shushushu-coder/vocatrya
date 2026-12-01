@@ -1,15 +1,22 @@
 import { buildAgentTools } from "@/lib/agent/tools";
 import { buildGetJobTool } from "@/lib/agent/tools/getJob";
 import { buildListJobsTool } from "@/lib/agent/tools/listJobs";
-import { getJobForAgent, listJobsForAgent } from "@/lib/agent/canonicalJobRead";
+import {
+  getJobForAgent,
+  getJobsForAgent,
+  listJobsForAgent,
+} from "@/lib/agent/canonicalJobRead";
+import { AgentListJobsSchema } from "@/models/agent.schema";
 
 vi.mock("@/lib/agent/canonicalJobRead", () => ({
   listJobsForAgent: vi.fn(),
   getJobForAgent: vi.fn(),
+  getJobsForAgent: vi.fn(),
 }));
 
 const list = listJobsForAgent as unknown as ReturnType<typeof vi.fn>;
 const get = getJobForAgent as unknown as ReturnType<typeof vi.fn>;
+const getMany = getJobsForAgent as unknown as ReturnType<typeof vi.fn>;
 
 const execute = (agentTool: any, input?: unknown) =>
   agentTool.execute(input, { toolCallId: "c", messages: [] });
@@ -28,6 +35,7 @@ describe("list_jobs and get_job", () => {
     vi.clearAllMocks();
     list.mockResolvedValue({ status: "ok", jobs: [], total: 0, truncated: false });
     get.mockResolvedValue({ status: "no_job" });
+    getMany.mockResolvedValue({ status: "no_job" });
   });
 
   it("registers both read tools without an approval gate", () => {
@@ -49,16 +57,69 @@ describe("list_jobs and get_job", () => {
     expect(buildGetJobTool("user-1").needsApproval).toBeUndefined();
   });
 
-  it("lists jobs for the session user", async () => {
+  it("lists jobs for the session user and forwards filter/pagination options", async () => {
     await execute(buildListJobsTool("session-user"), { userId: "attacker" });
     expect(list).toHaveBeenCalledWith("session-user");
+
+    await execute(buildListJobsTool("session-user"), {
+      userId: "attacker",
+      query: "ByteDance",
+      status: "interview",
+      limit: 10,
+      offset: 20,
+    });
+    expect(list).toHaveBeenLastCalledWith("session-user", {
+      query: "ByteDance",
+      status: "interview",
+      limit: 10,
+      offset: 20,
+    });
   });
 
-  it("reads the page job when the model omits an id, and the model id when it sends one", async () => {
+  it("reads the page job, a single model id, or a batch of jobIds with includeDescription", async () => {
     await execute(buildGetJobTool("session-user", "page-job"), { userId: "attacker" });
     expect(get).toHaveBeenCalledWith("session-user", "page-job");
 
     await execute(buildGetJobTool("session-user", "page-job"), { jobId: "listed-job" });
     expect(get).toHaveBeenCalledWith("session-user", "listed-job");
+
+    await execute(buildGetJobTool("session-user", "page-job"), {
+      jobId: "listed-job",
+      includeDescription: false,
+    });
+    expect(get).toHaveBeenLastCalledWith("session-user", "listed-job", {
+      includeDescription: false,
+    });
+
+    await execute(buildGetJobTool("session-user", "page-job"), {
+      jobIds: ["job-1", "job-2"],
+      includeDescription: false,
+    });
+    expect(getMany).toHaveBeenCalledWith("session-user", ["job-1", "job-2"], {
+      includeDescription: false,
+    });
+  });
+
+  it("validates list_jobs filters and rejects unsafe or out-of-range input", () => {
+    expect(AgentListJobsSchema.safeParse({}).success).toBe(true);
+    expect(
+      AgentListJobsSchema.safeParse({
+        query: "ByteDance",
+        status: "interview",
+        limit: 40,
+        offset: 40,
+      }).success,
+    ).toBe(true);
+
+    for (const input of [
+      { status: "archived" },
+      { status: "dismissed" },
+      { status: "transferred" },
+      { limit: 0 },
+      { limit: 41 },
+      { offset: -1 },
+    ]) {
+      expect(AgentListJobsSchema.safeParse(input).success).toBe(false);
+    }
   });
 });

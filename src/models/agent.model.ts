@@ -176,6 +176,15 @@ export type AgentAddJobResult = {
 // default resume" instead of leaving the user guessing which one was read.
 export type AgentResumeSource = "named" | "page" | "default" | "only";
 
+export type AgentJobLatestMatch = {
+  analysisType: "fast_screening" | "deep_match" | "legacy";
+  verdict?: string | null;
+  score?: number | null;
+  summary?: string | null;
+  isStale?: boolean;
+  analyzedAt?: string | null;
+};
+
 // What get_resume returns to the model AND to the result card. resumeText is
 // the only large field; the card must never render it.
 export type AgentJobSummary = {
@@ -184,16 +193,27 @@ export type AgentJobSummary = {
   company: string | null;
   status: string | null;
   location: string | null;
+  salaryRange?: string | null;
+  workplaceType?: string | null;
+  jobType?: string | null;
   /** "YYYY-MM-DD" calendar-day deadline carrier, when the position has one. */
   deadlineOn?: string | null;
   /** Normalized: "dateOnly" | "minute" | "fullInstant" | "unknown" | null. */
   deadlinePrecision?: string | null;
+  latestMatch?: AgentJobLatestMatch | null;
   createdAt: string | null;
   updatedAt: string | null;
 };
 
 export type AgentListJobsResult =
-  | { status: "ok"; jobs: AgentJobSummary[]; total: number; truncated: boolean }
+  | {
+      status: "ok";
+      jobs: AgentJobSummary[];
+      total: number;
+      truncated: boolean;
+      offset?: number;
+      hasMore?: boolean;
+    }
   | { status: "unavailable"; reason: string };
 
 // What suggest_role returns to the result card: which sibling fits the
@@ -204,18 +224,25 @@ export type AgentSuggestRoleResult = {
   question: string;
 };
 
+export type AgentGetJobDetail = AgentJobSummary & {
+  source: string | null;
+  jobUrl: string | null;
+  appliedDate: string | null;
+  dueDate: string | null;
+  jobDescription: string;
+  descriptionChars: number;
+  descriptionTruncated: boolean;
+};
+
 export type AgentGetJobResult =
   | {
       status: "ok";
-      job: AgentJobSummary & {
-        source: string | null;
-        jobUrl: string | null;
-        appliedDate: string | null;
-        dueDate: string | null;
-        jobDescription: string;
-        descriptionChars: number;
-        descriptionTruncated: boolean;
-      };
+      job: AgentGetJobDetail;
+    }
+  | {
+      status: "ok_batch";
+      jobs: AgentGetJobDetail[];
+      missingJobIds?: string[];
     }
   | { status: "no_job" }
   | { status: "unavailable"; reason: string };

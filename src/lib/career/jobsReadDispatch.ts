@@ -120,6 +120,7 @@ const JOB_LIST_SELECT = {
   Location: true,
   dueDate: true,
   appliedDate: true,
+  salaryRange: true,
   description: false,
   Resume: true,
   CoverLetter: true,

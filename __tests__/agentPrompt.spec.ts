@@ -160,6 +160,11 @@ describe("agent chat system prompt", () => {
     expect(AGENT_CHAT_PROMPT_SECTIONS.limitations).toMatch(/cannot update a saved job/i);
     expect(AGENT_CHAT_PROMPT_SECTIONS.limitations).toMatch(/resume variant/i);
     expect(AGENT_TOOL_DESCRIPTIONS.list_jobs).toMatch(/does not update jobs/i);
+    expect(AGENT_TOOL_DESCRIPTIONS.list_jobs).toMatch(/`query`/);
+    expect(AGENT_TOOL_DESCRIPTIONS.list_jobs).toMatch(/`status`/);
+    expect(AGENT_TOOL_DESCRIPTIONS.list_jobs).toMatch(/never exposes archived or dismissed jobs/i);
+    expect(AGENT_TOOL_DESCRIPTIONS.list_jobs).toMatch(/40 per call/);
+    expect(AGENT_TOOL_DESCRIPTIONS.list_jobs).toMatch(/`offset`/);
     expect(AGENT_TOOL_DESCRIPTIONS.add_job).not.toMatch(/update_job/);
   });
 

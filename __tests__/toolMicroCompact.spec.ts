@@ -206,5 +206,23 @@ describe("L1 tool micro-compaction & L2 drop order", () => {
     expect(summarizeToolOutputHeadline("today_plan_read", {
       buckets: { today: [1, 2], tomorrow: [3], overdue: [4] },
     })).toBe("Checklist (today: 2, tomorrow: 1, overdue: 1)");
+
+    expect(
+      summarizeToolOutputHeadline("list_jobs", {
+        jobs: [{ id: "secret-1", title: "SWE", company: "Acme" }],
+        total: 55,
+        offset: 40,
+      }),
+    ).toBe("1 of 55 jobs from offset 40 (e.g. SWE @ Acme)");
+
+    const batchHeadline = summarizeToolOutputHeadline("get_job", {
+      status: "ok_batch",
+      jobs: [
+        { id: "secret-a", title: "Backend", company: "ByteDance" },
+        { id: "secret-b", title: "Frontend", company: "Alibaba" },
+      ],
+    });
+    expect(batchHeadline).toBe("2 jobs read (e.g. Backend @ ByteDance, Frontend @ Alibaba)");
+    expect(batchHeadline).not.toContain("secret-");
   });
 });

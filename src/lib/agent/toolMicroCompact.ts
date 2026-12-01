@@ -121,6 +121,18 @@ export function summarizeToolOutputHeadline(
       return truncateHeadline(`Resume "${title}" (${chars} chars)`);
     }
     case "get_job": {
+      if (Array.isArray(obj.jobs)) {
+        const jobs = obj.jobs;
+        const sample = topTitles(jobs, (item) => {
+          const title = cleanSnippet(item.title, 36);
+          const company = cleanSnippet(item.company, 28);
+          if (title && company) return `${title} @ ${company}`;
+          return title ?? company;
+        });
+        return truncateHeadline(
+          `${jobs.length} jobs read${sample ? ` (e.g. ${sample})` : ""}`,
+        );
+      }
       const job = asRecord(obj.job) ?? obj;
       const title = cleanSnippet(job.title) ?? "Job";
       const company = cleanSnippet(job.company);
@@ -138,6 +150,7 @@ export function summarizeToolOutputHeadline(
     case "list_jobs": {
       const jobs = Array.isArray(obj.jobs) ? obj.jobs : [];
       const total = typeof obj.total === "number" ? obj.total : jobs.length;
+      const offset = typeof obj.offset === "number" && obj.offset > 0 ? obj.offset : 0;
       const sample = topTitles(jobs, (item) => {
         const title = cleanSnippet(item.title, 36);
         const company = cleanSnippet(item.company, 28);
@@ -145,7 +158,7 @@ export function summarizeToolOutputHeadline(
         return title ?? company;
       });
       return truncateHeadline(
-        `${jobs.length} of ${total} jobs${sample ? ` (e.g. ${sample})` : ""}`,
+        `${jobs.length} of ${total} jobs${offset > 0 ? ` from offset ${offset}` : ""}${sample ? ` (e.g. ${sample})` : ""}`,
       );
     }
     case "read_webpage": {

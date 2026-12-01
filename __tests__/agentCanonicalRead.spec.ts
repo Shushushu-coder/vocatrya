@@ -72,8 +72,20 @@ function enable(scope: "full" | "resume_v1" | "none") {
   process.env[AB_ROLLOUT_SCOPE_ENV] = scope;
 }
 
-async function createLegacyJob(ownerId: string, label: string, company: string) {
-  const status = await appPrisma.jobStatus.findFirstOrThrow({ where: { value: "draft" } });
+async function createLegacyJob(
+  ownerId: string,
+  label: string,
+  company: string,
+  options: {
+    statusValue?: string;
+    createdAt?: Date;
+    description?: string;
+    applied?: boolean;
+  } = {},
+) {
+  const status = await appPrisma.jobStatus.findFirstOrThrow({
+    where: { value: options.statusValue ?? "draft" },
+  });
   const title = await appPrisma.jobTitle.create({
     data: { label, value: `${label}-${randomUUID()}`, createdBy: ownerId },
   });
@@ -83,9 +95,10 @@ async function createLegacyJob(ownerId: string, label: string, company: string) 
   return appPrisma.job.create({
     data: {
       userId: ownerId,
-      description: `${label} description that is long enough to read`,
+      description: options.description ?? `${label} description that is long enough to read`,
       jobType: "FT",
-      createdAt: new Date(),
+      createdAt: options.createdAt ?? new Date(),
+      applied: options.applied ?? false,
       statusId: status.id,
       jobTitleId: title.id,
       companyId: companyRow.id,
@@ -262,6 +275,325 @@ describe("agent canonical job reads", () => {
     const loaded = await jobs.getJobForAgent(userId, legacy.id);
     expect(loaded.status).toBe("unavailable");
     expect(JSON.stringify(loaded)).not.toContain(legacy.id);
+  });
+
+  it("filters, paginates, enriches metadata/latestMatch, and keeps archived jobs invisible in A+B mode", async () => {
+    enable("full");
+    await activateFreshAbNative(appPrisma);
+
+    const makeOpp = async (opts: {
+      ownerId?: string;
+      company: string;
+      title: string;
+      statusValue?: string;
+      salaryRange?: string;
+      workplaceType?: string;
+      description: string;
+      archived?: boolean;
+    }) => {
+      const owner = opts.ownerId ?? userId;
+      const company = await appPrisma.company.create({
+        data: { label: opts.company, value: `${opts.company.toLowerCase()}-${randomUUID()}`, createdBy: owner },
+      });
+      const title = await appPrisma.jobTitle.create({
+        data: { label: opts.title, value: `${opts.title.toLowerCase()}-${randomUUID()}`, createdBy: owner },
+      });
+      const location = await appPrisma.location.create({
+        data: { label: "Beijing", value: `beijing-${randomUUID()}`, createdBy: owner },
+      });
+      const source = await appPrisma.jobSource.findFirstOrThrow({ where: { createdBy: owner } });
+      const status = await appPrisma.jobStatus.findFirstOrThrow({
+        where: { value: opts.statusValue ?? "draft" },
+      });
+      const opp = await createOpportunityFromJobForm(appPrisma, owner, {
+        title: title.id,
+        company: company.id,
+        location: location.id,
+        type: "FT",
+        source: source.id,
+        status: status.id,
+        dueDate: new Date(),
+        jobDescription: opts.description,
+        salaryRange: opts.salaryRange,
+        workplaceType: opts.workplaceType,
+        applied: opts.statusValue === "applied" || opts.statusValue === "interview",
+      });
+      if (opts.archived) {
+        await appPrisma.jobOpportunity.update({
+          where: { id: opp.id },
+          data: { archivedAt: new Date() },
+        });
+      }
+      return opp;
+    };
+
+    const longDesc = "Distributed systems Go Redis Kafka. ".repeat(120); // > 2400 chars
+    const jobA = await makeOpp({
+      company: "ByteDance",
+      title: "Backend Engineer",
+      statusValue: "interview",
+      salaryRange: "35k-50k",
+      workplaceType: "Hybrid",
+      description: `JD-A ${longDesc}`,
+    });
+    const jobB = await makeOpp({
+      company: "Alibaba",
+      title: "Frontend Engineer",
+      statusValue: "draft",
+      salaryRange: "30k-45k",
+      workplaceType: "On-site",
+      description: `JD-B ${longDesc}`,
+    });
+    const jobC = await makeOpp({
+      company: "ByteDance",
+      title: "Data Engineer",
+      statusValue: "applied",
+      salaryRange: "28k-40k",
+      workplaceType: "Remote",
+      description: "Short JD-C",
+    });
+    const archivedJob = await makeOpp({
+      company: "SecretCo",
+      title: "Archived Role",
+      statusValue: "draft",
+      description: "Should never appear",
+      archived: true,
+    });
+    const otherJob = await makeOpp({
+      ownerId: otherUserId,
+      company: "OtherCo",
+      title: "Other User Role",
+      description: "Private to other user",
+    });
+
+    // Attach a completed FAST_SCREENING MatchAnalysis to jobA.
+    const oppRow = await appPrisma.jobOpportunity.findUniqueOrThrow({
+      where: { id: jobA.id },
+      select: { currentJdVersionId: true },
+    });
+    const jdParse = await appPrisma.jobDescriptionParse.create({
+      data: {
+        jobDescriptionVersionId: oppRow.currentJdVersionId!,
+        parserVersion: "v1",
+        schemaVersion: "1",
+        parseStatus: "COMPLETED",
+        inputHash: "parse-hash-a",
+        structuredData: "{}",
+      },
+    });
+    const analysis = await appPrisma.matchAnalysis.create({
+      data: {
+        userId,
+        jobOpportunityId: jobA.id,
+        jobDescriptionParseId: jdParse.id,
+        analysisType: "FAST_SCREENING",
+        inputHash: "hash-a",
+        analysisSchemaVersion: "1",
+        status: "COMPLETED",
+        completedAt: new Date(),
+      },
+    });
+    await appPrisma.fastScreeningDetail.create({
+      data: {
+        matchAnalysisId: analysis.id,
+        verdict: "PASS",
+        inputSnapshot: "{}",
+        reasons: JSON.stringify(["Strong Go backend match", "Relevant distributed systems experience"]),
+      },
+    });
+
+    // 1) Query filter
+    const byQuery = await jobs.listJobsForAgent(userId, { query: "ByteDance" });
+    expect(byQuery.status).toBe("ok");
+    if (byQuery.status === "ok") {
+      expect(byQuery.total).toBe(2);
+      expect(byQuery.jobs.map((j) => j.id).sort()).toEqual([jobA.id, jobC.id].sort());
+      const aSummary = byQuery.jobs.find((j) => j.id === jobA.id)!;
+      expect(aSummary.salaryRange).toBe("35k-50k");
+      expect(aSummary.workplaceType).toBe("Hybrid");
+      expect(aSummary.latestMatch).toMatchObject({
+        analysisType: "fast_screening",
+        verdict: "PASS",
+        isStale: false,
+      });
+      // list_jobs omits verbose summary prose to stay compact
+      expect(aSummary.latestMatch?.summary).toBeUndefined();
+    }
+
+    // 2) Status filter + archived guard
+    const byStatus = await jobs.listJobsForAgent(userId, { status: "interview" });
+    expect(byStatus.status).toBe("ok");
+    if (byStatus.status === "ok") {
+      expect(byStatus.jobs.map((j) => j.id)).toEqual([jobA.id]);
+    }
+    const byApplied = await jobs.listJobsForAgent(userId, { status: "applied" });
+    expect(byApplied.status).toBe("ok");
+    if (byApplied.status === "ok") {
+      expect(new Set(byApplied.jobs.map((row) => row.id))).toEqual(new Set([jobA.id, jobC.id]));
+      expect(byApplied.total).toBe(2);
+    }
+    const archivedReq = await jobs.listJobsForAgent(userId, { status: "archived" });
+    expect(archivedReq).toMatchObject({ status: "ok", jobs: [], total: 0, truncated: false, hasMore: false });
+
+    // 3) Pagination (limit + offset)
+    const page1 = await jobs.listJobsForAgent(userId, { limit: 2, offset: 0 });
+    const page2 = await jobs.listJobsForAgent(userId, { limit: 2, offset: 2 });
+    expect(page1.status).toBe("ok");
+    expect(page2.status).toBe("ok");
+    if (page1.status === "ok" && page2.status === "ok") {
+      expect(page1.total).toBe(3);
+      expect(page1.jobs).toHaveLength(2);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.truncated).toBe(true);
+      expect(page2.jobs).toHaveLength(1);
+      expect(page2.offset).toBe(2);
+      expect(page2.hasMore).toBe(false);
+      expect(page2.truncated).toBe(false);
+      expect(new Set([...page1.jobs.map((j) => j.id), ...page2.jobs.map((j) => j.id)])).toEqual(
+        new Set([jobA.id, jobB.id, jobC.id]),
+      );
+    }
+
+    // 4) Single get_job includes match summary and respects includeDescription=false
+    const singleNoDesc = await jobs.getJobForAgent(userId, jobA.id, { includeDescription: false });
+    expect(singleNoDesc.status).toBe("ok");
+    if (singleNoDesc.status === "ok") {
+      expect(singleNoDesc.job.jobDescription).toBe("");
+      expect(singleNoDesc.job.descriptionChars).toBe(0);
+      expect(singleNoDesc.job.descriptionTruncated).toBe(true);
+      expect(singleNoDesc.job.latestMatch?.verdict).toBe("PASS");
+      expect(singleNoDesc.job.latestMatch?.summary).toContain("Strong Go backend match");
+    }
+
+    // 5) Batch getJobsForAgent bounds JD per job and hides archived / other-user jobs
+    const batch = await jobs.getJobsForAgent(userId, [
+      jobA.id,
+      jobB.id,
+      archivedJob.id,
+      otherJob.id,
+      jobA.id, // duplicate deduped
+    ]);
+    expect(batch.status).toBe("ok_batch");
+    if (batch.status === "ok_batch") {
+      expect(batch.jobs.map((j) => j.id)).toEqual([jobA.id, jobB.id]);
+      expect(batch.missingJobIds).toEqual([archivedJob.id, otherJob.id]);
+      expect(batch.jobs[0].descriptionChars).toBe(jobs.AGENT_JOB_BATCH_DESCRIPTION_MAX_CHARS);
+      expect(batch.jobs[0].descriptionTruncated).toBe(true);
+      expect(batch.jobs[0].latestMatch?.summary).toContain("Strong Go backend match");
+      expect(batch.jobs[1].salaryRange).toBe("30k-45k");
+    }
+  });
+
+  it("filters and paginates legacy jobs beyond the first 40 with clamped inputs", async () => {
+    const interview = await createLegacyJob(userId, "Legacy Backend", "Legacy Acme", {
+      statusValue: "interview",
+      applied: true,
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+    });
+    await createLegacyJob(userId, "Legacy Frontend", "Legacy Other", {
+      statusValue: "draft",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+
+    const byQuery = await jobs.listJobsForAgent(userId, { query: "Legacy Acme" });
+    expect(byQuery.status).toBe("ok");
+    if (byQuery.status === "ok") {
+      expect(byQuery.total).toBe(1);
+      expect(byQuery.jobs.map((row) => row.id)).toEqual([interview.id]);
+    }
+
+    const byStatus = await jobs.listJobsForAgent(userId, { status: "interview" });
+    expect(byStatus.status).toBe("ok");
+    if (byStatus.status === "ok") {
+      expect(byStatus.jobs.map((row) => row.id)).toEqual([interview.id]);
+    }
+
+    const byApplied = await jobs.listJobsForAgent(userId, { status: "applied" });
+    expect(byApplied.status).toBe("ok");
+    if (byApplied.status === "ok") {
+      expect(byApplied.jobs.map((row) => row.id)).toEqual([interview.id]);
+      expect(byApplied.total).toBe(1);
+    }
+
+    for (const status of ["archived", "dismissed", "transferred"]) {
+      const rejected = await jobs.listJobsForAgent(userId, { status });
+      expect(rejected).toMatchObject({
+        status: "ok",
+        jobs: [],
+        total: 0,
+        truncated: false,
+        hasMore: false,
+      });
+    }
+
+    const draftStatus = await appPrisma.jobStatus.findFirstOrThrow({ where: { value: "draft" } });
+    const pageTitle = await appPrisma.jobTitle.create({
+      data: { label: "Paged Role", value: `paged-role-${randomUUID()}`, createdBy: userId },
+    });
+    const pageCompany = await appPrisma.company.create({
+      data: { label: "PageCo", value: `pageco-${randomUUID()}`, createdBy: userId },
+    });
+    await appPrisma.job.createMany({
+      data: Array.from({ length: 45 }, (_, index) => ({
+        userId,
+        description: `Paged Role description ${index}`,
+        jobType: "FT",
+        createdAt: new Date(Date.UTC(2026, 0, 10, 0, index)),
+        statusId: draftStatus.id,
+        jobTitleId: pageTitle.id,
+        companyId: pageCompany.id,
+      })),
+    });
+
+    const firstPage = await jobs.listJobsForAgent(userId, { query: "PageCo" });
+    expect(firstPage.status).toBe("ok");
+    if (firstPage.status !== "ok") return;
+    expect(firstPage.jobs).toHaveLength(40);
+    expect(firstPage).toMatchObject({
+      total: 45,
+      offset: 0,
+      truncated: true,
+      hasMore: true,
+    });
+
+    const secondPage = await jobs.listJobsForAgent(userId, {
+      query: "PageCo",
+      limit: 10,
+      offset: 40,
+    });
+    expect(secondPage.status).toBe("ok");
+    if (secondPage.status !== "ok") return;
+    expect(secondPage.jobs).toHaveLength(5);
+    expect(secondPage).toMatchObject({
+      total: 45,
+      offset: 40,
+      truncated: false,
+      hasMore: false,
+    });
+    const firstIds = new Set(firstPage.jobs.map((row) => row.id));
+    expect(secondPage.jobs.some((row) => firstIds.has(row.id))).toBe(false);
+
+    const clamped = await jobs.listJobsForAgent(userId, {
+      query: "PageCo",
+      limit: 500,
+      offset: -4,
+    });
+    expect(clamped.status).toBe("ok");
+    if (clamped.status === "ok") {
+      expect(clamped.jobs).toHaveLength(40);
+      expect(clamped.offset).toBe(0);
+    }
+
+    const minimumPage = await jobs.listJobsForAgent(userId, {
+      query: "PageCo",
+      limit: 0,
+      offset: 40,
+    });
+    expect(minimumPage.status).toBe("ok");
+    if (minimumPage.status === "ok") {
+      expect(minimumPage.jobs).toHaveLength(1);
+      expect(minimumPage.offset).toBe(40);
+    }
   });
 });
 

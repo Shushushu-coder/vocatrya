@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
 import { AGENT_ROLE_TOOL_ALLOWLIST } from "@/lib/agent/agentRoles";
 import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
 import {
+  buildLayer1RouterPrompt,
   evaluateLayer0Route,
   parseLayer1RouteDecision,
   buildStepHandoffPayload,
@@ -180,6 +181,20 @@ describe("Unified Multi-Agent D01 — Layer 0 & Layer 1 Router", () => {
     });
     expect(fallback.steps).toHaveLength(1);
     expect(fallback.steps[0].role).toBe("reflect");
+  });
+
+  it("guides cold-start Layer 1 routing to match reflect for structured expression and reflection frameworks before falling back to pilot", () => {
+    const prompt = buildLayer1RouterPrompt({
+      activeRole: null,
+      hasHistory: false,
+      messages: [],
+      userText: "我说话想要一些结构感，STAR、STAR-R、What-So What-Now What、PREP 具体怎么应用？",
+    });
+    expect(prompt).toContain("structured expression & communication coaching");
+    expect(prompt).toContain("STAR, STAR-R, PREP");
+    expect(prompt).toContain("reflection frameworks");
+    expect(prompt).toContain("pick the best-fit role");
+    expect(prompt).toContain("fall back to pilot only if truly neutral/ambiguous");
   });
 });
 

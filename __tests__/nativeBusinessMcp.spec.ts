@@ -93,6 +93,40 @@ async function createOwnedConversation(opts: {
   return { conversation: row, requestId: reqId };
 }
 
+async function createLegacyJobForNativeListTest(input: {
+  label: string;
+  company: string;
+  statusValue: string;
+  createdAt: Date;
+}) {
+  const status = await db.jobStatus.findFirstOrThrow({ where: { value: input.statusValue } });
+  const title = await db.jobTitle.create({
+    data: {
+      label: input.label,
+      value: `${input.label}-${randomUUID()}`,
+      createdBy: userId,
+    },
+  });
+  const company = await db.company.create({
+    data: {
+      label: input.company,
+      value: `${input.company}-${randomUUID()}`,
+      createdBy: userId,
+    },
+  });
+  return db.job.create({
+    data: {
+      userId,
+      description: `${input.label} description`,
+      jobType: 'FT',
+      createdAt: input.createdAt,
+      statusId: status.id,
+      jobTitleId: title.id,
+      companyId: company.id,
+    },
+  });
+}
+
 function makeStubReviewModel(text: string): LanguageModel {
   return {
     specificationVersion: 'v2',
@@ -223,6 +257,71 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.content[0].text).toContain('status');
+  });
+
+  it('passes list_jobs filters and pagination through the native bridge without exposing unsafe statuses', async () => {
+    const { conversation, requestId } = await createOwnedConversation();
+    await createLegacyJobForNativeListTest({
+      label: 'Native Older',
+      company: 'Native PageCo',
+      statusValue: 'interview',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    });
+    await createLegacyJobForNativeListTest({
+      label: 'Native Newer',
+      company: 'Native PageCo',
+      statusValue: 'interview',
+      createdAt: new Date('2026-01-02T00:00:00Z'),
+    });
+    await createLegacyJobForNativeListTest({
+      label: 'Native Draft',
+      company: 'Native PageCo',
+      statusValue: 'draft',
+      createdAt: new Date('2026-01-03T00:00:00Z'),
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      allowedTools: ['list_jobs'],
+    });
+    const call = (args: Record<string, unknown>) =>
+      executeNativeBusinessToolCall({
+        record: ticket,
+        name: 'list_jobs',
+        args,
+        db: db as never,
+      });
+
+    const firstPage = await call({ query: 'Native PageCo', status: 'interview', limit: 1, offset: 0 });
+    if (!firstPage.ok) throw new Error(`expected first page success: ${firstPage.error}`);
+    const firstPayload = JSON.parse(firstPage.content[0].text) as {
+      jobs: { id: string }[];
+      total: number;
+      offset: number;
+      truncated: boolean;
+      hasMore: boolean;
+    };
+    expect(firstPayload).toMatchObject({ total: 2, offset: 0, truncated: true, hasMore: true });
+    expect(firstPayload.jobs).toHaveLength(1);
+
+    const secondPage = await call({ query: 'Native PageCo', status: 'interview', limit: 1, offset: 1 });
+    if (!secondPage.ok) throw new Error(`expected second page success: ${secondPage.error}`);
+    const secondPayload = JSON.parse(secondPage.content[0].text) as {
+      jobs: { id: string }[];
+      total: number;
+      offset: number;
+      truncated: boolean;
+      hasMore: boolean;
+    };
+    expect(secondPayload).toMatchObject({ total: 2, offset: 1, truncated: false, hasMore: false });
+    expect(secondPayload.jobs).toHaveLength(1);
+    expect(secondPayload.jobs[0]?.id).not.toBe(firstPayload.jobs[0]?.id);
+
+    expect(await call({ status: 'archived' })).toMatchObject({ ok: false });
+    expect(await call({ status: 'dismissed' })).toMatchObject({ ok: false });
+    expect(await call({ limit: 41 })).toMatchObject({ ok: false });
+    expect(await call({ offset: -1 })).toMatchObject({ ok: false });
   });
 
   it('denies calls outside the allowlist, on wrong role, after lease loss, and on foreign conversations', async () => {

@@ -29,12 +29,28 @@ export function ListJobsResult({ output }: { output: AgentListJobsResult }) {
 }
 
 export function GetJobResult({ output }: { output: AgentGetJobResult }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   if (output.status === "unavailable") {
     return <p className="text-sm">{t("agent.jobsUnavailable", { reason: output.reason })}</p>;
   }
   if (output.status === "no_job") {
     return <p className="text-sm">{t("agent.noJobOpen")}</p>;
+  }
+  if (output.status === "ok_batch") {
+    return (
+      <div className="text-sm">
+        <p>{t("agent.listedJobs", { count: formatNumber(output.jobs.length) })}</p>
+        {output.jobs.length > 0 ? (
+          <ul className="mt-2 space-y-1">
+            {output.jobs.map((job) => (
+              <li key={job.id}>
+                {[job.title, job.company, job.status].filter(Boolean).join(" · ") || job.id}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
   }
   const company = output.job.company ? t("agent.atCompany", { company: output.job.company }) : "";
   return (
