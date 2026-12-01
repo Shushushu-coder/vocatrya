@@ -106,10 +106,10 @@ describe("buildPersonalInfoText", () => {
 });
 
 describe("buildBasicsSectionText", () => {
-  it("joins bare trimmed values without labels", () => {
+  it("joins labeled trimmed values so pasted rows stay self-explanatory", () => {
     expect(
       buildBasicsSectionText({ fullName: "Lin Mu", email: "lin@example.com" }),
-    ).toBe("Lin Mu\nlin@example.com");
+    ).toBe("姓名：Lin Mu\n邮箱：lin@example.com");
     expect(buildBasicsSectionText(null)).toBe("");
   });
 });

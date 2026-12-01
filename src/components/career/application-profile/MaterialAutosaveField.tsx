@@ -1,10 +1,11 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { useStructuredField } from "@/lib/inputPreferences";
+import { reportFieldDirty, clearFieldDirty } from "./unsavedRegistry";
 
 const AUTOSAVE_DEBOUNCE_MS = 700;
 const SAVED_STATUS_MS = 1600;
@@ -196,6 +197,18 @@ function useAutosave<T>({
     const gate = committableRef.current;
     return !gate || gate(normalizeRef.current(draftRef.current));
   }, []);
+
+  // Report unsaved-input state to the workspace registry so a refresh arms
+  // the beforeunload guard instead of silently discarding blocked/failed
+  // drafts (same contract as ApplicationProfileField).
+  const registryKey = useId();
+  useEffect(() => {
+    reportFieldDirty(
+      registryKey,
+      normalizeRef.current(draft) !== committed,
+    );
+    return () => clearFieldDirty(registryKey);
+  }, [draft, committed, registryKey]);
 
   const markValidationBlocked = useCallback(() => {
     setValidationBlocked(true);
@@ -521,5 +534,89 @@ export function MaterialCurrentCheckbox({
         <SaveStatusChip status={status} onRetry={commitNow} testId={testId} />
       </div>
     </div>
+  );
+}
+
+/** Numeric autosave input for float detail fields (e.g. GPA).
+ *  Validates on blur/Enter: rejects values that do not parse as a finite
+ *  number (e.g. "4.05/5") and shows a format hint instead of a silent
+ *  server failure. */
+export function MaterialFloatField({
+  label,
+  committed,
+  onSave,
+  testId,
+}: TextFieldProps) {
+  const { t } = useI18n();
+  const isValidFloat = (v: string) =>
+    v.trim() === "" || Number.isFinite(Number(v.trim()));
+  const {
+    draft,
+    status,
+    change,
+    draftOnly,
+    commitNow,
+    validationBlocked,
+    markValidationBlocked,
+    isCommittable,
+  } = useAutosave<string>({
+    committed,
+    onSave,
+    normalize: (v) => v.trim(),
+    committable: isValidFloat,
+  });
+  const composingRef = useRef(false);
+  const structured = useStructuredField({
+    canLeave: isCommittable,
+    onLeaveBlocked: markValidationBlocked,
+  });
+
+  function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+    if ((e.nativeEvent as InputEvent).isComposing) {
+      draftOnly(e.target.value);
+      return;
+    }
+    change(e.target.value);
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229)
+      return;
+    if (structured.bind.onKeyDown(e)) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.currentTarget.blur();
+    }
+  }
+
+  return (
+    <FieldShell label={label} status={status} onRetry={commitNow} testId={testId}>
+      <Input
+        {...structured.bind}
+        aria-label={label}
+        className="h-8"
+        value={draft}
+        onChange={handleChange}
+        onBlur={(e) => {
+          structured.bind.onBlur(e);
+          commitNow();
+        }}
+        onKeyDown={handleKeyDown}
+        onCompositionStart={() => {
+          composingRef.current = true;
+          draftOnly(draft);
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+          commitNow();
+        }}
+        data-testid={testId ? `${testId}-input` : undefined}
+      />
+      {validationBlocked && (
+        <div className="text-xs text-destructive" data-testid={testId ? `${testId}-hint` : undefined}>
+          {t("applicationProfile.errorMustBeNumber")}
+        </div>
+      )}
+    </FieldShell>
   );
 }

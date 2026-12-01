@@ -393,6 +393,18 @@ export async function archiveApplicationMaterial(id: string): Promise<ActionResu
   }
 }
 
+export async function unarchiveApplicationMaterial(id: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertCareerDataWritable(prisma as never);
+    const data = await materialService(user.id).unarchive(id);
+    revalidatePath(APPLICATION_PATH);
+    return { success: true, data: { id: data.id } };
+  } catch (error) {
+    return handleError(error, "Failed to restore material.");
+  }
+}
+
 export async function addApplicationMaterialEvidence(input: {
   materialItemId: string;
   content: string;

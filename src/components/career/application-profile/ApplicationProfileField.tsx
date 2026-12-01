@@ -1,11 +1,19 @@
 "use client";
 import { ProfileCopyButton } from "./ProfileCopyButton";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useI18n } from "@/i18n";
 import { toastError, toastSuccess } from "@/lib/toast";
 import { useStructuredField } from "@/lib/inputPreferences";
+import { reportFieldDirty, clearFieldDirty } from "./unsavedRegistry";
 
 type ApplicationProfileFieldProps = {
   label: string;
@@ -20,6 +28,15 @@ type ApplicationProfileFieldProps = {
    */
   onSave?: (value: string | null) => Promise<boolean>;
   validate?: (value: string) => boolean;
+  /** Shown below the input when validate returns false. Falls back to the
+   *  generic "请输入有效内容" key when omitted. */
+  validationMessage?: string;
+  /** Render a dropdown instead of free text (closed enums like gender). The
+   *  first entry is always the empty/clear choice; values outside the list
+   *  (legacy rows) are appended so existing data stays visible. */
+  options?: readonly string[];
+  /** Native input type override (e.g. "date" for ISO-date validated fields). */
+  inputType?: string;
   revealSlot?: React.ReactNode;
   editSlot?: React.ReactNode;
   testId?: string;
@@ -38,6 +55,9 @@ export function ApplicationProfileField({
   onCopyValue,
   onSave,
   validate,
+  validationMessage,
+  options,
+  inputType,
   revealSlot,
   editSlot,
   testId,
@@ -91,6 +111,18 @@ export function ApplicationProfileField({
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
     };
   }, []);
+
+  // Report unsaved-input state to the workspace registry: any divergence
+  // between the visible draft and the server-confirmed value (pending
+  // debounce, validation-blocked, save failure, in-flight) arms the
+  // beforeunload guard so a refresh never silently discards input.
+  const registryKey = useId();
+  const dirtyKey = testId ?? registryKey;
+  useEffect(() => {
+    if (!editable) return;
+    reportFieldDirty(dirtyKey, draft.trim() !== committed);
+    return () => clearFieldDirty(dirtyKey);
+  }, [draft, committed, editable, dirtyKey]);
 
   // Snap the visible draft to the stored value when it only differs by
   // whitespace (e.g. clearing a field shows "" instead of leftover spaces);
@@ -256,31 +288,73 @@ export function ApplicationProfileField({
       <div className="text-sm text-foreground">
         {editable ? (
           <>
-            <Input
-              {...structured.bind}
-              aria-label={label}
-              value={draft}
-              placeholder={emptyText ?? t("applicationProfile.emptyValue")}
-              onChange={handleChange}
-              onBlur={(e) => {
-                structured.bind.onBlur(e);
-                handleBlur();
-              }}
-              onKeyDown={(e) => {
-                if (composingRef.current) return;
-                if (!structured.bind.onKeyDown(e)) handleKeyDown(e);
-              }}
-              onCompositionStart={() => {
-                composingRef.current = true;
-                if (debounceRef.current) clearTimeout(debounceRef.current);
-              }}
-              onCompositionEnd={handleCompositionEnd}
-              className="h-8"
-              data-testid={testId ? `${testId}-input` : undefined}
-            />
+            {options ? (
+              <Select
+                value={
+                  draft === ""
+                    ? "__empty__"
+                    : draft
+                }
+                onValueChange={(v) => {
+                  const next = v === "__empty__" ? "" : v;
+                  draftRef.current = next;
+                  setDraft(next);
+                  setValidationBlocked(false);
+                  if (debounceRef.current) clearTimeout(debounceRef.current);
+                  void commit();
+                }}
+              >
+                <SelectTrigger
+                  className="h-8"
+                  aria-label={label}
+                  data-testid={testId ? `${testId}-input` : undefined}
+                >
+                  <SelectValue placeholder={emptyText ?? t("applicationProfile.emptyValue")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__empty__">
+                    {emptyText ?? t("applicationProfile.emptyValue")}
+                  </SelectItem>
+                  {options.map((opt) => (
+                    <SelectItem key={opt} value={opt}>
+                      {opt}
+                    </SelectItem>
+                  ))}
+                  {/* Legacy rows may hold values outside the closed enum;
+                      keep them visible instead of blanking the field. */}
+                  {draft !== "" && !options.includes(draft) && (
+                    <SelectItem value={draft}>{draft}</SelectItem>
+                  )}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                {...structured.bind}
+                type={inputType}
+                aria-label={label}
+                value={draft}
+                placeholder={emptyText ?? t("applicationProfile.emptyValue")}
+                onChange={handleChange}
+                onBlur={(e) => {
+                  structured.bind.onBlur(e);
+                  handleBlur();
+                }}
+                onKeyDown={(e) => {
+                  if (composingRef.current) return;
+                  if (!structured.bind.onKeyDown(e)) handleKeyDown(e);
+                }}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                  if (debounceRef.current) clearTimeout(debounceRef.current);
+                }}
+                onCompositionEnd={handleCompositionEnd}
+                className="h-8"
+                data-testid={testId ? `${testId}-input` : undefined}
+              />
+            )}
             {validationBlocked && (
               <div role="alert" className="text-xs text-destructive">
-                {t("inputPrefs.invalidField")}
+                {validationMessage ?? t("inputPrefs.invalidField")}
               </div>
             )}
           </>

@@ -10,7 +10,13 @@ import {
   assertPoliticalStatus,
   assertBirthDate,
   assertPhoneCountryCode,
+  CANDIDATE_GENDER,
+  CANDIDATE_POLITICAL_STATUS,
 } from "@/lib/career/candidateProfileValidation";
+import {
+  hasDirtyFields,
+  subscribeDirtyFields,
+} from "./unsavedRegistry";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -114,6 +120,16 @@ const PROFILE_VALIDATORS: Record<string, (value: string) => unknown> = {
   phoneCountryCode: assertPhoneCountryCode,
 };
 
+// CP-EDIT: per-field hint shown when validate returns false. Keys must match
+// PROFILE_VALIDATORS; fields without an entry fall back to the generic message.
+const PROFILE_VALIDATION_HINT_KEYS: Partial<Record<string, string>> = {
+  email: "applicationProfile.fieldEmailHint",
+  phone: "applicationProfile.fieldPhoneHint",
+  gender: "applicationProfile.fieldGenderHint",
+  politicalStatus: "applicationProfile.fieldPoliticalStatusHint",
+  birthDate: "applicationProfile.fieldBirthDateHint",
+};
+
 function validProfileField(key: string, value: string) {
   try {
     PROFILE_VALIDATORS[key]?.(value);
@@ -125,30 +141,45 @@ function validProfileField(key: string, value: string) {
 
 const DEFAULT_VISIBILITY = normalizeTabVisibility(undefined);
 
-// CP-EDIT: the personal-info rows in display order; each row writes exactly
-// its own key through `saveProfileField`, never a whole-profile form.
-const PROFILE_FIELD_KEYS = [
-  "fullName",
-  "email",
-  "phone",
-  "address",
-  "gender",
-  "birthDate",
-  "ethnicity",
-  "politicalStatus",
-  "nativePlace",
-  "householdRegistration",
-  "countryOrRegion",
-  "currentCity",
-  "homeCity",
-  "homeAddress",
-  "phoneCountryCode",
-  "wechatId",
-  "qqNumber",
-  "linksData",
+// CP-EDIT: the personal-info rows grouped by purpose; each row writes
+// exactly its own key through `saveProfileField`, never a whole-profile
+// form. phoneCountryCode sits next to phone (they are filled together in
+// 网申 forms), and closed enums render as dropdowns instead of free text.
+const PROFILE_FIELD_GROUPS = [
+  {
+    labelKey: "applicationProfile.groupBasic",
+    keys: [
+      "fullName",
+      "gender",
+      "birthDate",
+      "ethnicity",
+      "politicalStatus",
+      "nativePlace",
+    ],
+  },
+  {
+    labelKey: "applicationProfile.groupContact",
+    keys: ["email", "phone", "phoneCountryCode", "wechatId", "qqNumber", "linksData"],
+  },
+  {
+    labelKey: "applicationProfile.groupAddress",
+    keys: [
+      "address",
+      "householdRegistration",
+      "countryOrRegion",
+      "currentCity",
+      "homeCity",
+      "homeAddress",
+    ],
+  },
 ] as const;
 
-type ProfileFieldKey = (typeof PROFILE_FIELD_KEYS)[number];
+const PROFILE_FIELD_KEYS = PROFILE_FIELD_GROUPS.flatMap(
+  (g) => g.keys,
+) as readonly string[];
+
+type ProfileFieldKey =
+  (typeof PROFILE_FIELD_GROUPS)[number]["keys"][number];
 
 // CP-COPY: on-demand 网申汇总 selection. `preference` never reaches the UI
 // (the workspace always passes null), so only these four rendered sections
@@ -186,10 +217,20 @@ export function ApplicationProfileWorkspace() {
     ]);
     if (p.success) setProfile((p.data as Profile | null) ?? null);
     else toastError(t("applicationProfile.loadFailed"));
-    if (mats.success)
-      setMaterials(
-        ((mats.data as MaterialItem[] | null) ?? []) as MaterialItem[],
-      );
+    if (mats.success) {
+      // Display order is frozen to creation time (newest first), never to
+      // update time: the server orders by updatedAt, which made a card jump
+      // to the top of the list after every autosave while the user was
+      // still editing it. createdAt ordering is stable across edits.
+      const rows = ((mats.data as MaterialItem[] | null) ?? []) as MaterialItem[];
+      rows.sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (ta !== tb) return tb - ta;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+      setMaterials(rows);
+    }
     if (visibility.success && visibility.data) {
       setTabVisibility(normalizeTabVisibility(visibility.data));
     }
@@ -198,6 +239,34 @@ export function ApplicationProfileWorkspace() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Arm a beforeunload guard while any field in the workspace holds input
+  // that never landed (validation-blocked, save-failed or mid-debounce):
+  // without it a refresh silently reverted those drafts to the last saved
+  // value with no warning.
+  useEffect(() => {
+    let armed = false;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    const sync = () => {
+      const dirty = hasDirtyFields();
+      if (dirty && !armed) {
+        window.addEventListener("beforeunload", handler);
+        armed = true;
+      } else if (!dirty && armed) {
+        window.removeEventListener("beforeunload", handler);
+        armed = false;
+      }
+    };
+    const unsubscribe = subscribeDirtyFields(sync);
+    sync();
+    return () => {
+      unsubscribe();
+      if (armed) window.removeEventListener("beforeunload", handler);
+    };
+  }, []);
 
   // Clamp the active tab when a hidden-tab preference arrives (or changes):
   // a tab that is not visible can never stay selected.
@@ -371,18 +440,49 @@ export function ApplicationProfileWorkspace() {
               )}
             </CardHeader>
             <CardContent>
-              <div className="flex flex-col divide-y">
-                {PROFILE_FIELD_KEYS.map((key) => (
-                  <ApplicationProfileField
-                    key={key}
-                    testId={`profile-field-${key}`}
-                    label={t(
-                      `applicationProfile.field${key.charAt(0).toUpperCase()}${key.slice(1)}`,
-                    )}
-                    value={profile?.[key]}
-                    validate={(value) => validProfileField(key, value)}
-                    onSave={(v) => saveProfileField(key, v)}
-                  />
+              <div className="flex flex-col">
+                {PROFILE_FIELD_GROUPS.map((group, gi) => (
+                  <div
+                    key={group.labelKey}
+                    className={
+                      gi === 0
+                        ? "flex flex-col divide-y"
+                        : "mt-3 flex flex-col divide-y border-t pt-2"
+                    }
+                  >
+                    <div className="pt-1 text-xs font-medium text-muted-foreground">
+                      {t(group.labelKey)}
+                    </div>
+                    {group.keys.map((key) => {
+                      const hintKey = PROFILE_VALIDATION_HINT_KEYS[key];
+                      return (
+                        <ApplicationProfileField
+                          key={key}
+                          testId={`profile-field-${key}`}
+                          label={t(
+                            `applicationProfile.field${key.charAt(0).toUpperCase()}${key.slice(1)}`,
+                          )}
+                          value={profile?.[key]}
+                          validate={(value) => validProfileField(key, value)}
+                          validationMessage={hintKey ? t(hintKey) : undefined}
+                          options={
+                            key === "gender"
+                              ? CANDIDATE_GENDER
+                              : key === "politicalStatus"
+                                ? CANDIDATE_POLITICAL_STATUS
+                                : undefined
+                          }
+                          inputType={key === "birthDate" ? "date" : undefined}
+                          helper={
+                            key === "linksData"
+                              ? t("applicationProfile.linksDataHelper")
+                              : undefined
+                          }
+                          onSave={(v) => saveProfileField(key, v)}
+                        />
+                      );
+                    })}
+                  </div>
                 ))}
                 {/* Derived education summary (§4): read-only, assembled at
                     read time from explicit obtained facts only. */}
@@ -398,10 +498,15 @@ export function ApplicationProfileWorkspace() {
                     {t("applicationProfile.fieldSchoolCity")}：
                     {derived.schoolCity ?? t("applicationProfile.derivedUnknown")}
                   </div>
-                  <div className="text-sm">
-                    {t("applicationProfile.fieldGraduationCohort")}：
-                    {derived.graduationCohort ?? t("applicationProfile.derivedUnknown")}
-                  </div>
+                  {/* When nothing can be derived, the editable fallback field
+                      below owns the cohort answer — repeating 尚未确认 here
+                      next to an identical label was pure confusion. */}
+                  {derived.cohortSource === "derived" && (
+                    <div className="text-sm">
+                      {t("applicationProfile.fieldGraduationCohort")}：
+                      {derived.graduationCohort ?? t("applicationProfile.derivedUnknown")}
+                    </div>
+                  )}
                   {derived.inProgressDegree && (
                     <div className="text-xs text-muted-foreground">
                       {t("applicationProfile.derivedInProgress")}：

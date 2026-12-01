@@ -199,6 +199,15 @@ export class CareerMaterialService {
     });
   }
 
+  async unarchive(id: string) {
+    await this.gate();
+    const item = await this.requireOwned(id);
+    return this.db.careerMaterialItem.update({
+      where: { id: item.id },
+      data: { archivedAt: null },
+    });
+  }
+
   async confirm(id: string) {
     await this.gate();
     const item = await this.requireOwned(id);

@@ -27,7 +27,14 @@ export type MaterialLike = {
   publicationDetail?: { venue?: string | null } | null;
   competitionDetail?: { organizer?: string | null } | null;
   campusActivityDetail?: { organizationName?: string | null; roleTitle?: string | null } | null;
-  educationDetail?: { institution?: string | null; degree?: string | null; fieldOfStudy?: string | null } | null;
+  educationDetail?: {
+    institution?: string | null;
+    degree?: string | null;
+    fieldOfStudy?: string | null;
+    gpaValue?: number | null;
+    gpaScale?: number | null;
+    rankText?: string | null;
+  } | null;
   awardDetail?: { issuer?: string | null } | null;
   skillDetail?: {
     skillName?: string | null;
@@ -50,7 +57,7 @@ function formatDateRange(
     return date.toISOString().slice(0, 10);
   };
   const s = start ? fmt(start) : null;
-  const e = isCurrent ? "Present" : end ? fmt(end) : null;
+  const e = isCurrent ? "至今" : end ? fmt(end) : null;
   if (s && e) return `${s} - ${e}`;
   if (s) return s;
   if (e) return e;
@@ -106,11 +113,30 @@ function materialOrgRole(item: MaterialLike): string | null {
  */
 export function buildMaterialItemText(item: MaterialLike): string {
   const lines: string[] = [];
-  if (item.title) lines.push(item.title.trim());
+  // Skill records keep title mirrored to the skill name; printing both the
+  // title line and the org/role line pasted the same word twice. When they
+  // match, the skill line below (which may carry proficiency) owns it.
+  const skillName = item.skillDetail?.tag?.label ?? item.skillDetail?.skillName;
+  const titleIsSkillName =
+    skillName?.trim() && skillName.trim() === item.title?.trim();
+  if (item.title && !titleIsSkillName) lines.push(item.title.trim());
   const orgRole = materialOrgRole(item);
   if (orgRole) lines.push(orgRole);
   if (item.projectDetail?.techStack?.trim()) {
     lines.push(`技术栈：${item.projectDetail.techStack.trim()}`);
+  }
+  // Education records carry structured GPA/rank columns that 网申 forms ask
+  // for explicitly; surface them so the copy is field-complete.
+  const edu = item.educationDetail;
+  if (edu) {
+    const gpa =
+      edu.gpaValue !== null && edu.gpaValue !== undefined && Number.isFinite(edu.gpaValue)
+        ? edu.gpaScale !== null && edu.gpaScale !== undefined && Number.isFinite(edu.gpaScale)
+          ? `GPA：${edu.gpaValue}/${edu.gpaScale}`
+          : `GPA：${edu.gpaValue}`
+        : null;
+    if (gpa) lines.push(gpa);
+    if (edu.rankText?.trim()) lines.push(`排名：${edu.rankText.trim()}`);
   }
   const range = formatDateRange(item.startDate, item.endDate, item.isCurrent);
   if (range) lines.push(range);
@@ -172,12 +198,14 @@ export type PersonalInfoLike = Partial<
   Record<(typeof PERSONAL_INFO_COPY_FIELDS)[number]["key"], string | null>
 > | null;
 
-/** Bare values in whitelist order — the 基本资料 block body of the projection. */
+/**
+ * Labeled values in whitelist order — the 基本资料 block body of the
+ * projection. Bare values were ambiguous once pasted (`张三` / an email / a
+ * gender on consecutive lines with no indication of which is which), so the
+ * section uses the same `label：value` shape as the personal-info group copy.
+ */
 export function buildBasicsSectionText(profile: PersonalInfoLike): string {
-  if (!profile) return "";
-  return PERSONAL_INFO_COPY_FIELDS.map(({ key }) => profile[key]?.trim())
-    .filter((v): v is string => !!v)
-    .join("\n");
+  return buildPersonalInfoText(profile);
 }
 
 /**

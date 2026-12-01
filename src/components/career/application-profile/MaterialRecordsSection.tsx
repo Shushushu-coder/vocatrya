@@ -12,6 +12,7 @@ import {
 } from "@/lib/career/applicationCopy";
 import {
   archiveApplicationMaterial,
+  unarchiveApplicationMaterial,
   addApplicationMaterialEvidence,
   createApplicationMaterial,
   updateApplicationMaterial,
@@ -19,6 +20,7 @@ import {
 import {
   MaterialCurrentCheckbox,
   MaterialDateField,
+  MaterialFloatField,
   MaterialNotesField,
   MaterialTextField,
 } from "./MaterialAutosaveField";
@@ -43,6 +45,7 @@ export type MaterialItem = MaterialLike & {
   type: string;
   title: string;
   notes?: string | null;
+  createdAt?: string | Date | null;
 };
 
 type MaterialFormState = {
@@ -77,6 +80,45 @@ const EMPTY_MATERIAL_FORM: MaterialFormState = {
   rankText: "",
 };
 
+/**
+ * Create-form org/role inputs per type. The two generic inputs are reused as
+ * different semantic slots per type (see detailForSubmit); a slot set to
+ * undefined is HIDDEN because the type's detail mapping would silently drop
+ * it (AWARD role, SKILL organization, CERTIFICATION role were all discarded
+ * before — users typed into a box whose content went nowhere).
+ */
+const CREATE_ORG_ROLE_SLOTS: Record<
+  string,
+  { org?: string; role?: string }
+> = {
+  INTERNSHIP: { org: "materialOrganization", role: "materialRole" },
+  PROJECT: { org: "materialOrganization", role: "materialRole" },
+  CAMPUS_ACTIVITY: { org: "materialOrganization", role: "materialRole" },
+  RESEARCH: { org: "materialInstitution", role: "materialRole" },
+  PUBLICATION: { org: "materialVenue", role: "materialAuthors" },
+  COMPETITION: { org: "materialOrganizer", role: "materialResult" },
+  AWARD: { org: "materialIssuer" },
+  SKILL: { role: "materialProficiency" },
+  CERTIFICATION: { org: "materialCertOrg" },
+  // LANGUAGE uses its own dedicated labels already.
+  LANGUAGE: { org: "materialLanguageExam", role: "materialLanguageScore" },
+};
+
+/** Title placeholders per type: concrete examples beat the bare word 标题. */
+const CREATE_TITLE_PLACEHOLDER_KEYS: Record<string, string> = {
+  EDUCATION: "applicationProfile.titleExampleEducation",
+  INTERNSHIP: "applicationProfile.titleExampleInternship",
+  PROJECT: "applicationProfile.titleExampleProject",
+  RESEARCH: "applicationProfile.titleExampleResearch",
+  PUBLICATION: "applicationProfile.titleExamplePublication",
+  COMPETITION: "applicationProfile.titleExampleCompetition",
+  AWARD: "applicationProfile.titleExampleAward",
+  SKILL: "applicationProfile.titleExampleSkill",
+  CERTIFICATION: "applicationProfile.titleExampleCertification",
+  LANGUAGE: "applicationProfile.titleExampleLanguage",
+  CAMPUS_ACTIVITY: "applicationProfile.titleExampleCampus",
+};
+
 async function copyText(text: string, copiedLabel: string, failedLabel: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
@@ -86,6 +128,16 @@ async function copyText(text: string, copiedLabel: string, failedLabel: string) 
   } catch {
     toastError(failedLabel);
   }
+}
+
+function formatRangeShort(item: MaterialItem): string | null {
+  const s = toDateInput(item.startDate);
+  const e = item.isCurrent ? "…" : toDateInput(item.endDate);
+  if (s && e) return `${s} ~ ${e}`;
+  if (s) return s;
+  if (e && !item.isCurrent) return e;
+  if (item.isCurrent) return "…";
+  return null;
 }
 
 type MaterialRecordsSectionProps = {
@@ -103,10 +155,12 @@ type MaterialRecordsSectionProps = {
 };
 
 /**
- * One record tab's content: every item card edits its own fields inline and
- * each field auto-saves through a single-key patch, so a commit can never
- * clear sibling fields, undisplayed detail columns, or history. Evidence,
- * copy actions, the read-only block and the create form stay unchanged.
+ * One record tab's content. Cards are collapsed to a one-line summary by
+ * default and expand in place for editing — the edit region stays MOUNTED
+ * while collapsed (CSS-hidden only) so autosave drafts, in-flight saves and
+ * failure-retry state survive folding. The create form starts collapsed
+ * behind an explicit 新增 button and adapts its org/role inputs to the
+ * semantic slots each type actually persists.
  */
 export function MaterialRecordsSection({
   title,
@@ -123,9 +177,18 @@ export function MaterialRecordsSection({
   const [materialForm, setMaterialForm] =
     useState<MaterialFormState>(EMPTY_MATERIAL_FORM);
   const [savingMaterial, setSavingMaterial] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [formErrors, setFormErrors] = useState<
+    Partial<Record<keyof MaterialFormState, string>>
+  >({});
   const [evidenceForms, setEvidenceForms] = useState<
     Record<string, { content: string; metric: string }>
   >({});
+
+  function toggleCard(id: string) {
+    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
 
   function detailForSubmit(type: string): Record<string, unknown> {
     const org = materialForm.organization.trim() || null;
@@ -167,8 +230,27 @@ export function MaterialRecordsSection({
     return {};
   }
 
+  function validateMaterialForm(): boolean {
+    const errors: Partial<Record<keyof MaterialFormState, string>> = {};
+    if (!materialForm.title.trim()) {
+      errors.title = t("applicationProfile.errorTitleRequired");
+    }
+    if (materialType === "EDUCATION") {
+      const gpaRaw = materialForm.gpaValue.trim();
+      const scaleRaw = materialForm.gpaScale.trim();
+      if (gpaRaw && !Number.isFinite(Number(gpaRaw))) {
+        errors.gpaValue = t("applicationProfile.errorMustBeNumber");
+      }
+      if (scaleRaw && !Number.isFinite(Number(scaleRaw))) {
+        errors.gpaScale = t("applicationProfile.errorMustBeNumber");
+      }
+    }
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  }
+
   async function submitMaterial() {
-    if (!materialForm.title.trim()) return;
+    if (!validateMaterialForm()) return;
     setSavingMaterial(true);
     try {
       const payload = {
@@ -190,7 +272,15 @@ export function MaterialRecordsSection({
         return;
       }
       toastSuccess(t("applicationProfile.saveSuccess"));
+      // The new card starts expanded so the user can continue with the
+      // detail fields right away; the form clears for the next entry but
+      // stays open — initial data entry usually means several in a row.
+      const createdId = (res.data as { id?: string } | null | undefined)?.id;
+      if (createdId) {
+        setExpandedCards((prev) => ({ ...prev, [createdId]: true }));
+      }
       setMaterialForm(EMPTY_MATERIAL_FORM);
+      setFormErrors({});
       await onChanged();
     } finally {
       setSavingMaterial(false);
@@ -219,11 +309,28 @@ export function MaterialRecordsSection({
     return true;
   }
 
+  async function unarchiveMaterial(id: string) {
+    const res = await unarchiveApplicationMaterial(id);
+    if (res.success) {
+      toastSuccess(t("applicationProfile.restored"));
+      await onChanged();
+    } else {
+      toastError(t("applicationProfile.saveFailed"), undefined, {
+        sticky: true,
+      });
+    }
+  }
+
   async function archiveMaterial(id: string) {
     if (!window.confirm(t("applicationProfile.archiveConfirm"))) return;
     const res = await archiveApplicationMaterial(id);
     if (res.success) {
-      toastSuccess(t("applicationProfile.saveSuccess"));
+      toastSuccess(t("applicationProfile.archived"), undefined, {
+        action: {
+          label: t("applicationProfile.undo"),
+          onClick: () => void unarchiveMaterial(id),
+        },
+      });
       await onChanged();
     } else {
       toastError(t("applicationProfile.saveFailed"), undefined, {
@@ -291,6 +398,16 @@ export function MaterialRecordsSection({
                 },
               }))
             }
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.nativeEvent.isComposing &&
+                (evidenceForms[item.id]?.content ?? "").trim()
+              ) {
+                e.preventDefault();
+                void addEvidence(item.id);
+              }
+            }}
           />
           <div className="flex gap-1">
             <StructuredInput
@@ -305,6 +422,16 @@ export function MaterialRecordsSection({
                   },
                 }))
               }
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.nativeEvent.isComposing &&
+                  (evidenceForms[item.id]?.content ?? "").trim()
+                ) {
+                  e.preventDefault();
+                  void addEvidence(item.id);
+                }
+              }}
             />
             <Button
               size="sm"
@@ -360,16 +487,23 @@ export function MaterialRecordsSection({
     }
 
     const fieldPrefix = `material-${item.id}`;
+    const expanded = expandedCards[item.id] === true;
+    const range = formatRangeShort(item);
     return (
       <Card key={item.id} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
-        <CardHeader className="flex flex-row items-center justify-between gap-2">
-          <CardTitle className="text-sm">
-            <span className="mr-2 font-normal text-muted-foreground">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
+          <CardTitle className="flex min-w-0 items-baseline gap-2 text-sm">
+            <span className="shrink-0 font-normal text-muted-foreground">
               {t(`applicationProfile.materialType${item.type}`)}
             </span>
-            <span>{item.title}</span>
+            <span className="truncate">{item.title}</span>
+            {!expanded && range && (
+              <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                {range}
+              </span>
+            )}
           </CardTitle>
-          <div className="flex gap-1">
+          <div className="flex shrink-0 gap-1">
             <ProfileCopyButton
               label={t("applicationProfile.copyItem")}
               variant="ghost"
@@ -388,21 +522,41 @@ export function MaterialRecordsSection({
             >
               {t("applicationProfile.archiveMaterial")}
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => toggleCard(item.id)}
+              aria-expanded={expanded}
+              data-testid={`${fieldPrefix}-toggle`}
+            >
+              {expanded
+                ? t("applicationProfile.collapse")
+                : t("applicationProfile.expand")}
+            </Button>
           </div>
         </CardHeader>
-        <CardContent className="flex flex-col gap-2 text-sm">
+        {/* The edit region is never unmounted on collapse — hiding keeps
+            per-field drafts, pending debounced saves and validation state
+            alive instead of silently discarding input. */}
+        <CardContent
+          className="flex flex-col gap-2 text-sm"
+          hidden={!expanded}
+        >
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            <MaterialTextField
-              label={t("applicationProfile.materialTitle")}
-              committed={item.title?.trim() ?? ""}
-              required
-              onSave={(v) => saveMaterialPatch(item, { title: v })}
-              testId={`${fieldPrefix}-title`}
-            />
+            {item.type !== "SKILL" && (
+              <MaterialTextField
+                label={t("applicationProfile.materialTitle")}
+                committed={item.title?.trim() ?? ""}
+                required
+                onSave={(v) => saveMaterialPatch(item, { title: v })}
+                testId={`${fieldPrefix}-title`}
+              />
+            )}
             {MATERIAL_DETAIL_FIELDS[item.type].map((def) =>
               item.type === "SKILL" && def.key === "skillName" ? (
                 // Linked skill records take their name from the live Tag —
-                // the text editor must not coexist as a second source.
+                // the text editor must not coexist as a second source. The
+                // record title mirrors the skill name through the same save.
                 <SkillTagField
                   key={def.key}
                   materialId={item.id}
@@ -411,6 +565,7 @@ export function MaterialRecordsSection({
                   label={t(`applicationProfile.${def.labelKey}`)}
                   onSaveSkillName={(v) =>
                     saveMaterialPatch(item, {
+                      title: v,
                       detail: { [def.key]: detailFieldWire(def, v) },
                     })
                   }
@@ -431,6 +586,18 @@ export function MaterialRecordsSection({
                 />
               ) : def.kind === "date" ? (
                 <MaterialDateField
+                  key={def.key}
+                  label={t(`applicationProfile.${def.labelKey}`)}
+                  committed={detailFieldDraft(item, def)}
+                  onSave={(v) =>
+                    saveMaterialPatch(item, {
+                      detail: { [def.key]: detailFieldWire(def, v) },
+                    })
+                  }
+                  testId={`${fieldPrefix}-${def.key}`}
+                />
+              ) : def.kind === "float" ? (
+                <MaterialFloatField
                   key={def.key}
                   label={t(`applicationProfile.${def.labelKey}`)}
                   committed={detailFieldDraft(item, def)}
@@ -495,6 +662,18 @@ export function MaterialRecordsSection({
     );
   }
 
+  const orgRoleSlots = CREATE_ORG_ROLE_SLOTS[materialType] ?? {
+    org: "materialOrganization",
+    role: "materialRole",
+  };
+  const duplicateTitle =
+    materialForm.title.trim().length > 0 &&
+    items.some(
+      (item) =>
+        item.type === materialType &&
+        item.title?.trim() === materialForm.title.trim(),
+    );
+
   return (
     <div className="flex flex-col gap-4">
       <Card>
@@ -503,8 +682,13 @@ export function MaterialRecordsSection({
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           {items.length === 0 && (
-            <div className="text-sm text-muted-foreground">
-              {t("applicationProfile.emptySection")}
+            <div className="flex flex-col gap-1 text-sm text-muted-foreground">
+              <span>{t("applicationProfile.emptyRecords")}</span>
+              {!createOpen && (
+                <span className="text-xs">
+                  {t("applicationProfile.emptyRecordsHint")}
+                </span>
+              )}
             </div>
           )}
           {items.map(renderMaterialCard)}
@@ -550,11 +734,29 @@ export function MaterialRecordsSection({
           </CardContent>
         </Card>
       )}
+      {!createOpen ? (
+        <Button
+          variant="outline"
+          className="w-full border-dashed py-6 text-muted-foreground"
+          onClick={() => setCreateOpen(true)}
+          data-testid="open-create-form"
+        >
+          {t("applicationProfile.addRecord")}
+        </Button>
+      ) : (
       <Card {...{ [INPUT_PREF_REGION_ATTR]: true }}>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
           <CardTitle className="text-base">
             {t("applicationProfile.addMaterial")}
           </CardTitle>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setCreateOpen(false)}
+            data-testid="close-create-form"
+          >
+            {t("applicationProfile.collapse")}
+          </Button>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           <div className="flex flex-wrap gap-1">
@@ -573,14 +775,27 @@ export function MaterialRecordsSection({
             {materialType === "LANGUAGE"
               ? t("applicationProfile.materialLanguage")
               : t("applicationProfile.materialTitle")}
+            <span className="ml-0.5 text-destructive">*</span>
           </label>
           <StructuredInput
             required
-            value={materialForm.title}
-            onChange={(e) =>
-              setMaterialForm((f) => ({ ...f, title: e.target.value }))
+            placeholder={
+              CREATE_TITLE_PLACEHOLDER_KEYS[materialType]
+                ? t(CREATE_TITLE_PLACEHOLDER_KEYS[materialType])
+                : undefined
             }
+            value={materialForm.title}
+            onChange={(e) => {
+              setMaterialForm((f) => ({ ...f, title: e.target.value }));
+              if (formErrors.title)
+                setFormErrors((err) => ({ ...err, title: undefined }));
+            }}
           />
+          {formErrors.title && (
+            <p className="text-sm text-destructive-text" role="alert">
+              {formErrors.title}
+            </p>
+          )}
           {materialType === "EDUCATION" ? (
             <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
               <div className="flex flex-col gap-1">
@@ -628,10 +843,17 @@ export function MaterialRecordsSection({
                 </label>
                 <StructuredInput
                   value={materialForm.gpaValue}
-                  onChange={(e) =>
-                    setMaterialForm((f) => ({ ...f, gpaValue: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    setMaterialForm((f) => ({ ...f, gpaValue: e.target.value }));
+                    if (formErrors.gpaValue)
+                      setFormErrors((err) => ({ ...err, gpaValue: undefined }));
+                  }}
                 />
+                {formErrors.gpaValue && (
+                  <p className="text-sm text-destructive-text">
+                    {formErrors.gpaValue}
+                  </p>
+                )}
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-sm">
@@ -639,10 +861,17 @@ export function MaterialRecordsSection({
                 </label>
                 <StructuredInput
                   value={materialForm.gpaScale}
-                  onChange={(e) =>
-                    setMaterialForm((f) => ({ ...f, gpaScale: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    setMaterialForm((f) => ({ ...f, gpaScale: e.target.value }));
+                    if (formErrors.gpaScale)
+                      setFormErrors((err) => ({ ...err, gpaScale: undefined }));
+                  }}
                 />
+                {formErrors.gpaScale && (
+                  <p className="text-sm text-destructive-text">
+                    {formErrors.gpaScale}
+                  </p>
+                )}
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-sm">
@@ -657,37 +886,39 @@ export function MaterialRecordsSection({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-              <div className="flex flex-col gap-1">
-                <label className="text-sm">
-                  {materialType === "LANGUAGE"
-                    ? t("applicationProfile.materialLanguageExam")
-                    : t("applicationProfile.materialOrganization")}
-                </label>
-                <StructuredInput
-                  value={materialForm.organization}
-                  onChange={(e) =>
-                    setMaterialForm((f) => ({
-                      ...f,
-                      organization: e.target.value,
-                    }))
-                  }
-                />
+            (orgRoleSlots.org || orgRoleSlots.role) && (
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {orgRoleSlots.org && (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-sm">
+                      {t(`applicationProfile.${orgRoleSlots.org}`)}
+                    </label>
+                    <StructuredInput
+                      value={materialForm.organization}
+                      onChange={(e) =>
+                        setMaterialForm((f) => ({
+                          ...f,
+                          organization: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                )}
+                {orgRoleSlots.role && (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-sm">
+                      {t(`applicationProfile.${orgRoleSlots.role}`)}
+                    </label>
+                    <StructuredInput
+                      value={materialForm.role}
+                      onChange={(e) =>
+                        setMaterialForm((f) => ({ ...f, role: e.target.value }))
+                      }
+                    />
+                  </div>
+                )}
               </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-sm">
-                  {materialType === "LANGUAGE"
-                    ? t("applicationProfile.materialLanguageScore")
-                    : t("applicationProfile.materialRole")}
-                </label>
-                <StructuredInput
-                  value={materialForm.role}
-                  onChange={(e) =>
-                    setMaterialForm((f) => ({ ...f, role: e.target.value }))
-                  }
-                />
-              </div>
-            </div>
+            )
           )}
           <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
             <div className="flex flex-col gap-1">
@@ -738,6 +969,11 @@ export function MaterialRecordsSection({
               setMaterialForm((f) => ({ ...f, notes: e.target.value }))
             }
           />
+          {duplicateTitle && (
+            <p className="text-xs text-amber-600" data-testid="duplicate-title-hint">
+              {t("applicationProfile.duplicateTitleHint")}
+            </p>
+          )}
           <div className="flex gap-2">
             <Button
               size="sm"
@@ -749,6 +985,7 @@ export function MaterialRecordsSection({
           </div>
         </CardContent>
       </Card>
+      )}
     </div>
   );
 }

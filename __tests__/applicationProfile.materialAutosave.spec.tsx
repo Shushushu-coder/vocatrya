@@ -473,6 +473,10 @@ describe("MaterialRecordsSection inline autosave", () => {
     });
     await renderSection();
 
+    // Cards start collapsed — expand the record like a user would before
+    // its evidence form becomes part of the accessibility tree.
+    fireEvent.click(screen.getByTestId("material-m-edu-toggle"));
+
     fireEvent.change(screen.getByPlaceholderText("Fact"), {
       target: { value: "Dean list 2021" },
     });

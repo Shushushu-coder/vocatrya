@@ -4,6 +4,9 @@ import type { ActionResult } from "@/models/action.model";
 export interface ToastOptions {
   // A sticky toast does not auto-dismiss; the close button stays available.
   sticky?: boolean;
+  // An action button rendered inside the toast (e.g. undo for a destructive
+  // operation). Sonner dismisses the toast when the action fires.
+  action?: { label: string; onClick: () => void };
 }
 
 // Identical notifications share one sonner id, so a repeat updates the
@@ -14,8 +17,9 @@ function dedupeId(kind: string, title: string | undefined, message: string) {
 
 export function toastSuccess(message: string, title?: string, opts?: ToastOptions) {
   const id = dedupeId("success", title, message);
-  if (title) toast.success(title, { id, description: message, duration: opts?.sticky ? Infinity : undefined });
-  else toast.success(message, { id, duration: opts?.sticky ? Infinity : undefined });
+  const action = opts?.action ? { label: opts.action.label, onClick: opts.action.onClick } : undefined;
+  if (title) toast.success(title, { id, description: message, duration: opts?.sticky ? Infinity : undefined, action });
+  else toast.success(message, { id, duration: opts?.sticky ? Infinity : undefined, action });
 }
 
 export const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
