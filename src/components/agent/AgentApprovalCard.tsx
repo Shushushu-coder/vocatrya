@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { getToolName, type ToolUIPart } from "ai";
+import { getToolName, type ToolUIPart, type UIMessage } from "ai";
 import {
   Confirmation,
   ConfirmationAction,
@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { classifyDescriptionCompleteness } from "@/lib/jobs/descriptionCompleteness";
 import { useI18n } from "@/i18n";
+import { materializeAddJobSpanInput } from "@/lib/agent/jobDescriptionSpan";
 import { agentToolLabelKey } from "@/lib/agent/toolLabels";
 import {
   isNotionAgentToolName,
@@ -46,13 +47,27 @@ function text(value: unknown): string | undefined {
 function AddJobBody({
   input,
   pastedText,
+  priorMessages,
 }: {
   input: Record<string, unknown>;
   pastedText?: string;
+  priorMessages?: readonly UIMessage[];
 }) {
   const { t } = useI18n();
-  const description = pastedText ?? text(input.jobDescription);
-  const source = pastedText ? t("agent.pastedVerbatim") : t("agent.modelSupplied");
+  const directDescription = pastedText ?? text(input.jobDescription);
+  const spanResult =
+    !directDescription && priorMessages?.length
+      ? materializeAddJobSpanInput(input, priorMessages, pastedText)
+      : null;
+  const spanDescription =
+    spanResult?.ok && spanResult.resolvedFromSpan
+      ? text(spanResult.input.jobDescription)
+      : undefined;
+  const description = directDescription ?? spanDescription;
+  const source =
+    pastedText || spanDescription
+      ? t("agent.pastedVerbatim")
+      : t("agent.modelSupplied");
   const completeness = description
     ? classifyDescriptionCompleteness(description)
     : undefined;
@@ -280,14 +295,22 @@ export function AgentProposalInputBody({
   toolName,
   input,
   pastedText,
+  priorMessages,
 }: {
   toolName: string;
   input: Record<string, unknown>;
   pastedText?: string;
+  priorMessages?: readonly UIMessage[];
 }) {
   switch (toolName) {
     case "add_job":
-      return <AddJobBody input={input} pastedText={pastedText} />;
+      return (
+        <AddJobBody
+          input={input}
+          pastedText={pastedText}
+          priorMessages={priorMessages}
+        />
+      );
     case "match_job":
       return <MatchJobBody input={input} />;
     case "today_plan":
@@ -306,10 +329,12 @@ export function AgentProposalInputBody({
 export function AgentApprovalCard({
   part,
   pastedText,
+  priorMessages,
   onRespond,
 }: {
   part: ToolUIPart;
   pastedText?: string;
+  priorMessages?: readonly UIMessage[];
   onRespond: Respond;
 }) {
   const { t, locale } = useI18n();
@@ -373,6 +398,7 @@ export function AgentApprovalCard({
       toolName={toolName}
       input={input}
       pastedText={pastedText}
+      priorMessages={priorMessages}
     />
   );
 

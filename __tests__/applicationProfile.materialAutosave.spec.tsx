@@ -243,7 +243,7 @@ describe("MaterialRecordsSection inline autosave", () => {
       expect(mockedUpdate).toHaveBeenCalledWith({
         id: "m-edu",
         isCurrent: true,
-        detail: { graduationExpected: true },
+        detail: { graduationExpected: true, graduationOn: "2022-06-30" },
       }),
     );
 
@@ -291,6 +291,45 @@ describe("MaterialRecordsSection inline autosave", () => {
         id: "m-edu",
         isCurrent: false,
         detail: { graduationExpected: false, graduationOn: "2027-10-01" },
+      }),
+    );
+  });
+
+  it("renders legacy graduationExpected=true as checked even when isCurrent is false", async () => {
+    materialStore.current = [
+      {
+        ...eduItem(),
+        isCurrent: false,
+        endDate: "2027-06-30T00:00:00.000Z",
+        educationDetail: {
+          institution: "PKU",
+          degree: "Master",
+          graduationOn: "2027-06-30",
+          graduationExpected: true,
+        },
+      },
+    ];
+    await renderSection();
+    expect(field("material-m-edu-isCurrent")).toBeChecked();
+  });
+
+  it("materializes the visible fallback date when 在读 toggles on", async () => {
+    materialStore.current = [
+      {
+        ...eduItem(),
+        isCurrent: false,
+        endDate: "2027-06-30T00:00:00.000Z",
+      },
+    ];
+    await renderSection();
+    expect(field("material-m-edu-graduationOn")).toHaveValue("2027-06-30");
+
+    fireEvent.click(field("material-m-edu-isCurrent"));
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith({
+        id: "m-edu",
+        isCurrent: true,
+        detail: { graduationExpected: true, graduationOn: "2027-06-30" },
       }),
     );
   });

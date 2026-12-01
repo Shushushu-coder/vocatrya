@@ -12,6 +12,7 @@ import {
 } from "@/lib/ai/managed-preflight-cache";
 import { prepareCareerDialogueTurn } from "@/lib/agent/careerDialogueTurn";
 import { executeByokConnectionText } from "@/lib/ai/byok-execution";
+import { executeManagedText } from "@/lib/ai/managed-dispatch";
 
 const userMsg = (text: string): UIMessage =>
   ({ id: "u-1", role: "user", parts: [{ type: "text", text }] }) as UIMessage;
@@ -103,6 +104,54 @@ describe("managed preflight cache & same-turn catalog dedup", () => {
     });
     expect(resUnverified.ok).toBe(true);
     expect(catalog).toHaveBeenCalledTimes(1);
+  });
+
+  it("invalidates managed preflight cache when hosted provenance mismatches", async () => {
+    const snap = {
+      revision: "rev-1",
+      models: [
+        {
+          modelKey: "vocatrya-fast",
+          displayName: "Fast",
+          enabled: true,
+          available: true,
+          capabilities: { text: true, streaming: true, structuredOutput: true, tools: false },
+        },
+      ],
+    };
+    setCachedManagedCatalog("u-prov", snap);
+    expect(getCachedManagedCatalog("u-prov")).toEqual(snap);
+
+    const expectedProv = {
+      schemaVersion: 1 as const,
+      managedBindingId: "b-1",
+      requestedModelKey: "vocatrya-fast",
+      upstreamModelId: "up-1",
+      mappingRevision: "r1",
+      adapterContractRevision: "managed-gateway-v1",
+    };
+    const fakeClient = {
+      generateText: vi.fn(async () => ({
+        text: "ok",
+        provenance: { ...expectedProv, mappingRevision: "r2" },
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      })),
+    };
+
+    await expect(
+      executeManagedText(
+        {
+          userId: "u-prov",
+          model: "vocatrya-fast",
+          prompt: "hello",
+          operationId: "op-prov-1",
+          managedAiProvenance: expectedProv,
+        },
+        fakeClient as never,
+      ),
+    ).rejects.toMatchObject({ code: "MANAGED_PROVENANCE_INVALID" });
+
+    expect(getCachedManagedCatalog("u-prov")).toBeNull();
   });
 
   it("passes disableReasoning providerOptions for deepseek, ollama, google and openai in BYOK", async () => {

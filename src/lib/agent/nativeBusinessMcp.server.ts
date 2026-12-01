@@ -480,8 +480,15 @@ export function findNativeBusinessTool(
           ? AGENT_TOOL_DESCRIPTIONS.add_job_canonical
           : AGENT_TOOL_DESCRIPTIONS.add_job,
         inputSchema: record.canonicalJobs
-          ? AgentAddJobSchema
-          : AgentAddJobSchema.omit({ deadlineOn: true }),
+          ? AgentAddJobSchema.omit({
+              jobDescriptionStart: true,
+              jobDescriptionEnd: true,
+            })
+          : AgentAddJobSchema.omit({
+              deadlineOn: true,
+              jobDescriptionStart: true,
+              jobDescriptionEnd: true,
+            }),
         annotations,
       };
     case "today_plan":

@@ -17,6 +17,7 @@ import {
   type ManagedUsageSummary,
 } from "@/lib/ai/managed-client";
 import { managedBusinessError } from "@/lib/ai/managed-dispatch";
+import { invalidateManagedPreflightCacheForUser } from "@/lib/ai/managed-preflight-cache";
 import { AIBusinessError } from "@/lib/ai/connections";
 import { ManagedError, type ManagedModelDTO } from "@/lib/ai/managed-contract";
 import {
@@ -273,6 +274,7 @@ export async function redeemManagedAiSession(input: {
     await withManagedSessionLock(user.id, async (state) => {
       await new DesktopHostedSessionProvider().saveSession(user.id, token);
       state.revision += 1;
+      invalidateManagedPreflightCacheForUser(user.id);
       await bootstrapManagedAiForUser(user.id);
     });
     return { success: true, data: { hostedUserId } };
@@ -303,6 +305,7 @@ export async function disconnectManagedAiSession(): Promise<{
     await withManagedSessionLock(user.id, async (state) => {
       await new DesktopHostedSessionProvider().clearSession(user.id);
       state.revision += 1;
+      invalidateManagedPreflightCacheForUser(user.id);
       await db.aIConnection.updateMany({
         where: {
           userId: user.id,

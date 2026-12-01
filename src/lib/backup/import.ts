@@ -502,6 +502,24 @@ function remapObjectArrayIds(
   return changed;
 }
 
+function remapStringArrayIds(
+  parent: Record<string, unknown>,
+  key: string,
+  allowed: ReadonlySet<string>,
+  idMap: IdMap,
+): boolean {
+  const list = parent[key];
+  if (!Array.isArray(list)) return false;
+  let changed = false;
+  for (let i = 0; i < list.length; i += 1) {
+    const next = mappedEntityId(list[i], allowed, idMap);
+    if (!next) continue;
+    list[i] = next;
+    changed = true;
+  }
+  return changed;
+}
+
 function toolNameOf(part: Record<string, unknown>): string | null {
   if (part.type === "dynamic-tool") {
     return typeof part.toolName === "string" ? part.toolName : null;
@@ -520,10 +538,18 @@ function remapToolPart(
   const name = toolNameOf(part);
   if (!name) return false;
   if (name === "get_job") {
-    const inputChanged = remapRecordField(part, "input", (input) =>
-      remapField(input, "jobId", maps.job, idMap));
-    const outputChanged = remapRecordField(part, "output", (output) =>
-      remapRecordField(output, "job", (job) => remapField(job, "id", maps.job, idMap)));
+    const inputChanged = remapRecordField(part, "input", (input) => {
+      const single = remapField(input, "jobId", maps.job, idMap);
+      const batch = remapStringArrayIds(input, "jobIds", maps.job, idMap);
+      return single || batch;
+    });
+    const outputChanged = remapRecordField(part, "output", (output) => {
+      const single = remapRecordField(output, "job", (job) =>
+        remapField(job, "id", maps.job, idMap));
+      const batch = remapObjectArrayIds(output, "jobs", "id", maps.job, idMap);
+      const missing = remapStringArrayIds(output, "missingJobIds", maps.job, idMap);
+      return single || batch || missing;
+    });
     return inputChanged || outputChanged;
   }
   if (name === "list_jobs") {

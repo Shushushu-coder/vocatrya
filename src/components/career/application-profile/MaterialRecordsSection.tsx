@@ -508,6 +508,8 @@ export function MaterialRecordsSection({
         ? educationDetail.graduationOn
         : null;
     const graduationCommitted = existingGraduationOn ?? toDateInput(item.endDate);
+    const isInStudy =
+      Boolean(item.isCurrent) || educationDetail?.graduationExpected === true;
     return (
       <Card key={item.id} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
         <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
@@ -658,8 +660,8 @@ export function MaterialRecordsSection({
                     graduationOn (degree fact) in one patch, so users never
                     maintain two parallel date pairs. A legacy record whose
                     graduationOn is empty pre-fills from endDate; the fallback
-                    is display-only until the user saves the field or flips
-                    在读 off, keeping D5's explicit-graduation-fact rule. */}
+                    is display-only until the user saves the field or toggles
+                    在读, keeping D5's explicit-graduation-fact rule. */}
                 <MaterialDateField
                   label={t("applicationProfile.materialGraduationOn")}
                   committed={graduationCommitted}
@@ -673,12 +675,12 @@ export function MaterialRecordsSection({
                 />
                 <MaterialCurrentCheckbox
                   label={t("applicationProfile.materialInStudy")}
-                  committed={Boolean(item.isCurrent)}
+                  committed={isInStudy}
                   onSave={(v) => {
                     const detail: Record<string, unknown> = {
                       graduationExpected: v,
                     };
-                    if (!v && !existingGraduationOn && graduationCommitted) {
+                    if (!existingGraduationOn && graduationCommitted) {
                       detail.graduationOn = graduationCommitted;
                     }
                     return saveMaterialPatch(item, { isCurrent: v, detail });

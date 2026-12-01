@@ -220,6 +220,10 @@ export function CanonicalResumeImport() {
     return () => window.clearInterval(timer);
   }, [processing]);
 
+  useEffect(() => () => {
+    controller.current?.abort();
+  }, []);
+
   const resetImport = () => {
     selectionSeq.current += 1;
     controller.current?.abort();

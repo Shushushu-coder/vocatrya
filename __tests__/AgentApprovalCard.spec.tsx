@@ -243,6 +243,34 @@ describe("AgentApprovalCard", () => {
     expect(screen.getByText(/provider unreachable/)).toBeInTheDocument();
   });
 
+  it("renders span-extracted verbatim description on the approval card when model uses span anchors", () => {
+    const jd = "岗位职责：负责核心推荐系统架构设计与性能优化，主导大规模离线与在线特征工程。任职要求：熟悉分布式系统与 Go/C++。";
+    const priorMessages = [
+      {
+        id: "u-1",
+        role: "user",
+        parts: [{ type: "text", text: `帮我记录这个岗位：\n${jd}` }],
+      },
+    ] as any;
+    render(
+      <AgentApprovalCard
+        part={part({
+          input: {
+            company: "Acme Corp",
+            jobTitle: "推荐算法工程师",
+            jobDescriptionStart: "岗位职责：负责核心推荐系统",
+            jobDescriptionEnd: "分布式系统与 Go/C++。",
+          },
+        })}
+        priorMessages={priorMessages}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/pasted/i)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`${jd.length}`))).toBeInTheDocument();
+    expect(screen.queryByText(/no job description/i)).not.toBeInTheDocument();
+  });
+
   it("does not claim a plain output that never carried an approval", () => {
     const { container } = render(
       <AgentApprovalCard

@@ -355,6 +355,7 @@ export function AgentChatMessages() {
                         <AgentApprovalCard
                           part={part}
                           pastedText={pastedText}
+                          priorMessages={messages.slice(0, messageIndex)}
                           onRespond={addToolApprovalResponse}
                         />
                         {part.state === "output-available" ||

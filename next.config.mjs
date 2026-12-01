@@ -67,6 +67,9 @@ const nextConfig = {
   },
   experimental: {
     serverActions: { bodySizeLimit: "6mb" },
+    // Canonical resume import accepts files up to 10 MB; leave headroom for
+    // multipart/form-data headers so middleware does not truncate valid uploads.
+    middlewareClientMaxBodySize: "12mb",
   },
   async headers() {
     return [
