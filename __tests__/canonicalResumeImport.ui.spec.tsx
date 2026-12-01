@@ -14,9 +14,10 @@ const preview = { parsed: importFixture, rawText: importRawText, name: "Syntheti
   summary: { created: 4, reused: 0, conflicts: ["phone"] } };
 beforeEach(() => { searchParams = new URLSearchParams(); vi.stubGlobal("fetch", mocks.fetch); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-const choose = () => {
+const choose = async () => {
   fireEvent.click(screen.getByText("canonicalImport.open"));
   fireEvent.change(screen.getByLabelText("canonicalImport.choose"), { target: { files: [new File(["%PDF"], "Synthetic.pdf", { type: "application/pdf" })] } });
+  fireEvent.click(await screen.findByText("canonicalImport.start"));
 };
 it("ignores the removed toolbar deep link and still opens from its own import button", () => {
   searchParams = new URLSearchParams("import-resume=true");
@@ -24,7 +25,7 @@ it("ignores the removed toolbar deep link and still opens from its own import bu
   render(<CanonicalResumeImport />);
   expect(screen.queryByLabelText("canonicalImport.choose")).toBeNull();
   fireEvent.click(screen.getByText("canonicalImport.open"));
-  expect(screen.getByLabelText("canonicalImport.choose")).toBeVisible();
+  expect(screen.getByLabelText("canonicalImport.choose")).toBeInTheDocument();
   expect(mocks.replace).not.toHaveBeenCalled();
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
@@ -40,8 +41,8 @@ it("fresh/full canonical list exposes Import Resume; legacy runtime does not", a
 it("shows upload/loading/review and cancel discards the draft without confirm", async () => {
   let resolve!: (response: unknown) => void;
   mocks.fetch.mockImplementation(() => new Promise((done) => { resolve = done; }));
-  render(<CanonicalResumeImport />); choose();
-  expect(screen.getByRole("status")).toHaveTextContent("canonicalImport.extracting");
+  render(<CanonicalResumeImport />); await choose();
+  expect(screen.getByRole("status")).toHaveTextContent("canonicalImport.stage.uploading");
   resolve({ ok: true, json: async () => preview });
   await screen.findByTestId("canonical-import-review");
   expect(screen.getByText(/canonicalImport.conflicts/)).toBeInTheDocument();
@@ -54,7 +55,7 @@ it("confirms only once despite double click and opens canonical workspace", asyn
   mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => preview });
   let resolve!: (response: unknown) => void;
   mocks.fetch.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-  render(<CanonicalResumeImport />); choose(); await screen.findByTestId("canonical-import-review");
+  render(<CanonicalResumeImport />); await choose(); await screen.findByTestId("canonical-import-review");
   const confirm = screen.getByText("canonicalImport.confirm");
   fireEvent.click(confirm); fireEvent.click(confirm);
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
@@ -62,21 +63,31 @@ it("confirms only once despite double click and opens canonical workspace", asyn
   resolve({ ok: true, json: async () => ({ variantId: "new-variant" }) });
   await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/dashboard/profile/resumes/new-variant"));
 });
+it("rejects oversized files locally before upload", async () => {
+  render(<CanonicalResumeImport />);
+  fireEvent.click(screen.getByText("canonicalImport.open"));
+  const oversized = new File(["%PDF"], "Large.pdf", { type: "application/pdf" });
+  Object.defineProperty(oversized, "size", { value: 11 * 1024 * 1024 });
+  fireEvent.change(screen.getByLabelText("canonicalImport.choose"), { target: { files: [oversized] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("canonicalImport.errors.FILE_TOO_LARGE_DETAIL");
+  expect(screen.getByText("canonicalImport.chooseAnother")).toBeInTheDocument();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
 it("renders safe extraction and save errors without raw server output", async () => {
   mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ code: "UNSUPPORTED_FORMAT", error: "secret stack" }) });
-  render(<CanonicalResumeImport />); choose();
+  render(<CanonicalResumeImport />); await choose();
   expect(await screen.findByRole("alert")).toHaveTextContent("canonicalImport.errors.UNSUPPORTED_FORMAT");
   expect(screen.queryByText("secret stack")).not.toBeInTheDocument();
 });
 it("surfaces AI environment failures instead of the parse-failure copy", async () => {
   mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ code: "STRUCTURED_OUTPUT_NOT_VERIFIED" }) });
-  render(<CanonicalResumeImport />); choose();
+  render(<CanonicalResumeImport />); await choose();
   expect(await screen.findByRole("alert")).toHaveTextContent("canonicalImport.errors.AI_UNAVAILABLE");
 });
 it("save failure keeps the review available for an idempotent retry", async () => {
   mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => preview })
     .mockResolvedValueOnce({ ok: false, json: async () => ({ code: "SAVE_FAILED" }) });
-  render(<CanonicalResumeImport />); choose(); await screen.findByTestId("canonical-import-review");
+  render(<CanonicalResumeImport />); await choose(); await screen.findByTestId("canonical-import-review");
   fireEvent.click(screen.getByText("canonicalImport.confirm"));
   expect(await screen.findByRole("alert")).toHaveTextContent("canonicalImport.errors.SAVE_FAILED");
   expect(screen.getByTestId("canonical-import-review")).toBeInTheDocument();
@@ -85,7 +96,7 @@ it("save failure keeps the review available for an idempotent retry", async () =
 it("keeps all items checked by default and sends the unchecked refs with confirm", async () => {
   mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => preview })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ variantId: "v" }) });
-  render(<CanonicalResumeImport />); choose(); await screen.findByTestId("canonical-import-review");
+  render(<CanonicalResumeImport />); await choose(); await screen.findByTestId("canonical-import-review");
   const boxes = screen.getAllByRole("checkbox");
   // Profile exclusion first, then one checkbox per parsed item — all kept.
   expect(boxes).toHaveLength(5);
@@ -102,7 +113,7 @@ it("keeps all items checked by default and sends the unchecked refs with confirm
 });
 it("excludes the profile backfill via its own flag and blocks an all-excluded confirm", async () => {
   mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => preview });
-  render(<CanonicalResumeImport />); choose(); await screen.findByTestId("canonical-import-review");
+  render(<CanonicalResumeImport />); await choose(); await screen.findByTestId("canonical-import-review");
   const boxes = screen.getAllByRole("checkbox");
   fireEvent.click(boxes[0]);
   for (const box of boxes.slice(1)) fireEvent.click(box);

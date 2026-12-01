@@ -327,6 +327,11 @@ export const APP_CONSTANTS = {
   BACKUP_SNAPSHOT_MAX_TOTAL_BYTES: 250 * 1024 * 1024,
 
   MAX_RESUME_FILE_SIZE_BYTES: 5 * 1024 * 1024, // 5 MB
+  // Canonical imports keep bytes only in memory long enough to extract text;
+  // they do not become stored resume attachments. DOCX files commonly exceed
+  // the legacy 5 MB attachment cap because of embedded media/fonts, while the
+  // extracted text remains bounded by the limits below.
+  RESUME_IMPORT_MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024, // 10 MB
   RESUME_ALLOWED_MIME_TYPES: [
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

@@ -9,7 +9,11 @@ import { preprocessText } from "@/lib/ai/tools/preprocessing";
 import { checkRateLimit } from "@/lib/ai/rate-limiter";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { CANONICAL_IMPORT_PROMPT } from "@/lib/ai/resume-import/canonicalPrompt";
-import { safeImportName, validateResumeImport } from "@/lib/career/resumeImportContract";
+import {
+  safeImportName,
+  validateResumeImport,
+  type ParsedResumeImport,
+} from "@/lib/career/resumeImportContract";
 import { canonicalImportJsonSchema } from "@/lib/ai/resume-import/canonicalSchema";
 import { inspectResumeImport, persistResumeImport } from "@/lib/career/canonicalResumeImport";
 import { importPreviewRefs } from "@/lib/career/resumeImportSelection";
@@ -24,6 +28,33 @@ import { AIBusinessError } from "@/lib/ai/connections";
 const schema = canonicalImportJsonSchema();
 const fail = (code: string, status = 422) => NextResponse.json({ code }, { status });
 
+type ImportStage = "extracting" | "parsing" | "preparing";
+
+type ImportPreviewPayload = {
+  parsed: ParsedResumeImport;
+  rawText: string;
+  name: string;
+  summary: { created: number; reused: number; conflicts: string[] };
+  approval: string;
+  previewRefs: string[];
+};
+
+type ImportStreamEvent =
+  | { type: "stage"; stage: ImportStage }
+  | { type: "preview"; preview: ImportPreviewPayload }
+  | { type: "error"; code: string };
+
+class ImportFailure extends Error {
+  code: string;
+  status: number;
+
+  constructor(code: string, status = 422) {
+    super(code);
+    this.code = code;
+    this.status = status;
+  }
+}
+
 /** Same mapping the sibling canonical route applies to structured failures. */
 function structuredErrorStatus(code: string): number {
   if (code === "RUNTIME_NOT_AVAILABLE" || code === "BACKEND_UNAVAILABLE" ||
@@ -32,6 +63,134 @@ function structuredErrorStatus(code: string): number {
   if (code === "AI_EXECUTION_TIMEOUT") return 504;
   if (code === "AI_REQUEST_TOO_LARGE") return 413;
   return 502;
+}
+
+function asImportFailure(error: unknown): ImportFailure {
+  if (error instanceof ImportFailure) return error;
+  if (error instanceof AIBusinessError) {
+    return new ImportFailure(error.code, structuredErrorStatus(error.code));
+  }
+  return new ImportFailure("AI_PARSE_FAILED", 502);
+}
+
+async function createImportPreview({
+  req,
+  userId,
+  file,
+  requestId,
+  onStage,
+}: {
+  req: NextRequest;
+  userId: string;
+  file: File;
+  requestId: string;
+  onStage?: (stage: ImportStage) => void;
+}): Promise<ImportPreviewPayload> {
+  if (file.size > APP_CONSTANTS.RESUME_IMPORT_MAX_FILE_SIZE_BYTES) {
+    throw new ImportFailure("FILE_TOO_LARGE", 413);
+  }
+
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const type = sniffFileType(bytes);
+  // Browser MIME types are OS-dependent (Windows can hand us an empty or
+  // generic type for a valid DOCX). The magic bytes are the trust boundary;
+  // extraction still validates the document before any AI work starts.
+  if (!type) throw new ImportFailure("UNSUPPORTED_FORMAT");
+
+  // Bytes remain in memory: no upload paths, File rows, or temp-file cleanup.
+  onStage?.("extracting");
+  const extracted = await extractText(bytes);
+  if (!extracted.success) throw new ImportFailure(extracted.error.code);
+  if (extracted.data.truncated) throw new ImportFailure("TOO_LONG");
+  const rawText = extracted.data.text;
+  const validation = await preprocessText(rawText);
+  if (!validation.success) throw new ImportFailure(validation.error.code);
+
+  onStage?.("parsing");
+  let result: Awaited<ReturnType<typeof executeDurableResumeImport>>;
+  try {
+    // The durable attempt row exists before the first model call: the
+    // request id doubles as the ResumeVariant id (idempotent confirm), a
+    // Managed resolution binds `resume-version:<id>` and the operation
+    // replays under that identity instead of double-billing a retry.
+    result = await executeDurableResumeImport(prisma, {
+      userId,
+      requestId,
+      requestSha: createHash("sha256").update(rawText).digest("hex"),
+      execution: {
+        prompt: `${CANONICAL_IMPORT_PROMPT}\n\n<resume_source>\n${rawText}\n</resume_source>`,
+        schema, schemaName: "canonical_resume_import",
+        timeoutMs: APP_CONSTANTS.AI_RESUME_IMPORT_TIMEOUT_MS,
+        signal: AbortSignal.any([req.signal, AbortSignal.timeout(APP_CONSTANTS.AI_RESUME_IMPORT_TIMEOUT_MS)]),
+      },
+    });
+  } catch (error) {
+    throw asImportFailure(error);
+  }
+
+  // Managed RESUME / GLOBAL_DEFAULT assignment. Broken explicit assignments never fall back.
+  // The stable business code propagates verbatim — degrading quota/auth/managed
+  // failures to AI_PARSE_FAILED would hide the real cause from the client.
+  if (result.kind !== "ok") {
+    if (result.code === "NOT_CONFIGURED") throw new ImportFailure("AI_NOT_CONFIGURED", 502);
+    throw new ImportFailure(result.code, structuredErrorStatus(result.code));
+  }
+
+  onStage?.("preparing");
+  try {
+    const parsed = validateResumeImport(result.value, rawText);
+    const name = safeImportName(file.name);
+    const summary = await inspectResumeImport(prisma, userId, parsed);
+    const approval = issueImportApproval({ userId, name, rawText, parsed,
+      resolvedConnectionId: result.resolvedConnectionId, resolvedModel: result.resolvedModel,
+      managedAiProvenance: result.managedAiProvenance }, result.attemptId);
+    return { parsed, rawText, name, summary, approval, previewRefs: importPreviewRefs(parsed) };
+  } catch (error) {
+    throw asImportFailure(error);
+  }
+}
+
+function streamImportPreview(args: {
+  req: NextRequest;
+  userId: string;
+  file: File;
+  requestId: string;
+}): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (event: ImportStreamEvent) => {
+        if (closed || args.req.signal.aborted) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          closed = true;
+        }
+      };
+      try {
+        const preview = await createImportPreview({
+          ...args,
+          onStage: (stage) => send({ type: "stage", stage }),
+        });
+        send({ type: "preview", preview });
+      } catch (error) {
+        if (!args.req.signal.aborted) {
+          send({ type: "error", code: asImportFailure(error).code });
+        }
+      } finally {
+        if (!closed) {
+          try { controller.close(); } catch { /* Client disconnected mid-stream. */ }
+        }
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-store, no-transform",
+    },
+  });
 }
 
 /** Same route owns preview and confirm so the ephemeral signing key has one runtime owner. */
@@ -68,14 +227,16 @@ export async function POST(req: NextRequest) {
   if (!checkRateLimit(userId).allowed) return fail("RATE_LIMITED", 429);
   // Refuse oversized requests before parsing multipart where length is available.
   const length = Number(req.headers.get("content-length") ?? 0);
-  if (length > APP_CONSTANTS.MAX_RESUME_FILE_SIZE_BYTES + 65536) return fail("FILE_TOO_LARGE", 413);
+  if (length > APP_CONSTANTS.RESUME_IMPORT_MAX_FILE_SIZE_BYTES + 65536) return fail("FILE_TOO_LARGE", 413);
   let file: File;
   let requestId: string;
+  let progressStream = false;
   try {
     const form = await req.formData();
     const uploaded = form.get("file");
     if (!(uploaded instanceof File)) return fail("UNSUPPORTED_FORMAT");
     file = uploaded;
+    progressStream = form.get("stream") === "1";
     // Durable import identity (P1-01): the client mints this opaque id
     // before the first request and reuses it on transport retries, so the
     // same logical import always resolves to the same durable attempt.
@@ -85,53 +246,15 @@ export async function POST(req: NextRequest) {
     }
     requestId = supplied;
   } catch { return fail("UNSUPPORTED_FORMAT"); }
-  if (file.size > APP_CONSTANTS.MAX_RESUME_FILE_SIZE_BYTES) return fail("FILE_TOO_LARGE", 413);
-  if (!APP_CONSTANTS.RESUME_ALLOWED_MIME_TYPES.some((mime) => mime === file.type)) return fail("UNSUPPORTED_FORMAT");
-  const bytes = Buffer.from(await file.arrayBuffer());
-  const type = sniffFileType(bytes);
-  if ((type === "pdf" && file.type !== "application/pdf") || !type ||
-    (type === "docx" && file.type !== "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) return fail("UNSUPPORTED_FORMAT");
-  // Bytes remain in memory: no upload paths, File rows, or temp-file cleanup.
-  const extracted = await extractText(bytes);
-  if (!extracted.success) return fail(extracted.error.code);
-  if (extracted.data.truncated) return fail("TOO_LONG");
-  const rawText = extracted.data.text;
-  const validation = await preprocessText(rawText);
-  if (!validation.success) return fail(validation.error.code);
+
+  if (progressStream) {
+    return streamImportPreview({ req, userId, file, requestId });
+  }
+
   try {
-    // The durable attempt row exists before the first model call: the
-    // request id doubles as the ResumeVariant id (idempotent confirm), a
-    // Managed resolution binds `resume-version:<id>` and the operation
-    // replays under that identity instead of double-billing a retry.
-    const result = await executeDurableResumeImport(prisma, {
-      userId,
-      requestId,
-      requestSha: createHash("sha256").update(rawText).digest("hex"),
-      execution: {
-        prompt: `${CANONICAL_IMPORT_PROMPT}\n\n<resume_source>\n${rawText}\n</resume_source>`,
-        schema, schemaName: "canonical_resume_import",
-        timeoutMs: APP_CONSTANTS.AI_RESUME_IMPORT_TIMEOUT_MS,
-        signal: AbortSignal.any([req.signal, AbortSignal.timeout(APP_CONSTANTS.AI_RESUME_IMPORT_TIMEOUT_MS)]),
-      },
-    });
-    // Managed RESUME / GLOBAL_DEFAULT assignment. Broken explicit assignments never fall back.
-    // The stable business code propagates verbatim — degrading quota/auth/managed
-    // failures to AI_PARSE_FAILED would hide the real cause from the client.
-    if (result.kind !== "ok") {
-      if (result.code === "NOT_CONFIGURED") return fail("AI_NOT_CONFIGURED", 502);
-      return fail(result.code, structuredErrorStatus(result.code));
-    }
-    const parsed = validateResumeImport(result.value, rawText);
-    const name = safeImportName(file.name);
-    const summary = await inspectResumeImport(prisma, userId, parsed);
-    const approval = issueImportApproval({ userId, name, rawText, parsed,
-      resolvedConnectionId: result.resolvedConnectionId, resolvedModel: result.resolvedModel,
-      managedAiProvenance: result.managedAiProvenance }, result.attemptId);
-    return NextResponse.json({ parsed, rawText, name, summary, approval, previewRefs: importPreviewRefs(parsed) });
+    return NextResponse.json(await createImportPreview({ req, userId, file, requestId }));
   } catch (error) {
-    if (error instanceof AIBusinessError) {
-      return fail(error.code, structuredErrorStatus(error.code));
-    }
-    return fail("AI_PARSE_FAILED", 502);
+    const failure = asImportFailure(error);
+    return fail(failure.code, failure.status);
   }
 }

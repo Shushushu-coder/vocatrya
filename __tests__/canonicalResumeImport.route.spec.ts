@@ -15,9 +15,10 @@ vi.mock("@/lib/career/resumeImportAttempt", async (original) => ({
 }));
 vi.mock("@/lib/ai/rate-limiter", () => ({ checkRateLimit: () => ({ allowed: true }) }));
 vi.mock("@/lib/career/canonicalResumeImport", () => ({ inspectResumeImport: mocks.inspect, persistResumeImport: mocks.persist }));
-const upload = (content = "%PDF-test", mime = "application/pdf", filename = "Synthetic.pdf", requestId: string | null = "req-synthetic-1") => {
+const upload = (content = "%PDF-test", mime = "application/pdf", filename = "Synthetic.pdf", requestId: string | null = "req-synthetic-1", stream = false) => {
   const form = new FormData(); form.set("file", new File([content], filename, { type: mime }));
   if (requestId) form.set("requestId", requestId);
+  if (stream) form.set("stream", "1");
   return new NextRequest("http://localhost/api/profile/resume-import", { method: "POST", body: form });
 };
 beforeEach(() => {
@@ -93,8 +94,29 @@ it.each(["unsupported", "corrupt", "empty", "short", "long", "truncated", "malfo
   expect(mocks.persist).not.toHaveBeenCalled();
   if (["unsupported", "corrupt", "empty", "short", "long", "truncated"].includes(kind)) expect(mocks.execute).not.toHaveBeenCalled();
 });
-it("preserves the 5 MB size limit", async () => {
-  const request = upload(); request.headers.set("content-length", "6000000");
+it("accepts DOCX magic bytes when the browser supplies no MIME type", async () => {
+  const response = await POST(upload("PK\u0003\u0004-docx", "", "Synthetic.docx"));
+  expect(response.status).toBe(200);
+  expect(mocks.extract).toHaveBeenCalledTimes(1);
+});
+it("streams real extraction and parsing stages before the preview", async () => {
+  const response = await POST(upload(undefined, undefined, undefined, "req-stream-1", true));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+  const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  expect(events.map((event) => event.type)).toEqual(["stage", "stage", "stage", "preview"]);
+  expect(events.slice(0, 3).map((event) => event.stage)).toEqual(["extracting", "parsing", "preparing"]);
+  expect(events[3].preview.parsed).toEqual(importFixture);
+});
+it("streams structured failures without exposing raw server output", async () => {
+  mocks.extract.mockResolvedValue({ success: false, error: { code: "EXTRACTION_FAILED", message: "secret server path" } });
+  const response = await POST(upload(undefined, undefined, undefined, "req-stream-error", true));
+  const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  expect(events.at(-1)).toEqual({ type: "error", code: "EXTRACTION_FAILED" });
+  expect(JSON.stringify(events)).not.toContain("secret server path");
+});
+it("preserves the 10 MB canonical import size limit", async () => {
+  const request = upload(); request.headers.set("content-length", String(11 * 1024 * 1024));
   expect((await POST(request)).status).toBe(413);
   expect(mocks.extract).not.toHaveBeenCalled();
 });
