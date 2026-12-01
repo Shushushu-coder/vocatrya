@@ -36,8 +36,10 @@ export const MATERIAL_DETAIL_FIELDS = {
     { key: "majorCategory", labelKey: "materialMajorCategory", kind: "text" },
     { key: "studyMode", labelKey: "materialStudyMode", kind: "text" },
     { key: "isExchange", labelKey: "materialIsExchange", kind: "boolean" },
-    { key: "graduationOn", labelKey: "materialGraduationOn", kind: "date" },
-    { key: "graduationExpected", labelKey: "materialGraduationExpected", kind: "boolean" },
+    // graduationOn/graduationExpected stay in the schema but are not generic
+    // grid inputs: the merged education date row (毕业日期 + 在读) writes them
+    // in sync with endDate/isCurrent, so users never maintain two parallel
+    // date pairs. See MaterialRecordsSection.
     { key: "advisorName", labelKey: "materialAdvisorName", kind: "text" },
     { key: "labName", labelKey: "materialLabName", kind: "text" },
     { key: "researchDirection", labelKey: "materialResearchDirection", kind: "text" },

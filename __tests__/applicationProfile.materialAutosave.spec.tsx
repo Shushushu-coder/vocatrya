@@ -55,9 +55,13 @@ vi.mock("@/lib/toast", () => ({
 
 import {
   addApplicationMaterialEvidence,
+  createApplicationMaterial,
   updateApplicationMaterial,
 } from "@/actions/applicationProfile.actions";
 
+const mockedCreate = createApplicationMaterial as unknown as ReturnType<
+  typeof vi.fn
+>;
 const mockedUpdate = updateApplicationMaterial as unknown as ReturnType<
   typeof vi.fn
 >;
@@ -159,7 +163,11 @@ describe("MaterialRecordsSection inline autosave", () => {
     expect(field("material-m-edu-gpaScale")).toHaveValue("4");
     expect(field("material-m-edu-rankText")).toHaveValue("top 5%");
     expect(field("material-m-edu-startDate")).toHaveValue("2018-09-01");
-    expect(field("material-m-edu-endDate")).toHaveValue("2022-06-30");
+    // Education uses the merged graduation row: no separate endDate input,
+    // and the graduation input pre-fills from endDate when graduationOn is
+    // not yet set (legacy records).
+    expect(screen.queryByTestId("material-m-edu-endDate-input")).toBeNull();
+    expect(field("material-m-edu-graduationOn")).toHaveValue("2022-06-30");
     expect(field("material-m-edu-notes")).toHaveValue("old note");
     expect(field("material-m-edu-isCurrent")).not.toBeChecked();
   });
@@ -235,11 +243,162 @@ describe("MaterialRecordsSection inline autosave", () => {
       expect(mockedUpdate).toHaveBeenCalledWith({
         id: "m-edu",
         isCurrent: true,
+        detail: { graduationExpected: true },
       }),
     );
 
     // The end date was never touched by these commits.
     expect(materialStore.current[0].endDate).toBe("2022-06-30T00:00:00.000Z");
+  });
+
+  it("syncs endDate and graduationOn in one patch when the graduation date saves", async () => {
+    await renderSection();
+    const graduation = field("material-m-edu-graduationOn");
+    fireEvent.change(graduation, { target: { value: "2022-07-01" } });
+    fireEvent.blur(graduation);
+
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith({
+        id: "m-edu",
+        endDate: "2022-07-01",
+        detail: { graduationOn: "2022-07-01" },
+      }),
+    );
+    expect(
+      (materialStore.current[0].educationDetail as Record<string, unknown>)
+        .graduationOn,
+    ).toBe("2022-07-01");
+    expect(materialStore.current[0].endDate).toBe("2022-07-01");
+  });
+
+  it("materializes the visible fallback date as an explicit graduation fact when 在读 flips off", async () => {
+    // The legacy shape behind the user's report: in-progress record whose
+    // expected graduation lives in endDate with graduationOn unset.
+    materialStore.current = [
+      {
+        ...eduItem(),
+        isCurrent: true,
+        endDate: "2027-10-01T00:00:00.000Z",
+      },
+    ];
+    await renderSection();
+    // The fallback pre-fills the merged input even before any save.
+    expect(field("material-m-edu-graduationOn")).toHaveValue("2027-10-01");
+
+    fireEvent.click(field("material-m-edu-isCurrent"));
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith({
+        id: "m-edu",
+        isCurrent: false,
+        detail: { graduationExpected: false, graduationOn: "2027-10-01" },
+      }),
+    );
+  });
+
+  it("never fabricates a graduation fact when flipping 在读 off with no date at all", async () => {
+    materialStore.current = [
+      {
+        ...eduItem(),
+        isCurrent: true,
+        endDate: null,
+      },
+    ];
+    await renderSection();
+    expect(field("material-m-edu-graduationOn")).toHaveValue("");
+
+    fireEvent.click(field("material-m-edu-isCurrent"));
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith({
+        id: "m-edu",
+        isCurrent: false,
+        detail: { graduationExpected: false },
+      }),
+    );
+  });
+
+  it("keeps exchange education on the generic period triple", async () => {
+    materialStore.current = [
+      {
+        ...eduItem(),
+        id: "m-exchange",
+        educationDetail: { institution: "MIT", isExchange: true },
+      },
+    ];
+    render(<Harness />);
+    await screen.findByTestId("material-m-exchange-title-input");
+    expect(field("material-m-exchange-endDate")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("material-m-exchange-graduationOn-input"),
+    ).toBeNull();
+  });
+
+  it("disables the end date input for ongoing non-education records", async () => {
+    materialStore.current = [
+      {
+        id: "m-intern",
+        type: "INTERNSHIP",
+        title: "ByteDance",
+        notes: null,
+        isCurrent: true,
+        endDate: null,
+        internshipDetail: { organizationName: "ByteDance" },
+        evidence: [],
+      },
+      {
+        id: "m-intern-2",
+        type: "INTERNSHIP",
+        title: "Tencent",
+        notes: null,
+        isCurrent: false,
+        endDate: "2024-02-01T00:00:00.000Z",
+        internshipDetail: { organizationName: "Tencent" },
+        evidence: [],
+      },
+    ];
+    render(<Harness />);
+    await screen.findByTestId("material-m-intern-title-input");
+    expect(field("material-m-intern-endDate")).toBeDisabled();
+    expect(field("material-m-intern-2-endDate")).not.toBeDisabled();
+
+    // The plain isCurrent patch shape is unchanged for non-education types.
+    fireEvent.click(field("material-m-intern-2-isCurrent"));
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith({
+        id: "m-intern-2",
+        isCurrent: true,
+      }),
+    );
+  });
+
+  it("writes graduation detail fields when creating an education record", async () => {
+    materialStore.current = [];
+    mockedCreate.mockResolvedValue({ success: true, data: { id: "m-new" } });
+    render(<Harness />);
+    fireEvent.click(screen.getByTestId("open-create-form"));
+
+    const titleInput = screen.getByPlaceholderText(/Tsinghua/);
+    fireEvent.change(titleInput, { target: { value: "Tsinghua · Master" } });
+
+    const dateInputs = document.querySelectorAll('input[type="date"]');
+    fireEvent.change(dateInputs[0], { target: { value: "2025-09-01" } });
+    fireEvent.change(dateInputs[1], { target: { value: "2027-10-01" } });
+    fireEvent.click(document.querySelector('input[type="checkbox"]')!);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mockedCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "EDUCATION",
+          startDate: "2025-09-01",
+          endDate: "2027-10-01",
+          isCurrent: true,
+          detail: expect.objectContaining({
+            graduationOn: "2027-10-01",
+            graduationExpected: true,
+          }),
+        }),
+      ),
+    );
   });
 
   it("keeps the draft on failure and retries on demand", async () => {

@@ -215,6 +215,11 @@ export function MaterialRecordsSection({
           ? Number(materialForm.gpaScale.trim())
           : null,
         rankText: materialForm.rankText.trim() || null,
+        // For education the form's single end-cap date is the graduation
+        // date: mirror it into the degree-fact columns at creation so the
+        // record is born consistent with the merged edit row.
+        graduationOn: materialForm.endDate || null,
+        graduationExpected: materialForm.isCurrent,
       };
     }
     if (type === "SKILL")
@@ -489,6 +494,20 @@ export function MaterialRecordsSection({
     const fieldPrefix = `material-${item.id}`;
     const expanded = expandedCards[item.id] === true;
     const range = formatRangeShort(item);
+    const educationDetail =
+      item.type === "EDUCATION"
+        ? ((item as unknown as { educationDetail?: Record<string, unknown> | null })
+            .educationDetail ?? null)
+        : null;
+    // Exchange stays on the generic period triple: an exchange has an end
+    // date but no graduation, so the merged 毕业日期 row would mislabel it.
+    const isExchange = educationDetail?.isExchange === true;
+    const existingGraduationOn =
+      typeof educationDetail?.graduationOn === "string" &&
+      educationDetail.graduationOn
+        ? educationDetail.graduationOn
+        : null;
+    const graduationCommitted = existingGraduationOn ?? toDateInput(item.endDate);
     return (
       <Card key={item.id} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
         <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
@@ -632,18 +651,63 @@ export function MaterialRecordsSection({
               }
               testId={`${fieldPrefix}-startDate`}
             />
-            <MaterialDateField
-              label={t("applicationProfile.materialEndDate")}
-              committed={toDateInput(item.endDate)}
-              onSave={(v) => saveMaterialPatch(item, { endDate: v || null })}
-              testId={`${fieldPrefix}-endDate`}
-            />
-            <MaterialCurrentCheckbox
-              label={t("applicationProfile.materialIsCurrent")}
-              committed={Boolean(item.isCurrent)}
-              onSave={(v) => saveMaterialPatch(item, { isCurrent: v })}
-              testId={`${fieldPrefix}-isCurrent`}
-            />
+            {item.type === "EDUCATION" && !isExchange ? (
+              <>
+                {/* Merged education dates: 毕业日期 is the single end-cap —
+                    it mirrors into endDate (period display/auto-apply) and
+                    graduationOn (degree fact) in one patch, so users never
+                    maintain two parallel date pairs. A legacy record whose
+                    graduationOn is empty pre-fills from endDate; the fallback
+                    is display-only until the user saves the field or flips
+                    在读 off, keeping D5's explicit-graduation-fact rule. */}
+                <MaterialDateField
+                  label={t("applicationProfile.materialGraduationOn")}
+                  committed={graduationCommitted}
+                  onSave={(v) =>
+                    saveMaterialPatch(item, {
+                      endDate: v || null,
+                      detail: { graduationOn: v || null },
+                    })
+                  }
+                  testId={`${fieldPrefix}-graduationOn`}
+                />
+                <MaterialCurrentCheckbox
+                  label={t("applicationProfile.materialInStudy")}
+                  committed={Boolean(item.isCurrent)}
+                  onSave={(v) => {
+                    const detail: Record<string, unknown> = {
+                      graduationExpected: v,
+                    };
+                    if (!v && !existingGraduationOn && graduationCommitted) {
+                      detail.graduationOn = graduationCommitted;
+                    }
+                    return saveMaterialPatch(item, { isCurrent: v, detail });
+                  }}
+                  testId={`${fieldPrefix}-isCurrent`}
+                />
+              </>
+            ) : (
+              <>
+                {/* An ongoing experience has no end date: the input is
+                    disabled while 进行中 is on. The stored value is kept
+                    (not cleared) so an accidental toggle stays reversible —
+                    every consumer (copy, auto-apply) overrides it with 至今
+                    anyway. */}
+                <MaterialDateField
+                  label={t("applicationProfile.materialEndDate")}
+                  committed={toDateInput(item.endDate)}
+                  disabled={Boolean(item.isCurrent)}
+                  onSave={(v) => saveMaterialPatch(item, { endDate: v || null })}
+                  testId={`${fieldPrefix}-endDate`}
+                />
+                <MaterialCurrentCheckbox
+                  label={t("applicationProfile.materialIsCurrent")}
+                  committed={Boolean(item.isCurrent)}
+                  onSave={(v) => saveMaterialPatch(item, { isCurrent: v })}
+                  testId={`${fieldPrefix}-isCurrent`}
+                />
+              </>
+            )}
           </div>
           <MaterialNotesField
             label={t("applicationProfile.materialNotes")}
@@ -935,11 +999,16 @@ export function MaterialRecordsSection({
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-sm">
-                {t("applicationProfile.materialEndDate")}
+                {materialType === "EDUCATION"
+                  ? t("applicationProfile.materialGraduationOn")
+                  : t("applicationProfile.materialEndDate")}
               </label>
               <StructuredInput
                 type="date"
                 value={materialForm.endDate}
+                disabled={
+                  materialType !== "EDUCATION" && materialForm.isCurrent
+                }
                 onChange={(e) =>
                   setMaterialForm((f) => ({ ...f, endDate: e.target.value }))
                 }
@@ -956,7 +1025,9 @@ export function MaterialRecordsSection({
                     }))
                   }
                 />{" "}
-                {t("applicationProfile.materialIsCurrent")}
+                {materialType === "EDUCATION"
+                  ? t("applicationProfile.materialInStudy")
+                  : t("applicationProfile.materialIsCurrent")}
               </label>
             </div>
           </div>

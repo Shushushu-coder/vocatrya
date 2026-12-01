@@ -459,7 +459,8 @@ export function MaterialDateField({
   committed,
   onSave,
   testId,
-}: TextFieldProps) {
+  disabled,
+}: TextFieldProps & { disabled?: boolean }) {
   const { draft, status, change, commitNow } = useAutosave<string>({
     committed,
     onSave,
@@ -479,6 +480,7 @@ export function MaterialDateField({
         aria-label={label}
         className="h-8"
         value={draft}
+        disabled={disabled}
         onChange={(e) => change(e.target.value)}
         onBlur={(e) => {
           structured.bind.onBlur(e);
