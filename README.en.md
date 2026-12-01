@@ -18,7 +18,7 @@
   <a href="./README.md">中文</a> · English
 </p>
 
-> **Currently in RC iteration:** core workflows are usable; some incremental features still require desktop acceptance. See [release notes](release-notes/) for version changes.
+> **Actively iterating:** core job-search, resume, AI assistant, and desktop update workflows are usable; some extensions and incremental features continue to undergo desktop acceptance. See [release notes](release-notes/) for version changes.
 
 ---
 
@@ -44,6 +44,8 @@ Requires 64-bit Windows 10 or later.
 1. Open [GitHub Releases](https://github.com/Shushushu-coder/vocatrya/releases) and choose a version.
 2. Download `Vocatrya-Setup-<version>-x64.exe` from that release's **Assets**.
 3. Run the installer, follow the installation prompts, and launch Vocatrya.
+
+Once installed, check for updates and run one-click in-app upgrades from the version pill in the top-right titlebar (unified main-process checks with Windows system proxy support and mandatory `SHA256SUMS.txt` verification). You can also opt into pre-release (RC) builds under **Settings → About**.
 
 ## Overview: from resume preparation to interview debriefs
 
@@ -74,38 +76,41 @@ One experience can support several resumes, each with different wording and cont
 
 For example, the same project can appear in a product resume and an operations resume, each emphasizing different results. Compose content from the material library, drag to reorder or hide it, and preview changes live. Export PDF or editable DOCX files when ready. The submitted version is frozen when you apply, so later material updates do not rewrite that application's history.
 
+Alongside resumes, the application profile workspace organizes personal details (basic / contact / address) and structured education, internship, project, and skill records: cards start collapsed with per-field autosave, archive undo, unsaved-draft unload protection, and one-click labeled copy for online application forms.
+
 ![Resume workspace: materials, submitted version, and preview](docs/screenshots/resume-workspace.png)
 
 *Materials, version fields, and preview share one workspace. The submitted version shown is read-only; create a new draft to keep editing.*
 
 ## AI assistant: AI grounded in your job-search records
 
-AI assistants can help analyze your information, support everyday work, and reflect on interviews. Three roles with different focus areas are available, switchable at the top of the conversation:
+Use a single unified AI assistant entry to analyze materials, handle workspace tasks, and reflect on interviews. All three roles collaborate inside one conversation without manual role switching; multi-goal requests can relay across two roles in sequence, with single-step retry and re-answer by another role from the message menu:
 
 | Role | Positioning | Focus |
 | --- | --- | --- |
-| Voca Insight | Job analyst | What a role requires, how to fix your resume, and how well you match |
-| Voca Pilot | Workspace assistant | Recording jobs and tracking applications, confirming before writing |
-| Voca Reflect | Conversation coach | Talking through interviews and sorting out next steps |
+| Action Pilot (`Pilot`) | Workspace assistant | Daily Q&A, to-do planning, recording jobs and tracking applications, confirming before writing |
+| Career Advisor (`Insight`) | Job analyst | Role requirements, resume critique, job fit, and offer decisions |
+| Reflection Coach (`Reflect`) | Conversation coach | Interview and application debriefs, takeaways, and next-step pacing |
 
-### Context, tools, and execution results
+### Context, multimodal attachments, and execution results
 
-For ordinary chat, Vocatrya orchestrates business tools and the AI only uses inputs relevant to the current task. A few boundaries worth knowing:
+For ordinary chat, Vocatrya orchestrates business tools and supplies only inputs relevant to the current task. Messages can include common images (PNG/JPEG/WebP/GIF), audio (MP3/WAV/OGG/FLAC/M4A/AAC), and video (MP4/WebM/MOV/MKV/MPEG), and can search past unarchived conversations and interview debriefs locally via SQLite FTS5 (toggleable in Settings). Key boundaries:
 
 - Sensitive career information such as identity documents and references receives separate protection and is not sent to AI by default.
+- Media attachments are validated for real file signatures and size before sending; conversation history keeps only safe attachment metadata.
 - Selecting a suggestion or switching roles does not automatically send a message or execute a suggestion.
 - Access to read or modify records depends on roles and permissions; write approval depends on the tool, permission mode, and operation.
 - A written suggestion and an executed action are separate steps. Check application records and execution receipts to establish whether an operation completed.
 
 ### Connections and model selection
 
-Connect through a supported official account runtime or bring your own model API (BYOK). After adding a connection, assign default or purpose-specific models from the catalog it actually provides.
+Connect through supported account-login CLI runtimes (Codex, Devin, Grok, Claude, Cursor, OpenCode, Antigravity) or bring your own model API (BYOK). Settings group bindings into **General** (default model + optional smart routing), **AI roles**, and **Specialized features**.
 
-Capabilities depend on connection status, runtime version, and account permissions. Requirements for streaming, structured output, and tool calls also vary by purpose. BYOK credentials and charges are managed between you and your provider. A Vocatrya-managed API is not yet available.
+Account-login runtimes dynamically self-check streaming and structured output once per installed CLI version and cache the verdict locally, re-verifying automatically after CLI updates; available models come from each connection's catalog. BYOK credentials and charges are managed between you and your provider. Managed AI hosting remains in internal evolution; availability reflects live connection status.
 
-### Ordinary chat and Codex native sessions
+### App orchestration and Codex native sessions
 
-A Codex native session is a separate, explicitly selected conversation mode driven directly by the Codex account runtime (text-only in the first version), gated by compatibility checks and capabilities. Connecting an official account does not automatically inherit search, tools, MCP, or Skills from the official client. Webpage reading is limited to URLs explicitly supplied in the conversation; it is not autonomous search or browser control.
+Default models or AI roles bound to a Codex account use the Codex native session path by default (reporting honest errors on CLI/version/auth issues with an app-orchestrated fallback), supporting live web search, controlled business tool reads/writes with non-blocking approval cards, media attachments, and user-supplied webpage reading. Other account runtimes and BYOK run through app-orchestrated business tools; webpage reading is limited to URLs explicitly supplied in the conversation and is not autonomous browser control.
 
 ![AI assistant: execution receipt for a job created from a description](docs/screenshots/agent-pilot.png)
 
@@ -127,12 +132,13 @@ Company information, contacts, interview rounds, and debriefs can be linked to a
 
 *Use job context to work on interview preparation alongside the detail page, then record rounds and debriefs after the interview.*
 
-Settings also cover language, appearance, display timezone, and desktop tray behavior.
+Settings also cover language, appearance, display timezone, window and global shortcuts, desktop tray behavior, and the update channel.
 
 ## Extensions and current boundaries
 
 - **Notion:** connection and controlled read/write implementations exist; some error and credential boundaries still require acceptance. Operations depend on connection authorization, assistant role, and approval rules.
-- **Companion application-form tools:** browser extension and profile pairing/sync implementations are partial, with further work currently paused. Filling a form is not a submitted application; users perform the final submission.
+- **Feishu cloud docs:** connects with your self-built app's App ID/Secret to browse and filter authorized docs, folders, and wiki spaces, read document content, and perform approval-gated create, append, and block-rewrite writes; messaging, calendar, bitable, and deletion are not included.
+- **Companion auto-apply browser extension:** supports profile pairing/sync, framework-specific field writers, “preview autofill → confirm fill”, and snapshot-based “undo last fill”; site-specific compatibility continues to require validation on real sites. Filling a form is not a submitted application; users perform the final submission.
 - **Web interview practice:** the standalone entry moves to a web tool whose destination service is not yet connected. This does not remove job-linked interview rounds, questions, or real interview debriefs.
 
 ## Data and privacy
