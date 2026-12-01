@@ -2,6 +2,7 @@ import "server-only";
 import { isLoopbackHostedEndpoint } from "./managed-availability";
 import { ManagedError, MANAGED_ERROR_CODES, type ManagedInvocationReceipt, type ManagedInvocation, type ManagedTextResult, type ManagedStreamEvent, type ManagedModelDTO } from "./managed-contract";
 import { managedAiProvenanceV1Schema, type ManagedAiProvenanceV1 } from "./managed-provenance";
+import { invalidateManagedPreflightCacheForUser } from "./managed-preflight-cache";
 
 // Release-owned endpoint. Changing it requires a reviewed release build.
 // REVISION: BETA2_MANAGED_ENDPOINT_SHUCUBED
@@ -171,7 +172,10 @@ export class HostedManagedClient {
         // An authoritative 401 means the stored credential is dead (expired
         // or revoked): drop it so the surface reports "needs a session"
         // instead of retrying a rejected token forever.
-        if (response.status === 401) await this.sessions.clearSession?.(userId, token).catch(() => undefined);
+        if (response.status === 401) {
+          invalidateManagedPreflightCacheForUser(userId);
+          await this.sessions.clearSession?.(userId, token).catch(() => undefined);
+        }
         throw new ManagedError((MANAGED_ERROR_CODES as readonly unknown[]).includes(code) ? code as typeof MANAGED_ERROR_CODES[number] : "MANAGED_RUNTIME_UNAVAILABLE");
       }
       return response;

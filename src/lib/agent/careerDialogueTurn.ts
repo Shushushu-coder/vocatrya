@@ -119,6 +119,12 @@ export async function prepareCareerDialogueTurn(input: {
     userId: string;
     model: string;
     managedClient?: HostedManagedClient;
+    /**
+     * Set when this turn already ran `checkStreamingTurnReadiness` for the
+     * same Managed model (which verifies `available`, `streaming`, and
+     * `structuredOutput`), avoiding a duplicate `/v1/catalog` network hop.
+     */
+    structuredVerified?: boolean;
   };
 }): Promise<CareerDialoguePreparation> {
   const started = performance.now();
@@ -130,7 +136,9 @@ export async function prepareCareerDialogueTurn(input: {
   if (decision.route === "AGENT") {
     try {
       if (input.managed) {
-        await assertManagedAgentStructuredReadiness(input.managed);
+        if (!input.managed.structuredVerified) {
+          await assertManagedAgentStructuredReadiness(input.managed);
+        }
       } else if (input.connection.backendKind === BYOK_BACKEND_KIND) {
         // BYOK structured decisions run PROMPT_AND_VALIDATE through the
         // AI SDK — there is no desktop runtime descriptor to probe.

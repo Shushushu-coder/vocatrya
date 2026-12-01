@@ -23,10 +23,10 @@ describe("AgentAddJobSchema", () => {
     const inherited = Object.keys(McpAddJobInputShape).filter(
       (k) => k !== "upsert" && k !== "allowDuplicate",
     );
-    // deadlineOn is agent-only: the day-level alternative to the dueDate
-    // instant, absent from the shared MCP shape.
+    // deadlineOn, jobDescriptionStart, and jobDescriptionEnd are agent-only
+    // additions absent from the shared MCP shape.
     expect(Object.keys(AgentAddJobSchema.shape).sort()).toEqual(
-      [...inherited, "deadlineOn"].sort(),
+      [...inherited, "deadlineOn", "jobDescriptionStart", "jobDescriptionEnd"].sort(),
     );
   });
 

@@ -319,6 +319,12 @@ export async function executeAIConnectionText(
         requestId: `req_${randomUUID()}`,
         timeoutMs,
         ...(hasAttachments ? { attachments: input.attachments } : {}),
+        ...(input.disableReasoning === true ? { disableReasoning: true } : {}),
+        ...(typeof input.maxOutputTokens === "number" &&
+        Number.isSafeInteger(input.maxOutputTokens) &&
+        input.maxOutputTokens > 0
+          ? { maxOutputTokens: input.maxOutputTokens }
+          : {}),
         // Present only for structured-output probes — the desktop decides
         // whether a native schema mechanism applies it.
         ...(structuredPayload ? { structuredOutput: structuredPayload } : {}),

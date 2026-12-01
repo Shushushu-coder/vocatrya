@@ -11,6 +11,10 @@ import {
 import { checkStreamingTurnReadiness } from "@/lib/ai/streaming-execution";
 import { bindManagedBusinessLock, isManagedResolution } from "@/lib/ai/business-execution-lock";
 import { decodeManagedAiProvenance, type ManagedAiProvenanceV1 } from "@/lib/ai/managed-provenance";
+import {
+  getCachedManagedBinding,
+  setCachedManagedBinding,
+} from "@/lib/ai/managed-preflight-cache";
 import type { AgentRole } from "./agentRoles";
 import { APP_PATH, NATIVE_PATH, nativeReadinessReport } from "./nativeSession.server";
 import type { PlannedRouteStep } from "./unifiedRouter";
@@ -135,15 +139,24 @@ export async function resolveUnifiedRouterConfig(
   }
   let managedAiProvenance: ManagedAiProvenanceV1 | undefined;
   if (isManagedResolution(resolution)) {
-    const lock = await bindManagedBusinessLock({
+    const bindInput = {
       userId,
       connectionId: resolution.connectionId,
       model: resolution.model,
       business: "CAREER_DIALOGUE",
       resourceKey: `router:${userId}`,
-    });
-    managedAiProvenance =
-      decodeManagedAiProvenance(lock.managedAiProvenance) ?? undefined;
+    };
+    const cached = getCachedManagedBinding(bindInput);
+    if (cached) {
+      managedAiProvenance = cached;
+    } else {
+      const lock = await bindManagedBusinessLock(bindInput);
+      managedAiProvenance =
+        decodeManagedAiProvenance(lock.managedAiProvenance) ?? undefined;
+      if (managedAiProvenance) {
+        setCachedManagedBinding(bindInput, managedAiProvenance);
+      }
+    }
   }
   return {
     connectionId: resolution.connectionId,
@@ -271,15 +284,24 @@ export async function resolveUnifiedStepConfig(
 
   let managedAiProvenance: ManagedAiProvenanceV1 | undefined;
   if (isManagedResolution(resolution)) {
-    const lock = await bindManagedBusinessLock({
+    const bindInput = {
       userId,
       connectionId: resolution.connectionId,
       model: resolution.model,
       business: "CAREER_DIALOGUE",
       resourceKey: `conversation:${options.conversationId}`,
-    });
-    managedAiProvenance =
-      decodeManagedAiProvenance(lock.managedAiProvenance) ?? undefined;
+    };
+    const cached = getCachedManagedBinding(bindInput);
+    if (cached) {
+      managedAiProvenance = cached;
+    } else {
+      const lock = await bindManagedBusinessLock(bindInput);
+      managedAiProvenance =
+        decodeManagedAiProvenance(lock.managedAiProvenance) ?? undefined;
+      if (managedAiProvenance) {
+        setCachedManagedBinding(bindInput, managedAiProvenance);
+      }
+    }
   }
 
   return {

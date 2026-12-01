@@ -3,6 +3,7 @@ import { AIBusinessError } from "./connections";
 import { ManagedError, type ManagedInvocation, type ManagedMediaAttachment } from "./managed-contract";
 import { HostedManagedClient } from "./managed-client";
 import { managedAiProvenanceV1Schema, type ManagedAiProvenanceV1 } from "./managed-provenance";
+import { invalidateManagedPreflightCacheForUser } from "./managed-preflight-cache";
 
 export interface ManagedDispatchInput {
   userId: string; model: string; prompt: string; signal?: AbortSignal; timeoutMs?: number;
@@ -52,6 +53,26 @@ export function managedBusinessError(error: unknown): AIBusinessError {
   const code = error instanceof ManagedError ? error.code : "MANAGED_RUNTIME_UNAVAILABLE";
   return new AIBusinessError(code, code, error instanceof ManagedError ? error.receipt : undefined);
 }
+const PREFLIGHT_INVALIDATING_CODES = new Set<string>([
+  "MANAGED_AUTH_REQUIRED",
+  "MANAGED_BINDING_UNAVAILABLE",
+  "MANAGED_AI_DISABLED",
+  "MODEL_DISABLED",
+  "MODEL_NOT_ALLOWED",
+  "CAPABILITY_UNSUPPORTED",
+  "NOT_ENTITLED",
+]);
+
+function maybeInvalidatePreflightCache(userId: string, error: unknown): void {
+  const code =
+    error instanceof ManagedError || error instanceof AIBusinessError
+      ? error.code
+      : null;
+  if (code && PREFLIGHT_INVALIDATING_CODES.has(code)) {
+    invalidateManagedPreflightCacheForUser(userId);
+  }
+}
+
 export async function executeManagedText(input: ManagedDispatchInput, client = new HostedManagedClient()) {
   const signal = AbortSignal.any([AbortSignal.timeout(Math.min(Math.max(input.timeoutMs ?? 120_000, 1000), 300_000)), ...(input.signal ? [input.signal] : [])]);
   try {
@@ -60,7 +81,7 @@ export async function executeManagedText(input: ManagedDispatchInput, client = n
     if (input.managedAiProvenance && JSON.stringify(result.provenance) !== JSON.stringify(managedAiProvenanceV1Schema.parse(input.managedAiProvenance))) throw new AIBusinessError("MANAGED_PROVENANCE_INVALID", "Managed provenance does not match hosted authority");
     return result;
   }
-  catch (error) { throw managedBusinessError(error); }
+  catch (error) { maybeInvalidatePreflightCache(input.userId, error); throw managedBusinessError(error); }
 }
 export async function* executeManagedStream(input: ManagedDispatchInput, client = new HostedManagedClient()) {
   const signal = AbortSignal.any([AbortSignal.timeout(Math.min(Math.max(input.timeoutMs ?? 120_000, 1000), 300_000)), ...(input.signal ? [input.signal] : [])]);
@@ -71,5 +92,5 @@ export async function* executeManagedStream(input: ManagedDispatchInput, client 
       yield event;
     }
   }
-  catch (error) { throw managedBusinessError(error); }
+  catch (error) { maybeInvalidatePreflightCache(input.userId, error); throw managedBusinessError(error); }
 }

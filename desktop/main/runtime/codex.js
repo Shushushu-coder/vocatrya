@@ -216,6 +216,7 @@ function buildCodexExecInvocation({
   model,
   prompt,
   attachments,
+  disableReasoning,
 }) {
   const definition = codexDefinition();
   const args = [
@@ -238,6 +239,9 @@ function buildCodexExecInvocation({
   }
   if (typeof model === "string" && model.length > 0) {
     args.push("-m", model);
+  }
+  if (disableReasoning === true) {
+    args.push("-c", 'model_reasoning_effort="low"');
   }
   const imageAttachments = Array.isArray(attachments)
     ? attachments.filter((item) => item && item.type === "image")
@@ -455,6 +459,7 @@ const codexAdapter = {
     model,
     prompt,
     attachments,
+    disableReasoning,
   }) {
     return buildCodexExecInvocation({
       executablePath,
@@ -465,6 +470,7 @@ const codexAdapter = {
       model,
       prompt,
       attachments,
+      disableReasoning,
     });
   },
 
@@ -514,6 +520,7 @@ const codexAdapter = {
     model,
     prompt,
     attachments,
+    disableReasoning,
     schema,
     schemaName,
   }) {
@@ -530,6 +537,7 @@ const codexAdapter = {
       model,
       prompt,
       attachments,
+      disableReasoning,
     });
   },
 

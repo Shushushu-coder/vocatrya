@@ -300,4 +300,33 @@ describe("internal execute-stream endpoint", () => {
     expect(denied.status).toBe(403);
     expect(executeTextStream).not.toHaveBeenCalled();
   });
+
+  it("forwards valid disableReasoning and maxOutputTokens on /execute and rejects invalid types", async () => {
+    const executeText = vi.fn(async () => ({ ok: true, text: "ok", model: "m1" }));
+    const base = await start({ executeText });
+    const okRes = await post(base, "/internal/ai-connections/execute", {
+      ...VALID_BODY,
+      disableReasoning: true,
+      maxOutputTokens: 160,
+    });
+    expect(okRes.status).toBe(200);
+    expect(executeText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disableReasoning: true,
+        maxOutputTokens: 160,
+      }),
+    );
+
+    const badBool = await post(base, "/internal/ai-connections/execute", {
+      ...VALID_BODY,
+      disableReasoning: "yes",
+    });
+    expect(badBool.status).toBe(400);
+
+    const badTokens = await post(base, "/internal/ai-connections/execute", {
+      ...VALID_BODY,
+      maxOutputTokens: -1,
+    });
+    expect(badTokens.status).toBe(400);
+  });
 });

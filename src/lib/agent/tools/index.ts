@@ -88,7 +88,11 @@ export function buildAgentTools(ctx: {
 
   const canonicalJobs = ctx.canonicalJobs === true || ctx.freshNativeFull === true;
   const tools: ToolSet = {
-    add_job: buildAddJobTool(ctx.userId, ctx.pastedText, { canonical: canonicalJobs, request: ctx.request }),
+    add_job: buildAddJobTool(ctx.userId, ctx.pastedText, {
+      canonical: canonicalJobs,
+      request: ctx.request,
+      messages: ctx.messages,
+    }),
     list_jobs: buildListJobsTool(ctx.userId),
     get_job: buildGetJobTool(ctx.userId, ctx.pageContext?.jobId),
     read_webpage: buildReadWebpageTool(ctx.messages ?? []),

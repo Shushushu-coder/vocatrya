@@ -1,8 +1,9 @@
 import { checkpointConversationTool, ConversationRequestError, type ConversationRequest } from "../conversationRequest";
 import type { Prisma } from "@prisma/client";
-import { tool } from "ai";
+import { tool, type UIMessage } from "ai";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
+import { materializeAddJobSpanInput } from "@/lib/agent/jobDescriptionSpan";
 import { AgentAddJobParseSchema, AgentAddJobSchema } from "@/models/agent.schema";
 import { createAgentOpportunity, createAgentOpportunityInTransaction } from "@/lib/career/createAgentOpportunity";
 import { createJobFromNames, renderJobDescription } from "@/lib/jobs/createJobFromNames";
@@ -42,7 +43,7 @@ function namedText(value: unknown): string {
 export function buildAddJobTool(
   userId: string,
   pastedText?: string,
-  options?: { canonical?: boolean; request?: ConversationRequest },
+  options?: { canonical?: boolean; request?: ConversationRequest; messages?: readonly UIMessage[] },
 ) {
   const canonical = options?.canonical === true;
   return tool({
@@ -58,11 +59,19 @@ export function buildAddJobTool(
     // one that execute is already certain to reject. The card renders before
     // execute runs, so a doomed call otherwise spends a Confirm and the retry
     // spends a second one — the user confirms the same job twice.
-    needsApproval: (input: { jobDescription?: string; company?: string; jobTitle?: string }) => {
+    needsApproval: (input: {
+      jobDescription?: string;
+      jobDescriptionStart?: string;
+      jobDescriptionEnd?: string;
+      company?: string;
+      jobTitle?: string;
+    }) => {
       if (canonical) {
         return Boolean(namedText(input?.company) && namedText(input?.jobTitle));
       }
-      return Boolean(pastedText ?? input?.jobDescription);
+      if (pastedText || input?.jobDescription) return true;
+      const materialized = materializeAddJobSpanInput(input, options?.messages, pastedText);
+      return materialized.ok && Boolean(materialized.input.jobDescription);
     },
     execute: async (raw, exec): Promise<AgentAddJobResult> => {
       // Older/replayed callers can bypass the advertised schema. A Legacy
@@ -70,7 +79,11 @@ export function buildAddJobTool(
       if (!canonical && raw && "deadlineOn" in raw) {
         return failed("deadlineOn is not supported in this mode. Only an explicitly supplied dueDate instant with an offset is supported; do not invent a time for a calendar-day deadline.");
       }
-      const parsed = AgentAddJobParseSchema.safeParse(raw);
+      const materialized = materializeAddJobSpanInput(raw, options?.messages, pastedText);
+      if (!materialized.ok) {
+        return failed(materialized.error);
+      }
+      const parsed = AgentAddJobParseSchema.safeParse(materialized.input);
       if (!parsed.success) {
         // Returned, not thrown, so the model can see why and retry.
         return failed(
@@ -156,7 +169,7 @@ export function buildAddJobTool(
         };
         };
         if (options?.request) {
-          return await checkpointConversationTool(options.request, { toolName: "add_job", toolCallId: exec.toolCallId, input: raw }, tx => mutate(tx));
+          return await checkpointConversationTool(options.request, { toolName: "add_job", toolCallId: exec.toolCallId, input: materialized.input }, tx => mutate(tx));
         }
         return await mutate();
       } catch (error) {

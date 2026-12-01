@@ -181,6 +181,8 @@ export async function executeByokConnectionText(
       ? {
           google: { thinkingConfig: { thinkingBudget: 0 } },
           openai: { reasoningEffort: "low" },
+          deepseek: { thinking: { type: "disabled" } },
+          ollama: { think: false },
         }
       : undefined;
     const result = await generate({

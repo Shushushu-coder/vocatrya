@@ -332,7 +332,7 @@ async function accountChatResponse({
       provider: connection.provider,
     },
     managed: managed
-      ? { userId, model: lock.model ?? "" }
+      ? { userId, model: lock.model ?? "", structuredVerified: true }
       : undefined,
   });
   const routeFields = careerDialogueObservabilityFields({

@@ -338,6 +338,28 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         return;
       }
 
+      let disableReasoning;
+      if (payload.disableReasoning !== undefined) {
+        if (typeof payload.disableReasoning !== "boolean") {
+          sendJson(res, 400, { ok: false, code: "INVALID_PAYLOAD" });
+          return;
+        }
+        disableReasoning = payload.disableReasoning;
+      }
+      let maxOutputTokens;
+      if (payload.maxOutputTokens !== undefined) {
+        if (
+          typeof payload.maxOutputTokens !== "number" ||
+          !Number.isSafeInteger(payload.maxOutputTokens) ||
+          payload.maxOutputTokens < 1 ||
+          payload.maxOutputTokens > 16384
+        ) {
+          sendJson(res, 400, { ok: false, code: "INVALID_PAYLOAD" });
+          return;
+        }
+        maxOutputTokens = payload.maxOutputTokens;
+      }
+
       const result = await service.executeText({
         ticket,
         connectionId,
@@ -345,6 +367,8 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         prompt,
         ...(attachments?.length ? { attachments } : {}),
         structuredOutput,
+        ...(disableReasoning === true ? { disableReasoning: true } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         timeoutMs,
         signal: controller.signal,
       });

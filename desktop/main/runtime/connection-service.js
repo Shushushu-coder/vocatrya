@@ -1319,6 +1319,8 @@ function createConnectionService({
     prompt,
     attachments,
     structuredOutput,
+    disableReasoning = false,
+    maxOutputTokens,
     verificationProbe = false,
     timeoutMs,
     signal,
@@ -1490,6 +1492,10 @@ function createConnectionService({
         prompt,
         ...(sanitizedAttachments.length > 0
           ? { attachments: sanitizedAttachments }
+          : {}),
+        ...(disableReasoning === true ? { disableReasoning: true } : {}),
+        ...(typeof maxOutputTokens === "number" && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0
+          ? { maxOutputTokens }
           : {}),
       };
       // Structured-output probe contract: when the request carries a

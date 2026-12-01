@@ -976,7 +976,9 @@ export async function unifiedChatResponse(input: {
                 backendKind: step.backendKind,
                 provider: step.provider,
               },
-              managed: managedTurn ? { userId, model: step.model } : undefined,
+              managed: managedTurn
+                ? { userId, model: step.model, structuredVerified: true }
+                : undefined,
             });
             if (!prepared.ok) throw prepared.error;
 

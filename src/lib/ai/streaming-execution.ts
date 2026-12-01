@@ -3,6 +3,11 @@ import "server-only";
 import prisma from "@/lib/db";
 import { generateText, streamText } from "ai";
 import { executeManagedStream, managedBusinessError, type ManagedDispatchInput } from "./managed-dispatch";
+import {
+  getCachedManagedCatalog,
+  setCachedManagedCatalog,
+  type ManagedCatalogSnapshot,
+} from "./managed-preflight-cache";
 import { executeByokConnectionTextStream } from "./byok-execution";
 import type { HostedManagedClient } from "./managed-client";
 import { mintConnectionTicket } from "@/lib/ai/connection-tickets";
@@ -466,6 +471,8 @@ export async function checkStreamingTurnReadiness(input: {
   model: string | null;
   dbClient?: DbClient;
   deps?: StreamExecutionDeps;
+  /** Optional pre-fetched Managed catalog for same-turn multi-step deduplication. */
+  managedCatalog?: ManagedCatalogSnapshot;
 }): Promise<void> {
   const { connection, model } = input;
   if (connection.archivedAt !== null) {
@@ -502,9 +509,14 @@ export async function checkStreamingTurnReadiness(input: {
   if (classification === "INVALID") fail(AI_BUSINESS_ERROR_CODES.UNSUPPORTED_PROVIDER_RUNTIME_COMBINATION, "Invalid AI connection identity");
   if (classification === "MANAGED") {
     if (!input.userId) fail(AI_BUSINESS_ERROR_CODES.MANAGED_AUTH_REQUIRED, "Hosted identity required");
-    const client = input.deps?.managedClient ?? new (await import("./managed-client")).HostedManagedClient();
-    let catalog;
-    try { catalog = await client.catalog(input.userId); } catch (error) { throw managedBusinessError(error); }
+    const useCache = !input.deps?.managedClient;
+    let catalog: ManagedCatalogSnapshot | null =
+      input.managedCatalog ?? (useCache ? getCachedManagedCatalog(input.userId) : null);
+    if (!catalog) {
+      const client = input.deps?.managedClient ?? new (await import("./managed-client")).HostedManagedClient();
+      try { catalog = await client.catalog(input.userId); } catch (error) { throw managedBusinessError(error); }
+      if (useCache) setCachedManagedCatalog(input.userId, catalog);
+    }
     const entry = catalog.models.find(entry => entry.modelKey === model);
     if (!entry?.available) fail(AI_BUSINESS_ERROR_CODES.MODEL_DISABLED, "Managed model unavailable");
     if (!entry.capabilities.streaming) fail(AI_BUSINESS_ERROR_CODES.CAPABILITY_UNSUPPORTED, "Managed streaming unavailable");

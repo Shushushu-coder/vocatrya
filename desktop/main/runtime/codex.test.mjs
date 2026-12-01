@@ -311,6 +311,25 @@ describe("codex invocation builders", () => {
     // No broad-write or bypass flags ever appear.
     expect(inv.args.join(" ")).not.toMatch(/workspace-write|danger|full-access/);
   });
+
+  it("adds -c model_reasoning_effort=\"low\" only when disableReasoning is true", () => {
+    const baseEnv = { PATH: "C:\\Windows", SystemRoot: "C:\\Windows" };
+    const wd = path.join(PROFILE_DIR, "work");
+    const out = path.join(wd, "out.txt");
+    const inv = buildCodexExecInvocation({
+      executablePath: "C:\\x\\codex.exe",
+      profileDir: PROFILE_DIR,
+      baseEnv,
+      workingDirectory: wd,
+      outputFile: out,
+      model: "gpt-5.5",
+      prompt: CODEX_SMOKE_PROMPT,
+      disableReasoning: true,
+    });
+    expect(inv.args).toContain("-c");
+    expect(inv.args).toContain('model_reasoning_effort="low"');
+    expect(inv.args.at(-1)).toBe("-");
+  });
 });
 
 describe("listModels capture bound", () => {

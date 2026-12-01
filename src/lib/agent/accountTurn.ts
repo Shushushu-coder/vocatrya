@@ -41,6 +41,7 @@ import {
   buildPasteContextMessage,
 } from "./prompt";
 import { truncateForModel } from "./paste.server";
+import { materializeAddJobSpanInput } from "./jobDescriptionSpan";
 import { RESUME_EVIDENCE_SKILL_ID } from "./skills/resumeEvidence/contract";
 import { buildAgentTools } from "./tools";
 import { createAccountRuntimeLanguageModel } from "./accountLanguageModel";
@@ -772,6 +773,7 @@ export async function runAccountAgentTurn(
               schema: AGENT_DECISION_SCHEMA,
               schemaName: AGENT_DECISION_SCHEMA_NAME,
             },
+            disableReasoning: true,
             timeoutMs: APP_CONSTANTS.AGENT_CHAT_TIMEOUT_MS,
             signal,
             ...(input.managed
@@ -892,7 +894,23 @@ export async function runAccountAgentTurn(
         `agent decision had invalid arguments for ${decision.toolName}`,
       );
     }
-    const toolInput = validated.value;
+    let toolInput = validated.value;
+    if (decision.toolName === "add_job") {
+      const materialized = materializeAddJobSpanInput(toolInput, messages, pastedText);
+      if (!materialized.ok) {
+        if (correctionsUsed < DECISION_CORRECTION_ATTEMPTS) {
+          correctionsUsed += 1;
+          correction = materialized.error;
+          stepsUsed -= 1;
+          continue;
+        }
+        throw new AIBusinessError(
+          AGENT_PROTOCOL_ERROR_CODES.TOOL_ARGUMENT_INVALID,
+          materialized.error,
+        );
+      }
+      toolInput = materialized.input;
+    }
     correction = undefined;
 
     const toolCallId = generateId();

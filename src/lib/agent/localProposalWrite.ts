@@ -102,10 +102,32 @@ export function validateLocalProposalInput(
             "deadlineOn is not supported in this mode. Only an explicitly supplied dueDate instant with an offset is supported.",
         };
       }
+      if (
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        (("jobDescriptionStart" in raw && (raw as Record<string, unknown>).jobDescriptionStart) ||
+          ("jobDescriptionEnd" in raw && (raw as Record<string, unknown>).jobDescriptionEnd)) &&
+        !(raw as Record<string, unknown>).jobDescription
+      ) {
+        return {
+          ok: false,
+          error:
+            "jobDescriptionStart/jobDescriptionEnd anchors are not supported on this path; pass jobDescription verbatim directly.",
+        };
+      }
+      const sanitizedRaw =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (() => {
+              const { jobDescriptionStart: _s, jobDescriptionEnd: _e, ...rest } =
+                raw as Record<string, unknown>;
+              return rest;
+            })()
+          : raw;
       // Validate full parse rules (including date formats & mutual exclusion)
       // while returning the pre-transform JSON-safe object so inputHash stays
       // identical before and after JSON serialization.
-      const fullParsed = AgentAddJobParseSchema.safeParse(raw ?? {});
+      const fullParsed = AgentAddJobParseSchema.safeParse(sanitizedRaw ?? {});
       if (!fullParsed.success) {
         return {
           ok: false,
@@ -118,7 +140,7 @@ export function validateLocalProposalInput(
         canonical
           ? AgentAddJobSchema
           : AgentAddJobSchema.omit({ deadlineOn: true })
-      ).safeParse(raw ?? {});
+      ).safeParse(sanitizedRaw ?? {});
       if (!jsonParsed.success) {
         return {
           ok: false,
