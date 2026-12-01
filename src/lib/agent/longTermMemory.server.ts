@@ -15,6 +15,7 @@ import {
   normalizeMemoryKey,
   validateUserMemoryEntry,
   type MemoryCurationAction,
+  type MemoryValidationIssue,
   type UserMemoryCategory,
   type UserMemoryEntryDTO,
   type UserMemorySource,
@@ -32,6 +33,26 @@ export class UserMemoryStoreFullError extends Error {
     super("The memory store is full. Delete some entries first.");
     this.name = "UserMemoryStoreFullError";
   }
+}
+
+export class UserMemoryNotFoundError extends Error {
+  constructor() {
+    super("Memory entry not found.");
+    this.name = "UserMemoryNotFoundError";
+  }
+}
+
+export class UserMemoryValidationError extends Error {
+  readonly issue: MemoryValidationIssue;
+  constructor(issue: MemoryValidationIssue) {
+    super(`Invalid memory entry: ${issue}`);
+    this.name = "UserMemoryValidationError";
+    this.issue = issue;
+  }
+}
+
+function isPrismaUniqueConflict(error: unknown): boolean {
+  return Boolean(error) && typeof error === "object" && (error as { code?: unknown }).code === "P2002";
 }
 
 type MemoryRow = {
@@ -128,7 +149,7 @@ export async function upsertUserMemoryEntry(input: {
   sourceConversationId?: string | null;
 }): Promise<UserMemoryEntryDTO> {
   const valid = validateUserMemoryEntry(input);
-  if (!valid.ok) throw new Error(`Invalid memory entry: ${valid.issue}`);
+  if (!valid.ok) throw new UserMemoryValidationError(valid.issue);
   const row = await prisma.$transaction(async (tx) => {
     const existing = await tx.userMemoryEntry.findUnique({
       where: {
@@ -193,7 +214,7 @@ export async function applyMemoryCurationAction(input: {
   userId: string;
   action: MemoryCurationAction;
   sourceConversationId?: string | null;
-}): Promise<{ applied: boolean; reason?: "locked" | "missing" }> {
+}): Promise<{ applied: boolean; reason?: "locked" | "missing" | "store_full" }> {
   const { action } = input;
   const where = {
     userId_category_key: {
@@ -215,6 +236,17 @@ export async function applyMemoryCurationAction(input: {
       await tx.userMemoryEntry.delete({ where: { id: existing.id } });
       return { applied: true };
     }
+    if (!existing) {
+      // Avoid pointless INSERT + DELETE churn when the store is full of locked
+      // manual rows — degrade cleanly to a no-op with an accurate outcome.
+      const [total, aiCount] = await Promise.all([
+        tx.userMemoryEntry.count({ where: { userId: input.userId } }),
+        tx.userMemoryEntry.count({ where: { userId: input.userId, source: "AI_EXTRACTED" } }),
+      ]);
+      if (total >= USER_MEMORY_MAX_ENTRIES && aiCount === 0) {
+        return { applied: false, reason: "store_full" };
+      }
+    }
     await tx.userMemoryEntry.upsert({
       where,
       create: {
@@ -233,8 +265,7 @@ export async function applyMemoryCurationAction(input: {
       },
     });
     // A new AI row over a full store sheds other AI_EXTRACTED rows via the
-    // floor policy; when nothing is evictable it is itself the candidate
-    // and the write degrades to a no-op — never a manual row.
+    // floor policy — never a manual row.
     await enforceMemoryCap(input.userId, tx);
     return { applied: true };
   });
@@ -247,32 +278,39 @@ export async function updateUserMemoryEntry(input: {
   key?: string;
   content?: string;
 }): Promise<UserMemoryEntryDTO> {
-  const existing = await prisma.userMemoryEntry.findFirst({
-    where: { id: input.id, userId: input.userId },
-  });
-  if (!existing) throw new Error("Memory entry not found.");
-  const merged = {
-    category: input.category ?? existing.category,
-    key: input.key ?? existing.key,
-    content: input.content ?? existing.content,
-  };
-  const valid = validateUserMemoryEntry(merged);
-  if (!valid.ok) throw new Error(`Invalid memory entry: ${valid.issue}`);
-  const conflict = await prisma.userMemoryEntry.findFirst({
-    where: {
-      userId: input.userId,
-      category: valid.category,
-      key: valid.key,
-      id: { not: input.id },
-    },
-    select: { id: true },
-  });
-  if (conflict) throw new UserMemoryConflictError();
-  const row = await prisma.userMemoryEntry.update({
-    where: { id: input.id },
-    data: { category: valid.category, key: valid.key, content: valid.content, source: "USER_MANUAL" },
-  });
-  return toDTO(row);
+  try {
+    const row = await prisma.$transaction(async (tx) => {
+      const existing = await tx.userMemoryEntry.findFirst({
+        where: { id: input.id, userId: input.userId },
+      });
+      if (!existing) throw new UserMemoryNotFoundError();
+      const merged = {
+        category: input.category ?? existing.category,
+        key: input.key ?? existing.key,
+        content: input.content ?? existing.content,
+      };
+      const valid = validateUserMemoryEntry(merged);
+      if (!valid.ok) throw new UserMemoryValidationError(valid.issue);
+      const conflict = await tx.userMemoryEntry.findFirst({
+        where: {
+          userId: input.userId,
+          category: valid.category,
+          key: valid.key,
+          id: { not: input.id },
+        },
+        select: { id: true },
+      });
+      if (conflict) throw new UserMemoryConflictError();
+      return tx.userMemoryEntry.update({
+        where: { id: input.id },
+        data: { category: valid.category, key: valid.key, content: valid.content, source: "USER_MANUAL" },
+      });
+    });
+    return toDTO(row);
+  } catch (error) {
+    if (isPrismaUniqueConflict(error)) throw new UserMemoryConflictError();
+    throw error;
+  }
 }
 
 export async function deleteUserMemoryEntry(input: { userId: string; id: string }): Promise<boolean> {
@@ -338,11 +376,12 @@ export async function managedMemoryBlockForConversation(
   if (!row) return "";
   if (row.managedMemoryBlock !== null) return row.managedMemoryBlock;
   const block = await renderMemoryBlock(userId);
-  // First freeze wins — a concurrent user-side refresh must not be
-  // clobbered back to a pre-edit snapshot by a racing first turn.
+  // First freeze wins — persist `block` verbatim (including `""` when empty)
+  // so a conversation that started with 0 memories stays frozen across turns
+  // instead of re-reading background extractions mid-session.
   await prisma.chatConversation.updateMany({
     where: { id: conversationId, userId, managedMemoryBlock: null },
-    data: { managedMemoryBlock: block || null },
+    data: { managedMemoryBlock: block },
   });
   return block;
 }
@@ -353,10 +392,12 @@ export async function refreshManagedMemoryBlockForConversation(
   conversationId: string,
 ): Promise<void> {
   const preferences = await loadAgentPreferences(userId);
-  const block = preferences.longTermMemoryEnabled ? await renderMemoryBlock(userId) : "";
+  // Disabled clears to NULL so a later re-enable re-freezes fresh state;
+  // enabled stores the rendered snapshot (including "" when empty).
+  const snapshot = preferences.longTermMemoryEnabled ? await renderMemoryBlock(userId) : null;
   await prisma.chatConversation.updateMany({
     where: { id: conversationId, userId },
-    data: { managedMemoryBlock: block || null },
+    data: { managedMemoryBlock: snapshot },
   });
 }
 
@@ -367,10 +408,10 @@ export async function refreshManagedMemoryBlockForConversation(
  */
 export async function refreshManagedMemoryBlocksForUser(userId: string): Promise<number> {
   const preferences = await loadAgentPreferences(userId);
-  const block = preferences.longTermMemoryEnabled ? await renderMemoryBlock(userId) : "";
+  const snapshot = preferences.longTermMemoryEnabled ? await renderMemoryBlock(userId) : null;
   const result = await prisma.chatConversation.updateMany({
     where: { userId },
-    data: { managedMemoryBlock: block || null },
+    data: { managedMemoryBlock: snapshot },
   });
   return result.count;
 }

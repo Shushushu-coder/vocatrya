@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { estimateContextTokens } from "@/lib/agent/contextBudget";
 import {
   LONG_TERM_MEMORY_BLOCK_TOKENS,
   USER_MEMORY_CONTENT_MAX_CHARS,
@@ -81,6 +82,14 @@ describe("classifyMemorySignalDelta + collectApprovalSignalLines", () => {
       user("说错了，我不考虑创业公司"),
     ]);
     expect(mixed.signal).toBe("strong");
+  });
+
+  it("ignores assistant prose so assistant replies never trip the user-signal gate", () => {
+    const assistantOnly = classifyMemorySignalDelta([
+      user("帮我看下这个"),
+      assistant("必须注意，默认不能接受外包，记住只看核心岗位，instead avoid startups"),
+    ]);
+    expect(assistantOnly).toEqual({ signal: "none", weakTurns: 0 });
   });
 
   it("collects rejection reasons for the curation prompt, newest last, capped", () => {
@@ -273,6 +282,17 @@ describe("longTermMemoryBlock", () => {
   it("shared budget constant is the spec's ~700 tokens", () => {
     expect(LONG_TERM_MEMORY_BLOCK_TOKENS).toBe(700);
   });
+
+  it("stays within contextBudget.ts CJK-aware token limit so Chinese memory blocks are never dropped", () => {
+    const chineseEntries = Array.from({ length: 30 }, (_, i) => ({
+      category: i % 2 === 0 ? "career_goal" : "industry_preference",
+      key: `pref_${String(i).padStart(2, "0")}`,
+      content: "希望寻找上海或杭州核心研发团队的高成长技术岗位，薪资有竞争力且不接受无意义加班",
+    }));
+    const block = longTermMemoryBlock(chineseEntries);
+    expect(block).not.toBe("");
+    expect(estimateContextTokens(block.trim())).toBeLessThanOrEqual(LONG_TERM_MEMORY_BLOCK_TOKENS);
+  });
 });
 
 describe("parseMemoryCandidates + extractMemorySourceText", () => {
@@ -281,6 +301,15 @@ describe("parseMemoryCandidates + extractMemorySourceText", () => {
     const parsed = parseMemoryCandidates(raw);
     expect(parsed).toHaveLength(1);
     expect(parsed[0]).toMatchObject({ key: "target_cities" });
+  });
+
+  it("handles fenced JSON, wrapper objects, and prose brackets before the array", () => {
+    expect(
+      parseMemoryCandidates('```json\n{"actions":[{"action":"upsert","category":"career_goal","key":"cities","content":"上海"}]}\n```'),
+    ).toHaveLength(1);
+    expect(
+      parseMemoryCandidates('For [career_goal], updates:\n[{"action":"upsert","category":"career_goal","key":"cities","content":"杭州"}]'),
+    ).toEqual([{ action: "upsert", category: "career_goal", key: "cities", content: "杭州" }]);
   });
 
   it("falls back to JSONL and ignores garbage", () => {

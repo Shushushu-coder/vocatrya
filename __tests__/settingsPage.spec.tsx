@@ -17,6 +17,9 @@ vi.mock("@/components/admin/AdminTabsContainer", () => ({
 vi.mock("@/components/settings/GeneralSettings", () => ({
   default: () => <div data-testid="general-settings" />,
 }));
+vi.mock("@/components/settings/LongTermMemorySettings", () => ({
+  default: () => <div data-testid="long-term-memory-settings" />,
+}));
 vi.mock("@/components/settings/ManagedAiCard", () => ({
   default: () => <div data-testid="managed-ai-card" />,
 }));
@@ -63,6 +66,7 @@ vi.mock("@/components/settings/AboutSettings", () => ({
 const NAV = "settings-nav";
 const EXPECTED_SECTION_ORDER = [
   "General",
+  "Memory",
   "Notifications",
   "Appearance",
   "AI Services",
@@ -86,7 +90,7 @@ describe("Settings page — V1 navigation shell", () => {
     window.history.replaceState(null, "", "/dashboard/settings");
   });
 
-  it("renders thirteen sections in five groups", () => {
+  it("renders fourteen sections in five groups", () => {
     render(<Settings />);
     const names = navButtons().map((button) => button.textContent);
     expect(names).toEqual(EXPECTED_SECTION_ORDER);
@@ -176,6 +180,7 @@ describe("Settings page — V1 navigation shell", () => {
   });
 
   it.each([
+    ["Memory", "long-term-memory-settings"],
     ["Notifications", "notifications-settings"],
     ["Shortcuts", "shortcuts-settings"],
     ["Audio", "audio-settings"],

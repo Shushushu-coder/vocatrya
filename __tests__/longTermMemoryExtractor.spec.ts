@@ -293,4 +293,90 @@ describe("long-term memory extraction", () => {
     // fallback is the conversation's own resolved model.
     expect(call.model).toBe("gpt-test");
   });
+
+  it("passes Managed operationId/managedResource for a MANAGED Router slot and unified MANAGED steps without conversation provenance", async () => {
+    const { deps, executeText, fixture } = makeDeps();
+    fixture.conversation = {
+      ...conversation(turn("我不考虑外包")),
+      connectionClass: "MANAGED",
+      managedAiProvenance: null,
+    };
+    deps.store.resolveRouterSlot = async () => ({
+      kind: "resolved",
+      connectionId: "conn-managed-router",
+      model: "managed-mini",
+      managedAiProvenance: null,
+      connectionClass: "MANAGED",
+    });
+    executeText.mockResolvedValue({ text: "[]" });
+    scheduleLongTermMemoryExtraction({ userId: "u1", conversationId: "c11" }, deps);
+    await settle();
+    expect(executeText).toHaveBeenCalledTimes(1);
+    const call = (executeText.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(call.connectionId).toBe("conn-managed-router");
+    expect(call.model).toBe("managed-mini");
+    expect(call.managedResource).toEqual({ business: "CAREER_DIALOGUE", resourceKey: "conversation:c11" });
+    expect(String(call.operationId)).toContain("dialogue:c11:memory:");
+    expect(call.attemptIndex).toBe(0);
+    expect(call.managedAiProvenance).toBeUndefined();
+  });
+
+  it("does not drop a strong signal when the Router slot is temporarily invalid", async () => {
+    const { deps, executeText, fixture } = makeDeps();
+    fixture.conversation = {
+      ...conversation(turn("我不考虑外包")),
+      connectionClass: "BYOK",
+    };
+    let routerBroken = true;
+    deps.store.resolveRouterSlot = async () =>
+      routerBroken
+        ? { kind: "invalid", reason: "unavailable" }
+        : {
+            kind: "resolved",
+            connectionId: "conn-router",
+            model: "gpt-mini",
+            managedAiProvenance: null,
+            connectionClass: "BYOK",
+          };
+
+    scheduleLongTermMemoryExtraction({ userId: "u1", conversationId: "c12" }, deps);
+    await settle();
+    expect(executeText).not.toHaveBeenCalled();
+
+    // Once the router recovers, the next schedule still sees the unconsumed strong signal.
+    routerBroken = false;
+    scheduleLongTermMemoryExtraction({ userId: "u1", conversationId: "c12" }, deps);
+    await settle();
+    expect(executeText).toHaveBeenCalledTimes(1);
+  });
+
+  it("hashes approval rejection reasons into Managed operationId so distinct rejections never collide", async () => {
+    const { deps, executeText, fixture } = makeDeps();
+    const provenance = encodeManagedAiProvenance({
+      schemaVersion: 1,
+      managedBindingId: "bnd_1",
+      requestedModelKey: "gpt-test",
+      upstreamModelId: "upstream-1",
+      mappingRevision: "7",
+      adapterContractRevision: "3",
+    });
+    fixture.conversation = {
+      ...conversation([rejection("太远了")]),
+      connectionClass: "MANAGED",
+      managedAiProvenance: provenance,
+    };
+    scheduleLongTermMemoryExtraction({ userId: "u1", conversationId: "c13" }, deps);
+    await settle();
+    fixture.conversation = {
+      ...conversation([rejection("太远了"), rejection("薪资太低")]),
+      connectionClass: "MANAGED",
+      managedAiProvenance: provenance,
+    };
+    scheduleLongTermMemoryExtraction({ userId: "u1", conversationId: "c13" }, deps);
+    await settle();
+    expect(executeText).toHaveBeenCalledTimes(2);
+    const op1 = ((executeText.mock.calls[0] as unknown[])[0] as Record<string, unknown>).operationId;
+    const op2 = ((executeText.mock.calls[1] as unknown[])[0] as Record<string, unknown>).operationId;
+    expect(op1).not.toBe(op2);
+  });
 });

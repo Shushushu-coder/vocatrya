@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import GeneralSettings from "@/components/settings/GeneralSettings";
+import LongTermMemorySettings from "@/components/settings/LongTermMemorySettings";
 import AiServicesLayout from "@/components/settings/AiServicesLayout";
 import AiConnectionsCard from "@/components/settings/AiConnectionsCard";
 import AiAssignmentsCard from "@/components/settings/AiAssignmentsCard";
@@ -153,6 +154,12 @@ function Settings() {
             // GeneralSettings renders its own page-level title.
             <SectionShell id="general">
               <GeneralSettings />
+            </SectionShell>
+          )}
+          {activeSection === "memory" && (
+            // LongTermMemorySettings renders its own page-level title.
+            <SectionShell id="memory">
+              <LongTermMemorySettings />
             </SectionShell>
           )}
           {activeSection === "notifications" && (

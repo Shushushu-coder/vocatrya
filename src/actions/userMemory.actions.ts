@@ -10,7 +10,9 @@ import {
   updateUserMemoryEntry,
   upsertUserMemoryEntry,
   UserMemoryConflictError,
+  UserMemoryNotFoundError,
   UserMemoryStoreFullError,
+  UserMemoryValidationError,
 } from "@/lib/agent/longTermMemory.server";
 
 type MemoryResult =
@@ -23,6 +25,12 @@ function failure(error: unknown): MemoryResult {
   }
   if (error instanceof UserMemoryStoreFullError) {
     return { success: false, message: "store_full" };
+  }
+  if (error instanceof UserMemoryNotFoundError) {
+    return { success: false, message: "not_found" };
+  }
+  if (error instanceof UserMemoryValidationError) {
+    return { success: false, message: `invalid_${error.issue.replace(/-/g, "_")}` };
   }
   return {
     success: false,
@@ -121,6 +129,33 @@ export async function setLongTermMemoryEnabled(enabled: boolean): Promise<Memory
       return { success: false, message: result.message ?? "Save failed" };
     }
     await refreshSessionMemorySnapshots(user.id);
+    return { success: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/**
+ * M3 cross-session search switch write. Independent of longTermMemoryEnabled
+ * and persisted through the same CAS-merged settings tree.
+ */
+export async function setPastConversationsSearchEnabled(enabled: boolean): Promise<MemoryResult> {
+  const user = await requireUser();
+  if (typeof enabled !== "boolean") {
+    return { success: false, message: "Invalid value" };
+  }
+  try {
+    const preferences = await loadAgentPreferences(user.id);
+    const result = await updateUserSettings({
+      settings: {
+        general: {
+          agent: { ...preferences, pastConversationsSearchEnabled: enabled },
+        },
+      },
+    });
+    if (result?.success === false) {
+      return { success: false, message: result.message ?? "Save failed" };
+    }
     return { success: true };
   } catch (error) {
     return failure(error);

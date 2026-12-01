@@ -14,6 +14,11 @@ it("loads, edits and saves all preferences; invalid text cannot be saved", async
   fireEvent.change(screen.getByLabelText("默认权限"), { target: { value: "ask" } });
   fireEvent.click(save);
   await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ personalInstructions: "只使用真实经历", defaultPermission: "ask" })));
+  const savedPayload = mocks.save.mock.calls[0][0] as Record<string, unknown>;
+  // Memory switches moved to the dedicated Memory section and must not be clobbered here.
+  expect("longTermMemoryEnabled" in savedPayload).toBe(false);
+  expect("pastConversationsSearchEnabled" in savedPayload).toBe(false);
+  expect(screen.queryByRole("switch", { name: "检索历史会话" })).not.toBeInTheDocument();
   await screen.findByText("已保存");
   fireEvent.change(screen.getByLabelText("自定义提示词"), { target: { value: "长".repeat(2001) } });
   expect(save).toBeDisabled();

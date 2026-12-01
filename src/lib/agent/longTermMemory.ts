@@ -145,9 +145,34 @@ export function sanitizeMemoryCandidate(candidate: {
     : null;
 }
 
-/** Same token convention as contextBudget.ts (~chars/3.5, ceil). */
+/**
+ * Same CJK-aware token estimation convention as contextBudget.ts: each
+ * CJK / kana / hangul code point counts as 1 unit and non-dense chars
+ * divide by 4 (ceil). Keeping this aligned guarantees a block rendered
+ * within LONG_TERM_MEMORY_BLOCK_TOKENS is never unexpectedly dropped by
+ * contextBudget.ts's estimateContextTokens gate.
+ */
+function isDenseChar(code: number): boolean {
+  return (
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff00 && code <= 0xffef)
+  );
+}
+
 function approxTokens(text: string): number {
-  return Math.ceil(text.length / 3.5);
+  if (!text) return 0;
+  let dense = 0;
+  let other = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (isDenseChar(code)) dense += 1;
+    else other += 1;
+  }
+  return dense + Math.ceil(other / 4);
 }
 
 const BLOCK_HEADER =
@@ -171,12 +196,10 @@ export function longTermMemoryBlock(
       || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
   );
   const lines: string[] = [];
-  let tokens = approxTokens(BLOCK_HEADER) + approxTokens(BLOCK_FOOTER);
   for (const entry of sorted) {
     const line = `- [${entry.category}] ${entry.key}: ${entry.content}`;
-    const lineTokens = approxTokens(line);
-    if (tokens + lineTokens > budget) break;
-    tokens += lineTokens;
+    const candidate = `${BLOCK_HEADER}\n${[...lines, line].join("\n")}\n${BLOCK_FOOTER}`;
+    if (approxTokens(candidate) > budget) break;
     lines.push(line);
   }
   if (lines.length === 0) return "";
@@ -283,12 +306,16 @@ export function classifyMemorySignalDelta(
   let weak = false;
   let weakTurns = 0;
   for (const message of messages) {
-    let messageWeak = false;
+    let userWeak = false;
     for (const part of message.parts ?? []) {
       if (part?.type === "text" && typeof part.text === "string") {
+        // Only classify user-authored text — assistant prose routinely
+        // contains words like "必须"/"默认"/"only"/"instead" and must never
+        // falsely trip the zero-cost prefilter or spend background calls.
+        if (message.role !== "user") continue;
         const level = classifyMemorySignalText(part.text);
         if (level === "strong") strong = true;
-        else if (level === "weak") messageWeak = true;
+        else if (level === "weak") userWeak = true;
       } else {
         const approval = part?.approval;
         if (!approval || approval.approved !== false) continue;
@@ -297,13 +324,15 @@ export function classifyMemorySignalDelta(
         else {
           // A bare denial is weak evidence — it counts toward the
           // aggregation threshold like a weak user turn does.
-          messageWeak = true;
+          weak = true;
           weakTurns += 1;
         }
       }
     }
-    if (messageWeak) weak = true;
-    if (messageWeak && message.role === "user") weakTurns += 1;
+    if (userWeak) {
+      weak = true;
+      weakTurns += 1;
+    }
   }
   return { signal: strong ? "strong" : weak ? "weak" : "none", weakTurns };
 }
@@ -350,34 +379,81 @@ export function extractMemorySourceText(
   return tail.length > maxChars ? tail.slice(tail.length - maxChars) : tail;
 }
 
-/** Lenient parse of extractor output into raw action candidates. */
-export function parseMemoryCandidates(raw: string): Array<{
+type RawMemoryCandidate = {
   action?: unknown;
   category?: unknown;
   key?: unknown;
   content?: unknown;
-}> {
-  const trimmed = raw.trim();
-  const start = trimmed.indexOf("[");
-  const end = trimmed.lastIndexOf("]");
-  if (start !== -1 && end > start) {
-    try {
-      const parsed = JSON.parse(trimmed.slice(start, end + 1));
-      if (Array.isArray(parsed)) return parsed.filter((c) => c && typeof c === "object");
-    } catch {
-      // fall through to JSONL
+};
+
+function isCandidateObject(value: unknown): value is RawMemoryCandidate {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function unwrapCandidatePayload(parsed: unknown): RawMemoryCandidate[] | null {
+  if (Array.isArray(parsed)) {
+    return parsed.filter(isCandidateObject);
+  }
+  if (isCandidateObject(parsed)) {
+    const record = parsed as Record<string, unknown>;
+    for (const field of ["actions", "entries", "memories"]) {
+      if (Array.isArray(record[field])) {
+        return (record[field] as unknown[]).filter(isCandidateObject);
+      }
     }
   }
-  return trimmed
-    .split("\n")
-    .map((line) => {
+  return null;
+}
+
+/** Lenient parse of extractor output into raw action candidates. */
+export function parseMemoryCandidates(raw: string): RawMemoryCandidate[] {
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json|jsonl)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  if (!trimmed) return [];
+
+  try {
+    const direct = unwrapCandidatePayload(JSON.parse(trimmed));
+    if (direct) return direct;
+  } catch {
+    // fall through to bracket scan
+  }
+
+  // Scan from each `[` so prose brackets like `[career_goal]` before the
+  // JSON array do not break parsing.
+  const end = trimmed.lastIndexOf("]");
+  if (end > 0) {
+    let start = trimmed.indexOf("[");
+    while (start !== -1 && start < end) {
       try {
-        return JSON.parse(line);
+        const parsed = JSON.parse(trimmed.slice(start, end + 1));
+        if (Array.isArray(parsed)) return parsed.filter(isCandidateObject);
       } catch {
-        return null;
+        // try next '['
       }
-    })
-    .filter((c): c is { action?: unknown; category?: unknown; key?: unknown; content?: unknown } => !!c && typeof c === "object");
+      start = trimmed.indexOf("[", start + 1);
+    }
+  }
+
+  const results: RawMemoryCandidate[] = [];
+  for (const line of trimmed.split("\n")) {
+    const cleaned = line.trim();
+    if (!cleaned) continue;
+    try {
+      const parsed = JSON.parse(cleaned);
+      const unwrapped = unwrapCandidatePayload(parsed);
+      if (unwrapped) {
+        results.push(...unwrapped);
+      } else if (isCandidateObject(parsed)) {
+        results.push(parsed);
+      }
+    } catch {
+      // ignore non-JSON lines
+    }
+  }
+  return results;
 }
 
 export type MemoryCurationAction =

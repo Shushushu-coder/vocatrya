@@ -90,27 +90,31 @@ function kindFilter(scope: PastConversationsSearchScope): string[] {
   return [SEARCH_DOC_KIND.conversation, SEARCH_DOC_KIND.interviewDebrief];
 }
 
-function matchedTermCount(content: string, terms: string[]): number {
+function matchedTermCount(content: string, lowerTerms: string[]): number {
   const haystack = content.toLocaleLowerCase();
   let hits = 0;
-  for (const term of terms) {
-    if (haystack.includes(term.toLocaleLowerCase())) hits += 1;
+  for (const term of lowerTerms) {
+    if (haystack.includes(term)) hits += 1;
   }
   return hits;
 }
 
-function buildSnippet(content: string, terms: string[]): string {
+function buildSnippet(content: string, lowerTerms: string[]): string {
+  const chars = Array.from(content);
+  if (chars.length <= SNIPPET_MAX_CHARS) return content;
   const haystack = content.toLocaleLowerCase();
-  let first = -1;
-  for (const term of terms) {
-    const at = haystack.indexOf(term.toLocaleLowerCase());
-    if (at >= 0 && (first < 0 || at < first)) first = at;
+  let firstUtf16 = -1;
+  for (const term of lowerTerms) {
+    const at = haystack.indexOf(term);
+    if (at >= 0 && (firstUtf16 < 0 || at < firstUtf16)) firstUtf16 = at;
   }
-  if (charLen(content) <= SNIPPET_MAX_CHARS) return content;
-  const center = first >= 0 ? first : 0;
-  const start = Math.max(0, Math.min(center - Math.floor(SNIPPET_MAX_CHARS / 2), content.length - SNIPPET_MAX_CHARS));
-  const snippet = content.slice(start, start + SNIPPET_MAX_CHARS);
-  return `${start > 0 ? "…" : ""}${snippet}${start + SNIPPET_MAX_CHARS < content.length ? "…" : ""}`;
+  const center = firstUtf16 > 0 ? Array.from(content.slice(0, firstUtf16)).length : 0;
+  const start = Math.max(
+    0,
+    Math.min(center - Math.floor(SNIPPET_MAX_CHARS / 2), chars.length - SNIPPET_MAX_CHARS),
+  );
+  const snippet = chars.slice(start, start + SNIPPET_MAX_CHARS).join("");
+  return `${start > 0 ? "…" : ""}${snippet}${start + SNIPPET_MAX_CHARS < chars.length ? "…" : ""}`;
 }
 
 function sourceIdOf(docId: string): string {
@@ -157,18 +161,19 @@ export async function searchPastConversations(
   const byDocId = new Map<string, MirrorRow>();
   try {
     if (ftsTerms.length > 0 && (await ftsTableExists(db))) {
-      const match = ftsMatchExpression(ftsTerms).replace(/'/g, "''");
+      const match = ftsMatchExpression(ftsTerms);
       const rows = await db.$queryRawUnsafe<MirrorRow[]>(
         `SELECT m."docId", m."kind", m."title", m."jobIds", m."content", m."updatedAt"
          FROM "${FTS_TABLE}" f
          JOIN "${MIRROR_TABLE}" m ON m.rowid = f.rowid
-         WHERE f."${FTS_TABLE}" MATCH '${match}'
+         WHERE f."${FTS_TABLE}" MATCH ?
            AND m."userId" = ?
            AND m."kind" IN (${kindList})
            AND m."docId" != ?
            ${jobClause}
          ORDER BY f.rank
          LIMIT ${FTS_FETCH_LIMIT}`,
+        match,
         input.userId,
         excludeDocId,
         ...jobArgs,
@@ -198,11 +203,14 @@ export async function searchPastConversations(
     return { status: "unavailable", reason: "Conversation search index is not available in this install." };
   }
 
-  const ranked = [...byDocId.values()].sort((a, b) => {
-    const coverage = matchedTermCount(b.content, allTerms) - matchedTermCount(a.content, allTerms);
-    if (coverage !== 0) return coverage;
-    return b.updatedAt < a.updatedAt ? -1 : b.updatedAt > a.updatedAt ? 1 : 0;
-  });
+  const lowerTerms = allTerms.map((term) => term.toLocaleLowerCase());
+  const ranked = [...byDocId.values()]
+    .map((row) => ({ row, coverage: matchedTermCount(row.content, lowerTerms) }))
+    .sort((a, b) => {
+      if (b.coverage !== a.coverage) return b.coverage - a.coverage;
+      return b.row.updatedAt < a.row.updatedAt ? -1 : b.row.updatedAt > a.row.updatedAt ? 1 : 0;
+    })
+    .map((entry) => entry.row);
 
   const results: PastConversationSearchHit[] = [];
   let budget = OUTPUT_MAX_CHARS;
@@ -212,7 +220,7 @@ export async function searchPastConversations(
       truncated = true;
       break;
     }
-    const snippet = buildSnippet(row.content, allTerms);
+    const snippet = buildSnippet(row.content, lowerTerms);
     const serialized = snippet.length + (row.title?.length ?? 0) + row.docId.length + 64;
     if (budget - serialized < 0) {
       truncated = true;

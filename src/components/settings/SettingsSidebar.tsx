@@ -4,6 +4,7 @@ import {
   Archive,
   Bell,
   Bot,
+  Brain,
   CreditCard,
   Database,
   Library,
@@ -22,6 +23,7 @@ import { hasTranslation, useI18n } from "@/i18n";
 // The settings host mounts the panel for each stable section id.
 export type SettingsSection =
   | "general"
+  | "memory"
   | "notifications"
   | "appearance"
   | "ai-services"
@@ -58,6 +60,7 @@ export const SETTINGS_SECTION_GROUPS: readonly SettingsSectionGroup[] = [
     fallbackLabel: "Preferences",
     sections: [
       { id: "general", labelKey: "settings.general", fallbackLabel: "General", icon: Settings2 },
+      { id: "memory", labelKey: "settings.sections.memory", fallbackLabel: "Memory", icon: Brain },
       { id: "notifications", labelKey: "settings.sections.notifications", fallbackLabel: "Notifications", icon: Bell },
       { id: "appearance", labelKey: "settings.appearance", fallbackLabel: "Appearance", icon: Palette },
     ],

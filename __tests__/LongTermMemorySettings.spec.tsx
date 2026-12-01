@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   clear: vi.fn(),
   setEnabled: vi.fn(),
+  setPastSearchEnabled: vi.fn(),
   locale: "zh-CN" as "zh-CN" | "en",
 }));
 
@@ -24,6 +25,7 @@ vi.mock("@/actions/userMemory.actions", () => ({
   removeUserMemoryEntry: mocks.remove,
   clearAllUserMemory: mocks.clear,
   setLongTermMemoryEnabled: mocks.setEnabled,
+  setPastConversationsSearchEnabled: mocks.setPastSearchEnabled,
 }));
 // Real translate(), mocked locale — assertions read the shipped strings.
 vi.mock("@/i18n", () => ({
@@ -60,6 +62,7 @@ beforeEach(() => {
   mocks.remove.mockResolvedValue({ success: true });
   mocks.clear.mockResolvedValue({ success: true });
   mocks.setEnabled.mockResolvedValue({ success: true });
+  mocks.setPastSearchEnabled.mockResolvedValue({ success: true });
 });
 
 it("defaults to enabled, groups entries by category and renders zh-CN", async () => {
@@ -138,6 +141,34 @@ it("renders the English labels when the locale is en", async () => {
   mocks.locale = "en";
   render(<LongTermMemorySettings />);
   await screen.findByRole("switch", { name: "Enable long-term memory" });
+  expect(screen.getByRole("switch", { name: "Search past conversations" })).toBeInTheDocument();
   expect(screen.getByText("Career goals")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Add entry" })).toBeInTheDocument();
+});
+
+it("toggles past-conversation search through its dedicated action and rolls back on failure", async () => {
+  mocks.setPastSearchEnabled.mockResolvedValueOnce({ success: false, message: "Save failed" });
+  render(<LongTermMemorySettings />);
+  const toggle = await screen.findByRole("switch", { name: "检索历史会话" });
+  expect(toggle).toHaveAttribute("data-state", "checked");
+  fireEvent.click(toggle);
+  await waitFor(() => expect(mocks.setPastSearchEnabled).toHaveBeenCalledWith(false));
+  await waitFor(() => expect(toggle).toHaveAttribute("data-state", "checked"));
+  // Switch toggles should not re-fetch the memory list unnecessarily.
+  expect(mocks.list).toHaveBeenCalledTimes(1);
+});
+
+it("flags non-ASCII keys before submit and surfaces structured server validation errors", async () => {
+  mocks.save.mockResolvedValueOnce({ success: false, message: "invalid_forbidden_content" });
+  render(<LongTermMemorySettings />);
+  await screen.findByRole("switch", { name: "启用长期记忆" });
+  fireEvent.click(screen.getByRole("button", { name: "新增条目" }));
+  fireEvent.change(screen.getByLabelText("标识"), { target: { value: "目标城市" } });
+  fireEvent.change(screen.getByLabelText("内容"), { target: { value: "上海" } });
+  expect(screen.getByText(/标识需包含英文字母或数字/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+  fireEvent.change(screen.getByLabelText("标识"), { target: { value: "target_cities" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(await screen.findByText(/不能包含密钥/)).toBeInTheDocument();
 });

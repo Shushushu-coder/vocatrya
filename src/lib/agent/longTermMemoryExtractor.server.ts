@@ -134,6 +134,7 @@ export function resetLongTermMemoryExtractionForTests(): void {
 }
 
 const MAX_EXTRACTION_CANDIDATES = 8;
+const MAX_TRACKED_CONVERSATIONS = 500;
 export const WEAK_SIGNAL_TURN_THRESHOLD = 3;
 export const WEAK_SIGNAL_DEBOUNCE_MS = 90_000;
 
@@ -141,11 +142,22 @@ function failureKey(userId: string, conversationId: string): string {
   return `${userId}:${conversationId}`;
 }
 
+function pruneMapIfOversized<V>(map: Map<string, V>, shouldSkip?: (value: V) => boolean): void {
+  if (map.size <= MAX_TRACKED_CONVERSATIONS) return;
+  for (const [k, v] of map) {
+    if (map.size <= MAX_TRACKED_CONVERSATIONS) break;
+    if (shouldSkip?.(v)) continue;
+    map.delete(k);
+  }
+}
+
 function recordFailure(key: string, now: number): number {
   const state = failureState.get(key) ?? { failures: 0, lastFailureAt: null };
   state.failures += 1;
   state.lastFailureAt = now;
+  failureState.delete(key);
   failureState.set(key, state);
+  pruneMapIfOversized(failureState);
   return state.failures;
 }
 
@@ -171,18 +183,29 @@ async function resolveMemoryExtractionTarget(
       connectionId: string;
       model: string;
       managedAiProvenance: ManagedAiProvenanceV1 | null;
+      isManaged: boolean;
       viaRouter: boolean;
     }
 > {
   const provenance = decodeManagedAiProvenance(snapshot.managedAiProvenance);
+  const lockModel = snapshot.resolvedModel!;
+  // Only forward a conversation-level Managed provenance when it still matches
+  // the resolved model (unified multi-agent steps can run on a different model
+  // than the conversation row's initial provenance).
+  const matchingProvenance =
+    provenance && provenance.requestedModelKey === lockModel.trim() ? provenance : null;
   const lock = {
     skip: false as const,
     connectionId: snapshot.resolvedConnectionId!,
-    model: snapshot.resolvedModel!,
-    managedAiProvenance: provenance,
+    model: lockModel,
+    managedAiProvenance: matchingProvenance,
+    isManaged: provenance !== null || snapshot.connectionClass === "MANAGED",
     viaRouter: false,
   };
-  const accountBound = provenance === null && snapshot.connectionClass !== "BYOK";
+  const accountBound =
+    provenance === null &&
+    snapshot.connectionClass !== "BYOK" &&
+    snapshot.connectionClass !== "MANAGED";
   if (accountBound) return lock;
   if (!store.resolveRouterSlot) return lock;
   const routerSlot = await store.resolveRouterSlot(userId).catch(() => ({ kind: "absent" as const }));
@@ -197,6 +220,7 @@ async function resolveMemoryExtractionTarget(
       connectionId: routerSlot.connectionId,
       model: routerSlot.model,
       managedAiProvenance: routerSlot.managedAiProvenance,
+      isManaged: routerSlot.connectionClass === "MANAGED" || routerSlot.managedAiProvenance !== null,
       viaRouter: true,
     };
   }
@@ -242,21 +266,10 @@ export async function runLongTermMemoryExtraction(
     }
     return result;
   };
-  const gate = signalGateState.get(key) ?? { throughCount: 0, weakTurns: 0 };
-  signalGateState.set(key, gate);
-  const armIdleTimer = (): void => {
-    if (gate.timer) clearTimeout(gate.timer);
-    gate.timer = setTimeout(() => {
-      gate.timer = undefined;
-      scheduleLongTermMemoryExtraction(input, deps, { forced: true });
-    }, deps.weakDebounceMs ?? WEAK_SIGNAL_DEBOUNCE_MS);
-    gate.timer.unref?.();
-  };
-  const disarmIdleTimer = (): void => {
-    if (gate.timer) {
-      clearTimeout(gate.timer);
-      gate.timer = undefined;
-    }
+  const clearGate = (): void => {
+    const existing = signalGateState.get(key);
+    if (existing?.timer) clearTimeout(existing.timer);
+    signalGateState.delete(key);
   };
   // Assigned once the run's delta is classified; a failure that reaches
   // the outer catch after consumption rolls it back so the next schedule
@@ -264,14 +277,41 @@ export async function runLongTermMemoryExtraction(
   let rollbackDelta: (() => void) | null = null;
   try {
     if (!(await deps.store.memoryEnabled(input.userId))) {
+      clearGate();
       return finish({ status: "skipped", reason: "disabled" });
     }
     const snapshot = await deps.store.loadConversation(input.userId, input.conversationId);
-    if (!snapshot) return finish({ status: "skipped", reason: "missing" });
-    if (snapshot.archived) return finish({ status: "skipped", reason: "archived" });
+    if (!snapshot) {
+      clearGate();
+      return finish({ status: "skipped", reason: "missing" });
+    }
+    if (snapshot.archived) {
+      clearGate();
+      return finish({ status: "skipped", reason: "archived" });
+    }
     if (!snapshot.resolvedConnectionId || !snapshot.resolvedModel) {
+      clearGate();
       return finish({ status: "skipped", reason: "legacy" });
     }
+
+    const gate = signalGateState.get(key) ?? { throughCount: 0, weakTurns: 0 };
+    signalGateState.delete(key);
+    signalGateState.set(key, gate);
+    pruneMapIfOversized(signalGateState, (entry) => entry.timer !== undefined);
+    const armIdleTimer = (): void => {
+      if (gate.timer) clearTimeout(gate.timer);
+      gate.timer = setTimeout(() => {
+        gate.timer = undefined;
+        scheduleLongTermMemoryExtraction(input, deps, { forced: true });
+      }, deps.weakDebounceMs ?? WEAK_SIGNAL_DEBOUNCE_MS);
+      gate.timer.unref?.();
+    };
+    const disarmIdleTimer = (): void => {
+      if (gate.timer) {
+        clearTimeout(gate.timer);
+        gate.timer = undefined;
+      }
+    };
 
     const messages = Array.isArray(snapshot.messages)
       ? (snapshot.messages as ReadonlyArray<{
@@ -349,13 +389,21 @@ export async function runLongTermMemoryExtraction(
     ) {
       return finish({ status: "skipped", reason: "backoff", failureCount: state.failures });
     }
-    consumeDelta();
 
-    const transcriptHash = createHash("sha256").update(transcript).digest("hex").slice(0, 16);
     const target = await resolveMemoryExtractionTarget(input.userId, snapshot, deps.store);
     if (target.skip) {
       return finish({ status: "skipped", reason: target.reason });
     }
+    consumeDelta();
+
+    // Hash both transcript and approval signals so distinct rejection reasons
+    // on the same transcript never collide on Managed operationId replay.
+    const signalHash = createHash("sha256")
+      .update(transcript)
+      .update("\0")
+      .update(approvalSignals.join("\n"))
+      .digest("hex")
+      .slice(0, 16);
     const existingMemory = formatExistingMemoryForPrompt(await deps.store.listEntries(input.userId));
     const prompt = buildMemoryExtractionPrompt({
       transcript: transcript || "(无对话文本 —— 仅依据下方纠偏信号抽取)",
@@ -372,16 +420,18 @@ export async function runLongTermMemoryExtraction(
         prompt,
         disableReasoning: true,
         maxOutputTokens: 400,
-        ...(target.managedAiProvenance
+        ...(target.isManaged
           ? {
-              managedAiProvenance: target.managedAiProvenance,
+              ...(target.managedAiProvenance
+                ? { managedAiProvenance: target.managedAiProvenance }
+                : {}),
               managedResource: {
                 business: "CAREER_DIALOGUE",
                 resourceKey: `conversation:${input.conversationId}`,
               },
               // Deterministic per extracted content: a retry of the same
-              // transcript replays instead of double-billing.
-              operationId: `dialogue:${input.conversationId}:memory:${transcriptHash}`,
+              // signals replays instead of double-billing.
+              operationId: `dialogue:${input.conversationId}:memory:${signalHash}`,
               attemptIndex: 0,
             }
           : {}),
@@ -610,7 +660,10 @@ export function scheduleNativeMemoryExtractionAfterRelease(
   const deadline = Date.now() + timeoutMs;
   const poll = async (): Promise<void> => {
     while (!request.released && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, intervalMs);
+        timer.unref?.();
+      });
     }
     if (!request.released) return;
     scheduleLongTermMemoryExtraction(input);

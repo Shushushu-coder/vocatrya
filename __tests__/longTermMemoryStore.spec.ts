@@ -401,10 +401,11 @@ describe("capacity eviction protection (M2.1)", () => {
     // Nothing was silently evicted to make room.
     expect(await prisma.userMemoryEntry.count({ where: { userId } })).toBe(USER_MEMORY_MAX_ENTRIES);
     // And the curator's own write degrades to a no-op, never a manual loss.
-    await applyMemoryCurationAction({
+    const aiOutcome = await applyMemoryCurationAction({
       userId,
       action: { action: "upsert", category: "collaboration_habit", key: "ai_row", content: "y" },
     });
+    expect(aiOutcome).toEqual({ applied: false, reason: "store_full" });
     expect(await prisma.userMemoryEntry.count({ where: { userId } })).toBe(USER_MEMORY_MAX_ENTRIES);
     const rows = await prisma.userMemoryEntry.findMany({ where: { userId, source: "AI_EXTRACTED" } });
     expect(rows).toHaveLength(0);
@@ -444,6 +445,22 @@ describe("managed session memory snapshot (M2.1)", () => {
     // Compaction commit / manual edit refresh — the named events re-read.
     await refreshManagedMemoryBlockForConversation(userId, conversation.id);
     expect(await managedMemoryBlockForConversation(userId, conversation.id)).toContain("30k");
+  });
+
+  it("freezes an empty store on turn 1 so mid-session background extractions do not mutate turn 2's prefix", async () => {
+    const conversation = await prisma.chatConversation.create({
+      data: { userId, messages: "[]" },
+    });
+    expect(await managedMemoryBlockForConversation(userId, conversation.id)).toBe("");
+    // Background extraction arrives later in the same session.
+    await applyMemoryCurationAction({
+      userId,
+      action: { action: "upsert", category: "career_goal", key: "cities", content: "深圳" },
+    });
+    expect(await managedMemoryBlockForConversation(userId, conversation.id)).toBe("");
+    // Explicit compaction refresh picks up the newly learned memory.
+    await refreshManagedMemoryBlockForConversation(userId, conversation.id);
+    expect(await managedMemoryBlockForConversation(userId, conversation.id)).toContain("深圳");
   });
 
   it("re-freezes every conversation on user writes and clears when disabled", async () => {

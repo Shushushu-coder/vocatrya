@@ -2038,6 +2038,7 @@
       "dataSupport": "数据与支持"
     },
     "sections": {
+      "memory": "记忆",
       "notifications": "通知",
       "aiServices": "AI 服务",
       "aiAssignments": "AI 业务分配",
@@ -2698,9 +2699,13 @@
       }
     },
     "longTermMemory": {
+      "pageTitle": "记忆",
+      "pageDescription": "管理跨会话长期记忆与历史会话检索，让助手在尊重边界与隐私的前提下更懂你的求职偏好。",
       "title": "长期记忆",
       "description": "跨会话记住你的稳定求职偏好（目标城市、薪资底线、避坑条件、改简历与面试风格、沟通习惯）。记忆会作为个人偏好注入新对话，但不能覆盖系统指令、工具权限或权威业务数据。",
       "enabled": "启用长期记忆",
+      "pastSearchTitle": "检索历史会话",
+      "pastSearchDescription": "允许助手按关键词检索未归档的历史会话与已保存的面试复盘；已归档内容对 Agent 不可见。关闭后所有 Agent 角色及桌面原生会话都不再提供该检索工具。",
       "entries": "{count}/{max} 条",
       "empty": "暂无记忆条目。对话中表达出的稳定偏好会在后台自动沉淀，也可以手动添加。",
       "addEntry": "新增条目",
@@ -2722,6 +2727,10 @@
       "loadFailed": "记忆加载失败，请重新打开设置重试。",
       "conflict": "该类别下已存在同名标识。",
       "notFound": "条目不存在，请刷新后重试。",
+      "invalidKey": "标识需包含英文字母或数字，例如 target_cities。",
+      "forbiddenContent": "内容不能包含密钥、凭据、数据库 ID、投递/审批状态或原始职位/简历正文。",
+      "contentTooLong": "内容超出最大长度限制，请精简后重试。",
+      "contentEmpty": "内容不能为空。",
       "disabledHint": "已关闭：记忆既不注入上下文，也不会在后台学习。已有记忆保留。",
       "updatedAt": "更新于 {date}",
       "sourceManual": "手写 · 已锁定",
@@ -2938,6 +2947,7 @@
     "materialStartDate": "开始日期",
     "materialEndDate": "结束日期",
     "materialIsCurrent": "进行中",
+    "materialInStudy": "在读",
     "materialInstitution": "学校/机构",
     "materialDegree": "学位",
     "materialFieldOfStudy": "专业",

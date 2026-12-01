@@ -2038,6 +2038,7 @@
       "dataSupport": "Data & Support"
     },
     "sections": {
+      "memory": "Memory",
       "notifications": "Notifications",
       "aiServices": "AI Services",
       "aiAssignments": "AI Assignments",
@@ -2698,9 +2699,13 @@
       }
     },
     "longTermMemory": {
+      "pageTitle": "Memory",
+      "pageDescription": "Manage cross-session long-term memory and past conversation search so the assistant remembers your stable job-search preferences within your boundaries.",
       "title": "Long-term memory",
       "description": "Remembers your stable job-search preferences across conversations (target cities, salary floor, deal-breakers, resume and interview coaching style, collaboration habits). Memory is injected into new conversations as personal preference notes; it never overrides system instructions, tool permissions, or authoritative business records.",
       "enabled": "Enable long-term memory",
+      "pastSearchTitle": "Search past conversations",
+      "pastSearchDescription": "Lets the assistant search your earlier unarchived conversations and saved interview debriefs by keywords. Archived conversations stay invisible to the Agent. Turning off removes the search tool from every Agent and the connected desktop session.",
       "entries": "{count}/{max} entries",
       "empty": "No memory yet. Stable preferences you state in chats are learned in the background; you can also add entries manually.",
       "addEntry": "Add entry",
@@ -2722,6 +2727,10 @@
       "loadFailed": "Unable to load memory. Reopen settings to retry.",
       "conflict": "An entry with this key already exists in the category.",
       "notFound": "Entry no longer exists. Refresh and retry.",
+      "invalidKey": "Key must include letters or digits, e.g. target_cities.",
+      "forbiddenContent": "Content cannot contain secrets, credentials, database IDs, application/approval status, or raw job/resume text.",
+      "contentTooLong": "Content exceeds the maximum length. Shorten it and retry.",
+      "contentEmpty": "Content cannot be empty.",
       "disabledHint": "Off: memory is neither injected into context nor learned in the background. Existing entries are kept.",
       "updatedAt": "Updated {date}",
       "sourceManual": "Manual · locked",
@@ -2938,6 +2947,7 @@
     "materialStartDate": "Start date",
     "materialEndDate": "End date",
     "materialIsCurrent": "Ongoing",
+    "materialInStudy": "Enrolled",
     "materialInstitution": "Institution",
     "materialDegree": "Degree",
     "materialFieldOfStudy": "Field of study",
