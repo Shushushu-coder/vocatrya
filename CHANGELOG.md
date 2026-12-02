@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.4.4](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.3...v1.4.4) (2026-12-02)
+
+
+### Features
+
+* streamline empty state, context picker, and toolbar skills
+
+### Bug Fixes
+
+* persist toolbar skill toggles across desktop restarts
+* fix cross-volume self-update install, progress feedback, and auto-check
+
+### Other Changes
+
+* add 1.4.4 bilingual release notes
+* ignore local docs/future-directions notes
+
+
 ## [1.4.3](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.2...v1.4.3) (2026-12-01)
 
 
