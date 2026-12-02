@@ -15,6 +15,8 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   read_webpage: "nativeSession.tool.readWebpage",
   add_job: "nativeSession.tool.addJob",
   today_plan: "nativeSession.tool.todayPlan",
+  list_interviews: "nativeSession.tool.listInterviews",
+  interview_write: "nativeSession.tool.interviewWrite",
   review_resume: "nativeSession.tool.reviewResume",
   match_job: "nativeSession.tool.matchJob",
   notion_search: "nativeSession.tool.notionSearch",

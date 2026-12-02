@@ -1,6 +1,11 @@
 import { effectiveAgentToolNames, agentToolApproval } from "@/lib/agent/toolPermissions";
 it("intersects role, runtime and extension availability", () => {
-  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "get_job", "read_webpage", "get_resume", "today_plan_read", "search_past_conversations", "notion_read", "suggest_role"]);
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "search_past_conversations", "notion_read", "suggest_role"]);
+  // interview_write is pilot-only; the read is on every role's surface.
+  expect(effectiveAgentToolNames({ agentRole: "reflect" })).not.toContain("interview_write");
+  expect(effectiveAgentToolNames({ agentRole: "insight" })).not.toContain("interview_write");
+  expect(effectiveAgentToolNames({ agentRole: "insight" })).toContain("list_interviews");
+  expect(effectiveAgentToolNames({ agentRole: "pilot" })).toContain("interview_write");
   const general = effectiveAgentToolNames({ agentRole: null, freshNativeFull: true });
   expect(general).not.toContain("generate_cover_letter");
   // A sibling handoff needs siblings: the general assistant never gets it.
@@ -16,4 +21,8 @@ it("describes conditional local and mandatory external approvals accurately", ()
   expect(agentToolApproval("notion_update_content", false, "full")).toBe("none");
   expect(agentToolApproval("notion_delete_pages", false, "ask")).toBe("always");
   expect(agentToolApproval("notion_delete_pages", false, "full")).toBe("always");
+  // Interview writes keep the card in every mode — no lift under rules/full.
+  expect(agentToolApproval("interview_write", false, "ask")).toBe("always");
+  expect(agentToolApproval("interview_write", false, "rules")).toBe("always");
+  expect(agentToolApproval("interview_write", true, "full")).toBe("always");
 });

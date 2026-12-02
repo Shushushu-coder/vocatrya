@@ -3,6 +3,7 @@
 import { getToolName, type ToolUIPart } from "ai";
 import { AddJobResult } from "./AddJobResult";
 import { GetJobResult, ListJobsResult } from "./JobReadResult";
+import { InterviewWriteResult, ListInterviewsResult } from "./InterviewResult";
 import { GetResumeResult } from "./GetResumeResult";
 import { ReviewResumeResult } from "./ReviewResumeResult";
 import { MatchJobResult } from "./MatchJobResult";
@@ -26,6 +27,8 @@ import type {
   AgentCoverLetterResult,
   AgentGetJobResult,
   AgentGetResumeResult,
+  AgentInterviewWriteResult as AgentInterviewWriteResultType,
+  AgentListInterviewsResult,
   AgentListJobsResult,
   AgentMatchJobResult,
   AgentNotionReadResult,
@@ -104,6 +107,16 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
       />
     ) : toolName === "list_jobs" ? (
       <ListJobsResult output={part.output as AgentListJobsResult} />
+    ) : toolName === "list_interviews" ? (
+      <ListInterviewsResult
+        output={part.output as AgentListInterviewsResult}
+      />
+    ) : toolName === "interview_write" ? (
+      isQueuedWriteStub(part.output) ? null : (
+        <InterviewWriteResult
+          output={part.output as AgentInterviewWriteResultType}
+        />
+      )
     ) : toolName === "get_job" ? (
       <GetJobResult output={part.output as AgentGetJobResult} />
     ) : toolName === "read_webpage" ? (

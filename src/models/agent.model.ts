@@ -247,6 +247,74 @@ export type AgentGetJobResult =
   | { status: "no_job" }
   | { status: "unavailable"; reason: string };
 
+// One interview round = one INTERVIEW ApplicationProcessStep. Reflection
+// fields come from its 1:1 ApplicationInterviewDetail; prepPoints ride the
+// detail's structuredData "prep" key. All text is bounded for the model.
+export type AgentInterviewRound = {
+  stepId: string;
+  attemptId: string;
+  jobId: string;
+  jobTitle: string | null;
+  company: string | null;
+  label: string;
+  /** PENDING | IN_PROGRESS | COMPLETED | CANCELLED */
+  status: string;
+  scheduledAt: string | null;
+  scheduledAtPrecision: string | null;
+  scheduledAtZone: string | null;
+  completedAt: string | null;
+  result: string | null;
+  notes: string | null;
+  format: string | null;
+  prepPoints: string[] | null;
+  reflectionCompletedAt: string | null;
+  reflectionItemCount: number;
+  /** Bounded debrief text (may be truncated). */
+  reflectionText: string | null;
+  reflectionTruncated?: boolean;
+  /** Bounded preview of per-question notes. */
+  reflectionItems?: { questionText: string; answerNotes: string | null }[];
+};
+
+export type AgentListInterviewsResult =
+  | {
+      status: "ok";
+      jobId: string | null;
+      jobTitle?: string | null;
+      company?: string | null;
+      interviews: AgentInterviewRound[];
+      total: number;
+      truncated: boolean;
+    }
+  | { status: "no_job" }
+  | { status: "unavailable"; reason: string };
+
+// What interview_write returns to the model AND to the result card.
+export type AgentInterviewWriteResult =
+  | {
+      status: "ok";
+      action: "upsert_round" | "save_prep" | "save_reflection";
+      saved: true;
+      created?: boolean;
+      stepId: string;
+      jobId: string;
+      jobTitle?: string | null;
+      company?: string | null;
+      label?: string;
+      roundStatus?: string;
+      scheduledAt?: string | null;
+      prepCount?: number;
+      reflectionCompletedAt?: string | null;
+      reflectionItemCount?: number;
+    }
+  | {
+      status: "failed";
+      action: string;
+      saved: false;
+      code?: string;
+      message: string;
+    };
+
 export type AgentGetResumeResult =
   | {
       status: "ok";

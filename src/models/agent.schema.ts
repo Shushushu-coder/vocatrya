@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { McpAddJobInputShape } from "@/models/mcp.schema";
+import { parseDateOnly } from "@/lib/datetime/dateOnly";
 
 const chatRequestBase = {
   conversationId: z.string().min(1),
@@ -243,6 +244,134 @@ export const AgentGetJobSchema = z.object({
 });
 
 export type AgentGetJobInput = z.infer<typeof AgentGetJobSchema>;
+
+// jobId is an id list_jobs already returned for this user, or omitted so the
+// server uses the page-context job. Interview rounds only exist in the
+// canonical application-tracking mode; other modes report "unavailable".
+export const AgentListInterviewsSchema = z.object({
+  jobId: z
+    .string()
+    .optional()
+    .describe(
+      "Id of one saved job (as returned by list_jobs) to scope the interview list to. Omit it to use the job open on the current page when one is open, or to list recent interview rounds across all jobs when no job page is open.",
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(20)
+    .optional()
+    .describe("Maximum number of interview rounds to return (1-20). Defaults to 10 when omitted."),
+});
+
+export type AgentListInterviewsInput = z.infer<typeof AgentListInterviewsSchema>;
+
+export const AGENT_INTERVIEW_WRITE_ACTIONS = [
+  "upsert_round",
+  "save_prep",
+  "save_reflection",
+] as const;
+
+export type AgentInterviewWriteAction =
+  (typeof AGENT_INTERVIEW_WRITE_ACTIONS)[number];
+
+// Aggregate interview write tool. upsert_round creates or updates one
+// INTERVIEW process step on the job's application attempt (time, format,
+// status); save_prep stores preparation points on the round; save_reflection
+// stores the debrief text plus per-question notes. stepId values come from
+// list_interviews — the model never invents them.
+export const AgentInterviewWriteSchema = z.object({
+  action: z
+    .enum(AGENT_INTERVIEW_WRITE_ACTIONS)
+    .describe(
+      "upsert_round: create or update an interview round (needs jobId+label to create, or stepId to update). save_prep: store preparation points for a round (needs stepId+prepPoints). save_reflection: store the debrief for a round (needs stepId plus reflectionText, reflectionItems, or reflectionCompleted).",
+    ),
+  jobId: z
+    .string()
+    .optional()
+    .describe("Job id as returned by list_jobs. Required to create a new round; may be omitted when the job is open on the current page."),
+  stepId: z
+    .string()
+    .optional()
+    .describe("Interview round id as returned by list_interviews. Required for save_prep and save_reflection; pass it to update an existing round instead of creating a new one."),
+  attemptId: z
+    .string()
+    .optional()
+    .describe("Application attempt id from list_interviews, only needed to disambiguate when a job has several attempts."),
+  label: z
+    .string()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe("Round name such as 一面, HR 面, 二面, onsite. Required to create a new round; also used to match an existing round for idempotent upserts."),
+  scheduledDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((value) => parseDateOnly(value) !== null, {
+      message: "scheduledDate must be a real YYYY-MM-DD calendar date",
+    })
+    .optional()
+    .describe("Interview date in the user's own calendar, YYYY-MM-DD."),
+  scheduledHour: z
+    .number()
+    .int()
+    .min(0)
+    .max(23)
+    .optional()
+    .describe("Interview start hour in the user's local time (0-23). Required together with scheduledDate to set a time."),
+  scheduledMinute: z
+    .number()
+    .int()
+    .min(0)
+    .max(59)
+    .optional()
+    .describe("Interview start minute (0-59). Defaults to 0."),
+  format: z
+    .string()
+    .max(60)
+    .optional()
+    .describe("Interview format such as 视频, 电话, 现场, online, onsite."),
+  status: z
+    .enum(["scheduled", "completed", "cancelled"])
+    .optional()
+    .describe("Round status. 'scheduled' is the default for new rounds; 'completed' or 'cancelled' mark the round accordingly (completed also when recording a past interview)."),
+  result: z
+    .string()
+    .max(2000)
+    .optional()
+    .describe("Free-text outcome note for the round, e.g. 通过, 待定."),
+  notes: z
+    .string()
+    .max(4000)
+    .optional()
+    .describe("Free-text notes on the round. Replaces the stored notes on update."),
+  prepPoints: z
+    .array(z.string().min(1).max(500))
+    .max(30)
+    .optional()
+    .describe("Interview preparation bullet points for save_prep. Required for that action; when provided it replaces the stored prep list, and an empty array clears it."),
+  reflectionText: z
+    .string()
+    .max(20000)
+    .optional()
+    .describe("Debrief write-up for save_reflection: conclusions, highlights, what to improve, follow-ups. When provided it replaces the stored write-up; omit it to keep the existing text."),
+  reflectionItems: z
+    .array(
+      z.object({
+        questionText: z.string().min(1).max(2000),
+        answerNotes: z.string().max(4000).optional(),
+      }),
+    )
+    .max(50)
+    .optional()
+    .describe("Per-question debrief notes for save_reflection. When provided it replaces the stored item list; omit it to keep existing items, or pass an empty array to clear them."),
+  reflectionCompleted: z
+    .boolean()
+    .optional()
+    .describe("For save_reflection: true marks the debrief finished, false unmarks it, omitted keeps the current mark."),
+});
+
+export type AgentInterviewWriteInput = z.infer<typeof AgentInterviewWriteSchema>;
 
 export const AgentReadWebpageSchema = z.object({
   url: z

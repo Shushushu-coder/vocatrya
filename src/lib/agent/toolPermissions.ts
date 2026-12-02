@@ -17,7 +17,7 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
   const role = normalizeAgentRole(input.agentRole);
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
-  const names = ["add_job", "list_jobs", "get_job", "read_webpage", "get_resume", "review_resume", "match_job",
+  const names = ["add_job", "list_jobs", "get_job", "list_interviews", "interview_write", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
     // M3 cross-session scenario search: independent settings switch, default
     // on — explicit off keeps the tool out of every surface (3C).
@@ -42,6 +42,9 @@ export function agentToolApproval(name: string, freshNativeFull: boolean, mode: 
   if (mode === "full" && ["add_job", "match_job", "notion_create_page", "notion_append_content", "notion_update_record"].includes(name)) return "none";
   if (mode === "rules" && ["add_job", "match_job"].includes(name)) return "none";
   if (NOTION_CONFIRM_WRITES.includes(name) || FEISHU_CONFIRM_WRITES.includes(name)) return "always";
+  // Interview writes keep the approval card in every mode — the gate is part
+  // of the tool contract, not a convenience lift rules/full may skip.
+  if (name === "interview_write") return "always";
   // today_plan is input-conditional like add_job: only the "suggest" action
   // raises the adopt-plan card, and it keeps that gate in every mode.
   return name === "add_job" || name === "today_plan" ? "conditional" : "none";

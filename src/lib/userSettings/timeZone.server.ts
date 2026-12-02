@@ -1,4 +1,5 @@
 import "server-only";
+import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
 import { parseSettingsDocument } from "./patch";
 import { resolveUserTimeZone } from "./timeZone";
@@ -16,8 +17,11 @@ import { resolveUserTimeZone } from "./timeZone";
  * consumers — nothing deeper in the stack should substitute
  * runtimeTimeZone() for account semantics.
  */
-export async function getUserTimeZone(userId: string): Promise<string> {
-  const row = await prisma.userSettings.findUnique({
+export async function getUserTimeZone(
+  userId: string,
+  db: PrismaClient = prisma,
+): Promise<string> {
+  const row = await db.userSettings.findUnique({
     where: { userId },
     select: { settings: true },
   });

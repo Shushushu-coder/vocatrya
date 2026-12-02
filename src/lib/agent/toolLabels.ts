@@ -8,6 +8,8 @@ export const AGENT_TOOL_LABEL_KEYS = {
   generate_cover_letter: "agent.tools.coverLetter",
   today_plan_read: "agent.tools.todayPlanRead",
   today_plan: "agent.tools.todayPlan",
+  list_interviews: "agent.tools.listInterviews",
+  interview_write: "agent.tools.interviewWrite",
 } as const;
 
 export type AgentToolLabelKey =

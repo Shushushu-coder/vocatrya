@@ -153,6 +153,8 @@ describe("agent chat system prompt", () => {
       "suggest_role",
       "today_plan_read",
       "search_past_conversations",
+      "list_interviews",
+      "interview_write",
       "today_plan",
     ]);
     expect(AGENT_CHAT_PROMPT_SECTIONS.capabilities).toContain("list_jobs");

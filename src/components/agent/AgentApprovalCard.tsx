@@ -144,6 +144,84 @@ function TodayPlanBody({ input }: { input: Record<string, unknown> }) {
   );
 }
 
+// INTERVIEW-WRITE: the card shows the exact fields that will be written on
+// Confirm — the approval-bound toolCall replays this same input.
+function InterviewWriteBody({ input }: { input: Record<string, unknown> }) {
+  const { t } = useI18n();
+  const action = text(input.action);
+  const schedule =
+    text(input.scheduledDate) &&
+    (typeof input.scheduledHour === "number"
+      ? `${text(input.scheduledDate)} ${String(input.scheduledHour).padStart(2, "0")}:${String(typeof input.scheduledMinute === "number" ? input.scheduledMinute : 0).padStart(2, "0")}`
+      : text(input.scheduledDate));
+  const prepPoints = Array.isArray(input.prepPoints)
+    ? input.prepPoints.filter((i): i is string => typeof i === "string")
+    : [];
+  const items = Array.isArray(input.reflectionItems)
+    ? input.reflectionItems.filter(
+        (i): i is { questionText?: unknown; answerNotes?: unknown } =>
+          typeof i === "object" && i !== null,
+      )
+    : [];
+  return (
+    <div className="mt-1">
+      <Row
+        label={t("agentInterview.action")}
+        value={action ? t(`agentInterview.${action}`) : undefined}
+      />
+      <Row label={t("agentInterview.round")} value={text(input.label)} />
+      <Row label={t("agentInterview.scheduledAt")} value={schedule} />
+      <Row label={t("agentInterview.format")} value={text(input.format)} />
+      <Row label={t("agentInterview.status")} value={text(input.status)} />
+      <Row label={t("agentInterview.result")} value={text(input.result)} />
+      <Row label={t("agentInterview.notes")} value={text(input.notes)} />
+      {prepPoints.length > 0 && (
+        <div className="mt-2 rounded-sm border bg-muted/20 p-2">
+          <p className="text-xs text-muted-foreground">
+            {t("agentInterview.prep")}
+          </p>
+          <ul className="mt-1 max-h-40 list-disc space-y-0.5 overflow-auto pl-4 text-xs">
+            {prepPoints.map((point, i) => (
+              <li key={i} className="break-words">
+                {point}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {text(input.reflectionText) && (
+        <div className="mt-2 rounded-sm border bg-muted/20 p-2">
+          <p className="text-xs text-muted-foreground">
+            {t("agentInterview.reflection")}
+          </p>
+          <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs">
+            {text(input.reflectionText)}
+          </pre>
+        </div>
+      )}
+      {items.length > 0 && (
+        <div className="mt-2 rounded-sm border bg-muted/20 p-2">
+          <ul className="mt-1 max-h-40 space-y-1 overflow-auto text-xs">
+            {items.map((item, i) => (
+              <li key={i} className="break-words">
+                <span className="font-medium">{text(item.questionText)}</span>
+                {text(item.answerNotes) ? (
+                  <span className="text-muted-foreground">
+                    {` — ${text(item.answerNotes)}`}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t("agentInterview.confirmHint")}
+      </p>
+    </div>
+  );
+}
+
 function MatchJobBody({ input }: { input: Record<string, unknown> }) {
   const { t } = useI18n();
   const resumeTitle = text(input.resumeTitle);
@@ -311,6 +389,8 @@ export function AgentProposalInputBody({
           priorMessages={priorMessages}
         />
       );
+    case "interview_write":
+      return <InterviewWriteBody input={input} />;
     case "match_job":
       return <MatchJobBody input={input} />;
     case "today_plan":

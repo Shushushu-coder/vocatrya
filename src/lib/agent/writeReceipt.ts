@@ -11,6 +11,7 @@ const writeTools = new Set([
   "match_job",
   "generate_cover_letter",
   "today_plan",
+  "interview_write",
   "notion_create_page",
   "notion_append_content",
   "notion_update_record",

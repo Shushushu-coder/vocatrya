@@ -35,6 +35,8 @@ import {
   AgentCanonicalMatchJobSchema,
   AgentGetJobSchema,
   AgentGetResumeSchema,
+  AgentInterviewWriteSchema,
+  AgentListInterviewsSchema,
   AgentListJobsSchema,
   AgentMatchJobSchema,
   AgentNotionUpdateContentSchema,
@@ -48,6 +50,7 @@ import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
 import { buildGetJobTool } from "@/lib/agent/tools/getJob";
 import { buildGetResumeTool } from "@/lib/agent/tools/getResume";
 import { buildListJobsTool } from "@/lib/agent/tools/listJobs";
+import { buildListInterviewsTool } from "@/lib/agent/tools/listInterviews";
 import { buildSearchPastConversationsTool } from "@/lib/agent/tools/searchPastConversations";
 import { buildTodayPlanReadTool } from "@/lib/agent/tools/todayPlan";
 import { buildReadWebpageTool } from "@/lib/agent/tools/readWebpage";
@@ -79,6 +82,8 @@ import {
   createAndApproveFullAccessProposal,
   createNativeOperationProposal,
 } from "@/lib/agent/operationProposal";
+import { executeInterviewWrite } from "@/lib/agent/interviewWrite.server";
+import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import {
   executeAddJobWrite,
   executeLegacyMatchJobWrite,
@@ -102,6 +107,7 @@ const RESULT_MAX_CHARS = 8000;
 export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_jobs",
   "get_job",
+  "list_interviews",
   "get_resume",
   "today_plan_read",
   "search_past_conversations",
@@ -117,6 +123,7 @@ export const NATIVE_BUSINESS_CORE_WRITE_TOOLS = [
   "today_plan",
   "review_resume",
   "match_job",
+  "interview_write",
 ] as const;
 
 const NATIVE_BUSINESS_READ_TOOLS = new Set<string>([
@@ -148,6 +155,7 @@ export function isNativeBusinessWriteTool(name: string): boolean {
 const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   list_jobs: AgentListJobsSchema,
   get_job: AgentGetJobSchema,
+  list_interviews: AgentListInterviewsSchema,
   get_resume: AgentGetResumeSchema,
   today_plan_read: AgentTodayPlanReadSchema,
   search_past_conversations: AgentSearchPastConversationsSchema,
@@ -360,6 +368,8 @@ function findReadToolExecutor(
       return buildListJobsTool(record.userId) as unknown as ExecutableTool;
     case "get_job":
       return buildGetJobTool(record.userId, record.pageJobId ?? undefined) as unknown as ExecutableTool;
+    case "list_interviews":
+      return buildListInterviewsTool(record.userId, record.pageJobId ?? undefined, { db }) as unknown as ExecutableTool;
     case "get_resume":
       return buildGetResumeTool(record.userId, record.pageResumeId ?? undefined) as unknown as ExecutableTool;
     case "today_plan_read":
@@ -501,6 +511,12 @@ export function findNativeBusinessTool(
       return {
         description: AGENT_TOOL_DESCRIPTIONS.review_resume,
         inputSchema: AgentReviewResumeSchema,
+        annotations,
+      };
+    case "interview_write":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.interview_write,
+        inputSchema: AgentInterviewWriteSchema,
         annotations,
       };
     case "match_job":
@@ -898,7 +914,59 @@ export async function executeNativeBusinessToolCall(input: {
     }
   }
 
-  // 5. notion_update_content (in-place body edit — immediate, no proposal card)
+  // 5. interview_write (every action approval-gated in every mode — the
+  //    approval policy resolves to "always", so this is proposal-path only;
+  //    the direct branch stays for contract completeness).
+  if (name === "interview_write") {
+    const validated = validateLocalProposalInput("interview_write", args ?? {}, {
+      pageJobId: record.pageJobId,
+    });
+    if (!validated.ok) {
+      return { ok: false, error: `invalid input: ${validated.error}` };
+    }
+    const needsApproval = approvalPolicy === "always" || approvalPolicy === "conditional";
+    if (needsApproval) {
+      try {
+        const proposal = await createNativeOperationProposal(db, {
+          userId: record.userId,
+          conversationId: record.conversationId,
+          turnKey: record.turnKey,
+          toolName: "interview_write",
+          validatedInput: validated.data,
+          inputHash: localProposalInputHash(validated.data),
+          material: { pageJobId: record.pageJobId },
+        });
+        record.mintedProposalIds.add(proposal.id);
+        return okJson(
+          approvalRequiredPayload({
+            tool: "interview_write",
+            proposalId: proposal.id,
+            approvalId: proposal.approvalId,
+            expiresAt: proposal.expiresAt,
+            summary: localProposalSummaryOf("interview_write", validated.data),
+          }),
+        );
+      } catch (error) {
+        log.error("[native-mcp] interview_write proposal failed", { error: String(error) });
+        return { ok: false, error: "failed to create approval proposal" };
+      }
+    }
+    try {
+      const result = await executeInterviewWrite({
+        userId: record.userId,
+        rawInput: validated.data,
+        pageJobId: record.pageJobId,
+        timeZone: await getUserTimeZone(record.userId, db).catch(() => undefined),
+        db,
+      });
+      return okJson(result);
+    } catch (error) {
+      log.error("[native-mcp] interview_write direct write failed", { error: String(error) });
+      return { ok: false, error: "tool execution failed" };
+    }
+  }
+
+  // 6. notion_update_content (in-place body edit — immediate, no proposal card)
   if (name === NOTION_TOOL.updateContent) {
     const parsed = AgentNotionUpdateContentSchema.safeParse(args ?? {});
     if (!parsed.success) {
@@ -923,7 +991,7 @@ export async function executeNativeBusinessToolCall(input: {
     }
   }
 
-  // 6. Detached external writes (Notion create/append/update_record/delete, Feishu writes)
+  // 7. Detached external writes (Notion create/append/update_record/delete, Feishu writes)
   if (isDetachedWriteTool(name)) {
     const spec = DETACHED_WRITE_SPECS[name];
     const parsed = spec.schema.safeParse(args ?? {});

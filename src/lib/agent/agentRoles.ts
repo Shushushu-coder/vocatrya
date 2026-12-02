@@ -59,6 +59,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   insight: [
     "list_jobs",
     "get_job",
+    "list_interviews",
     "read_webpage",
     "get_resume",
     "review_resume",
@@ -74,6 +75,8 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   pilot: [
     "list_jobs",
     "get_job",
+    "list_interviews",
+    "interview_write",
     "read_webpage",
     "get_resume",
     "add_job",
@@ -97,6 +100,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   reflect: [
     "list_jobs",
     "get_job",
+    "list_interviews",
     "read_webpage",
     "get_resume",
     "notion_search",

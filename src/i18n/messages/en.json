@@ -67,7 +67,9 @@
       "feishuReadDoc": "Read Feishu doc",
       "feishuCreateDoc": "Create Feishu doc",
       "feishuAppendContent": "Append to Feishu doc",
-      "feishuUpdateContent": "Edit Feishu doc"
+      "feishuUpdateContent": "Edit Feishu doc",
+      "listInterviews": "Read interviews",
+      "interviewWrite": "Record interview"
     }
   },
   "canonicalImport": {
@@ -2655,7 +2657,9 @@
       "coverLetter": "Write cover letter",
       "todayPlanRead": "Read today's checklist",
       "todayPlan": "Update today's checklist",
-      "generic": "Action"
+      "generic": "Action",
+      "listInterviews": "List interviews",
+      "interviewWrite": "Record interview"
     },
     "errors": {
       "conversationChanged": "This conversation has been updated. Its saved history has been reloaded; repeat your action when ready.",
@@ -2796,7 +2800,9 @@
         "resume_interview_style": "Resume & interview style",
         "collaboration_habit": "Collaboration habits"
       }
-    }
+    },
+    "listingInterviews": "Reading interviews…",
+    "updatingInterview": "Preparing interview record…"
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",
@@ -4230,5 +4236,37 @@
     "createFailed": "Could not create a conversation.",
     "createAndAdd": "Create chat and add",
     "undoSkipped": "Some items changed later and were kept."
+  },
+  "agentInterview": {
+    "action": "Action",
+    "upsert_round": "Interview round",
+    "save_prep": "Interview prep",
+    "save_reflection": "Interview debrief",
+    "round": "Round",
+    "format": "Format",
+    "time": "Time",
+    "status": "Status",
+    "result": "Result",
+    "notes": "Notes",
+    "prep": "Prep points",
+    "reflection": "Debrief",
+    "scheduledAt": "Scheduled",
+    "savedRound": "Saved interview round: {label}",
+    "updatedRound": "Updated interview round: {label}",
+    "savedPrep": "Saved {count} prep points",
+    "savedReflection": "Debrief saved ({count} items)",
+    "noInterviews": "No interview records",
+    "roundStatus": "Status: {status}",
+    "failed": "Save failed: {message}",
+    "st": {
+      "scheduled": "Scheduled",
+      "completed": "Completed",
+      "cancelled": "Cancelled",
+      "PENDING": "Pending",
+      "IN_PROGRESS": "In progress",
+      "COMPLETED": "Completed",
+      "CANCELLED": "Cancelled"
+    },
+    "confirmHint": "Confirming writes this to the interview record."
   }
 }

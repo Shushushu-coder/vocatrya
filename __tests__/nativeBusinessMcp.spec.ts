@@ -212,6 +212,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       'add_job',
       'list_jobs',
       'get_job',
+      'list_interviews',
+      'interview_write',
       'read_webpage',
       'get_resume',
       'review_resume',
@@ -227,6 +229,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     });
     expect(withIntegrations).toContain('add_job');
     expect(withIntegrations).toContain('today_plan');
+    expect(withIntegrations).toContain('list_interviews');
+    expect(withIntegrations).toContain('interview_write');
     expect(withIntegrations).toContain(NOTION_TOOL.createPage);
     expect(withIntegrations).toContain(NOTION_TOOL.deletePages);
     expect(withIntegrations).toContain(FEISHU_TOOL.createDoc);

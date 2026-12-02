@@ -17,6 +17,8 @@ import { buildNotionAgentTools } from "./notion";
 import { buildFeishuAgentTools } from "./feishu";
 import { buildTodayPlanReadTool, buildTodayPlanTool } from "./todayPlan";
 import { buildSearchPastConversationsTool } from "./searchPastConversations";
+import { buildListInterviewsTool } from "./listInterviews";
+import { buildInterviewWriteTool } from "./interviewWrite";
 import type { PermissionMode } from "../preferences";
 
 // The three nested tools deliberately break the "a tool touches neither the
@@ -95,6 +97,13 @@ export function buildAgentTools(ctx: {
     }),
     list_jobs: buildListJobsTool(ctx.userId),
     get_job: buildGetJobTool(ctx.userId, ctx.pageContext?.jobId),
+    // P0-3 interview records: read is role-scoped by the allowlist; the write
+    // keeps its approval gate in every mode (it is deliberately absent from
+    // the rules/full needsApproval lift below).
+    list_interviews: buildListInterviewsTool(ctx.userId, ctx.pageContext?.jobId),
+    interview_write: buildInterviewWriteTool(ctx.userId, ctx.pageContext?.jobId, {
+      request: ctx.request,
+    }),
     read_webpage: buildReadWebpageTool(ctx.messages ?? []),
     get_resume: buildGetResumeTool(ctx.userId, ctx.pageContext?.resumeId),
     review_resume: buildReviewResumeTool({

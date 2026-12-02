@@ -14,6 +14,10 @@ export function AgentToolRunningCard({ part }: { part: ToolUIPart }) {
       ? t("agent.preparingAddJob")
       : toolName === "list_jobs"
         ? t("agent.listingJobs")
+        : toolName === "list_interviews"
+          ? t("agent.listingInterviews")
+          : toolName === "interview_write"
+            ? t("agent.updatingInterview")
         : toolName === "get_job"
           ? t("agent.readingJob")
           : toolName === "read_webpage"

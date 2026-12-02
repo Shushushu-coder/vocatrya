@@ -44,6 +44,8 @@ describe("list_jobs and get_job", () => {
       "add_job",
       "list_jobs",
       "get_job",
+      "list_interviews",
+      "interview_write",
       "read_webpage",
       "get_resume",
       "review_resume",

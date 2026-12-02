@@ -42,6 +42,8 @@ import {
   type DetachedWriteSpec,
   type DetachedWriteVerify,
 } from "@/lib/agent/detachedWrite";
+import { executeInterviewWrite } from "@/lib/agent/interviewWrite.server";
+import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import {
   executeAddJobWrite,
   executeCanonicalMatchJobWrite,
@@ -759,6 +761,36 @@ async function executeLocalAgentWriteTask(
         await settle({
           outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
           outcome: { ...result, saved: false, tool: "today_plan", code },
+          taskStatus: HARNESS_TASK_STATUS.FAILED,
+          failureCode: code,
+        });
+      }
+      return;
+    }
+
+    if (toolName === "interview_write") {
+      const result = await executeInterviewWrite({
+        userId: task.userId,
+        rawInput: validated.data,
+        pageJobId: material.pageJobId ?? null,
+        timeZone: await getUserTimeZone(task.userId, db).catch(() => undefined),
+        db,
+      });
+      if (result.status === "ok" && result.saved) {
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.SUCCEEDED,
+          outcome: { ...result, saved: true, tool: "interview_write" },
+          taskStatus: HARNESS_TASK_STATUS.SUCCEEDED,
+          failureCode: null,
+        });
+      } else {
+        const code =
+          result.status === "failed" && typeof result.code === "string"
+            ? result.code
+            : result.status.toUpperCase();
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
+          outcome: { ...result, saved: false, tool: "interview_write", code },
           taskStatus: HARNESS_TASK_STATUS.FAILED,
           failureCode: code,
         });

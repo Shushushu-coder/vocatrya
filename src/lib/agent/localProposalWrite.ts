@@ -35,6 +35,7 @@ import {
   AgentAddJobParseSchema,
   AgentAddJobSchema,
   AgentCanonicalMatchJobSchema,
+  AgentInterviewWriteSchema,
   AgentMatchJobSchema,
   AgentTodayPlanSchema,
 } from "@/models/agent.schema";
@@ -59,6 +60,7 @@ export const LOCAL_PROPOSAL_WRITE_TOOLS = [
   "add_job",
   "today_plan",
   "match_job",
+  "interview_write",
 ] as const;
 
 export type LocalProposalWriteToolName =
@@ -198,6 +200,46 @@ export function validateLocalProposalInput(
       }
       return { ok: true, data: parsed.data as Record<string, unknown> };
     }
+    case "interview_write": {
+      const parsed = AgentInterviewWriteSchema.safeParse(raw ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false,
+          error: parsed.error.issues
+            .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+            .join("; "),
+        };
+      }
+      const data = parsed.data;
+      const text = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+      switch (data.action) {
+        case "upsert_round":
+          if (!text(data.stepId) && !text(data.jobId) && !text(material.pageJobId)) {
+            return { ok: false, error: "upsert_round needs a stepId to update or a jobId to create" };
+          }
+          if (!text(data.stepId) && !text(data.label)) {
+            return { ok: false, error: "upsert_round needs a label to create a new round" };
+          }
+          break;
+        case "save_prep":
+          if (!text(data.stepId)) return { ok: false, error: "save_prep needs a stepId" };
+          if (!Array.isArray(data.prepPoints)) {
+            return { ok: false, error: "save_prep needs prepPoints (an empty array clears them)" };
+          }
+          break;
+        case "save_reflection":
+          if (!text(data.stepId)) return { ok: false, error: "save_reflection needs a stepId" };
+          if (
+            data.reflectionText === undefined &&
+            data.reflectionItems === undefined &&
+            data.reflectionCompleted === undefined
+          ) {
+            return { ok: false, error: "save_reflection needs reflectionText, reflectionItems, or reflectionCompleted" };
+          }
+          break;
+      }
+      return { ok: true, data: data as Record<string, unknown> };
+    }
   }
 }
 
@@ -235,6 +277,35 @@ export function localProposalSummaryOf(
           ? input.resumeTitle.trim()
           : undefined;
       return { target: resumeTitle ?? "career-profile" };
+    }
+    case "interview_write": {
+      const label =
+        typeof input.label === "string" && input.label.trim()
+          ? input.label.trim()
+          : undefined;
+      const target =
+        input.action === "upsert_round"
+          ? (label ?? "interview round")
+          : input.action === "save_prep"
+            ? "interview prep"
+            : "interview reflection";
+      const parts: string[] = [];
+      if (typeof input.scheduledDate === "string") {
+        parts.push(input.scheduledDate);
+      }
+      if (typeof input.status === "string") parts.push(input.status);
+      if (Array.isArray(input.prepPoints) && input.prepPoints.length > 0) {
+        parts.push(
+          input.prepPoints
+            .filter((v): v is string => typeof v === "string")
+            .slice(0, 4)
+            .join(" / "),
+        );
+      }
+      if (typeof input.reflectionText === "string" && input.reflectionText.trim()) {
+        parts.push(input.reflectionText.trim().slice(0, 120));
+      }
+      return { target, content: parts.join(" · ").slice(0, 200) || undefined };
     }
     default:
       return {};

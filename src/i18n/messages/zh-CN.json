@@ -67,7 +67,9 @@
       "feishuReadDoc": "读取飞书文档",
       "feishuCreateDoc": "创建飞书文档",
       "feishuAppendContent": "追加飞书文档内容",
-      "feishuUpdateContent": "编辑飞书文档"
+      "feishuUpdateContent": "编辑飞书文档",
+      "listInterviews": "读取面试记录",
+      "interviewWrite": "记录面试信息"
     }
   },
   "canonicalImport": {
@@ -2655,7 +2657,9 @@
       "coverLetter": "生成求职信",
       "todayPlanRead": "读取今日清单",
       "todayPlan": "更新今日清单",
-      "generic": "操作"
+      "generic": "操作",
+      "listInterviews": "查看面试",
+      "interviewWrite": "记录面试"
     },
     "errors": {
       "conversationChanged": "该对话已发生更新，已重新加载保存的记录。请重新操作。",
@@ -2796,7 +2800,9 @@
         "resume_interview_style": "简历与面试风格",
         "collaboration_habit": "协作习惯"
       }
-    }
+    },
+    "listingInterviews": "正在查看面试记录…",
+    "updatingInterview": "正在准备面试记录…"
   },
   "errors": {
     "generic": "操作遇到问题，请重试",
@@ -4230,5 +4236,37 @@
     "createFailed": "无法创建会话。",
     "createAndAdd": "创建会话并添加",
     "undoSkipped": "部分事项已有后续修改，已保留。"
+  },
+  "agentInterview": {
+    "action": "操作",
+    "upsert_round": "面试轮次",
+    "save_prep": "面试准备",
+    "save_reflection": "面试复盘",
+    "round": "轮次",
+    "format": "形式",
+    "time": "时间",
+    "status": "状态",
+    "result": "结果",
+    "notes": "备注",
+    "prep": "准备要点",
+    "reflection": "复盘",
+    "scheduledAt": "时间安排",
+    "savedRound": "已保存面试轮次：{label}",
+    "updatedRound": "已更新面试轮次：{label}",
+    "savedPrep": "已保存 {count} 条准备要点",
+    "savedReflection": "已保存复盘（{count} 条问答）",
+    "noInterviews": "暂无面试记录",
+    "roundStatus": "状态：{status}",
+    "failed": "保存失败：{message}",
+    "st": {
+      "scheduled": "已安排",
+      "completed": "已完成",
+      "cancelled": "已取消",
+      "PENDING": "待进行",
+      "IN_PROGRESS": "进行中",
+      "COMPLETED": "已完成",
+      "CANCELLED": "已取消"
+    },
+    "confirmHint": "确认后将写入面试记录。"
   }
 }
