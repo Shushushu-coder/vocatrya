@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, nativeTheme, nativeImage, Menu, Tray, session, globalShortcut, net } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, nativeTheme, nativeImage, Menu, Tray, session, globalShortcut, net, powerMonitor } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { DESKTOP_APP_ID, PRODUCT_NAME } = require("./installer-identity");
@@ -109,8 +109,51 @@ if (!singleInstance) {
   let migrationChild = null;
   let shuttingDown = false;
   let backendExpectedExit = false;
+  let appUpdateService = null;
   let appUpdateCheckTimer = null;
+  let appUpdateStartupTimer = null;
+  let appUpdateRetryTimer = null;
+  let appUpdateRetryCount = 0;
+  let onPowerResume = null;
   let logDirectory;
+
+  const APP_UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+  const APP_UPDATE_STARTUP_DELAY_MS = 3_000;
+  const APP_UPDATE_RETRY_DELAY_MS = 2 * 60 * 1000;
+  const APP_UPDATE_MAX_RETRIES = 3;
+
+  function triggerAutomaticUpdateCheck(reason) {
+    if (shuttingDown || desktopLifecycle.isQuitting() || !appUpdateService) return;
+    void appUpdateService
+      .checkForUpdate({ automatic: true })
+      .then((result) => {
+        if (result && result.ok) {
+          appUpdateRetryCount = 0;
+          if (appUpdateRetryTimer) {
+            clearTimeout(appUpdateRetryTimer);
+            appUpdateRetryTimer = null;
+          }
+          return;
+        }
+        if (
+          !shuttingDown &&
+          !desktopLifecycle.isQuitting() &&
+          result?.code !== "CHECK_CHANNEL_CHANGED" &&
+          appUpdateRetryCount < APP_UPDATE_MAX_RETRIES &&
+          !appUpdateRetryTimer
+        ) {
+          appUpdateRetryCount += 1;
+          appUpdateRetryTimer = setTimeout(() => {
+            appUpdateRetryTimer = null;
+            triggerAutomaticUpdateCheck(`retry-${appUpdateRetryCount}`);
+          }, APP_UPDATE_RETRY_DELAY_MS);
+          if (typeof appUpdateRetryTimer.unref === "function") appUpdateRetryTimer.unref();
+        }
+      })
+      .catch((error) => {
+        console.warn(`[app-update] automatic update check (${reason}) failed`, error);
+      });
+  }
 
   function runtimeRoot() {
     return app.isPackaged
@@ -523,6 +566,12 @@ if (!singleInstance) {
         createdWindow.show();
       }
     });
+    createdWindow.on("focus", () => {
+      triggerAutomaticUpdateCheck("window-focus");
+    });
+    createdWindow.on("show", () => {
+      triggerAutomaticUpdateCheck("window-show");
+    });
     createdWindow.on("closed", () => {
       if (mainWindow === createdWindow) mainWindow = undefined;
     });
@@ -641,13 +690,18 @@ if (!singleInstance) {
       // download, mandatory SHA256SUMS verification, and the NSIS handoff
       // all live in the main process. The renderer's bridge can only pick
       // a channel and start/cancel/install — no paths or URLs cross it.
-      const appUpdateService = createAppUpdateService({
+      const updateLogPath = path.join(
+        foundationLayout ? foundationLayout.logDirectory : path.join(stateRoot(), "logs"),
+        "app-update.log",
+      );
+      appUpdateService = createAppUpdateService({
         app,
         electronNet: net,
         cacheDir: path.join(foundationLayout ? foundationLayout.tmpDir : path.join(stateRoot(), "tmp"), "updates"),
         channelStore: createUpdateChannelStore({
           filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), UPDATE_CHANNEL_FILE_NAME),
         }),
+        logFilePath: updateLogPath,
         emitState: (snapshot) => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send("appUpdate:progress", snapshot);
@@ -664,12 +718,19 @@ if (!singleInstance) {
         getWindow: () => mainWindow,
         getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
       });
+      appUpdateStartupTimer = setTimeout(() => {
+        appUpdateStartupTimer = null;
+        triggerAutomaticUpdateCheck("startup");
+      }, APP_UPDATE_STARTUP_DELAY_MS);
+      if (typeof appUpdateStartupTimer.unref === "function") appUpdateStartupTimer.unref();
       appUpdateCheckTimer = setInterval(() => {
-        void appUpdateService.checkForUpdate({ automatic: true }).catch((error) => {
-          console.warn("[app-update] automatic update check failed", error);
-        });
-      }, 60 * 60 * 1000);
+        triggerAutomaticUpdateCheck("interval");
+      }, APP_UPDATE_CHECK_INTERVAL_MS);
       if (typeof appUpdateCheckTimer.unref === "function") appUpdateCheckTimer.unref();
+      if (powerMonitor && typeof powerMonitor.on === "function") {
+        onPowerResume = () => triggerAutomaticUpdateCheck("power-resume");
+        powerMonitor.on("resume", onPowerResume);
+      }
       hostedSessionBroker = await startHostedSessionBroker({ token: internalToken,
         store: createHostedSessionStore({ directory: resolveHostedSessionDirectory({ isPackaged: app.isPackaged, foundationLayout, stateRoot: stateRoot() }), safeStorage, logger: console }),
         logger: console,
@@ -780,6 +841,18 @@ if (!singleInstance) {
       if (appUpdateCheckTimer) {
         clearInterval(appUpdateCheckTimer);
         appUpdateCheckTimer = null;
+      }
+      if (appUpdateStartupTimer) {
+        clearTimeout(appUpdateStartupTimer);
+        appUpdateStartupTimer = null;
+      }
+      if (appUpdateRetryTimer) {
+        clearTimeout(appUpdateRetryTimer);
+        appUpdateRetryTimer = null;
+      }
+      if (onPowerResume && powerMonitor && typeof powerMonitor.removeListener === "function") {
+        powerMonitor.removeListener("resume", onPowerResume);
+        onPowerResume = null;
       }
       desktopLifecycle.dispose();
       try {

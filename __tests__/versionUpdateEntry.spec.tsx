@@ -541,6 +541,33 @@ describe("desktop update flow", () => {
     );
     expect(screen.getByTestId("update-recheck")).not.toBeDisabled();
   });
+
+  it("suppresses the webOnly fallback copy inside the Electron desktop shell", async () => {
+    markDesktopShell();
+    const { bridge } = makeBridge();
+    window.vocatryaUpdate = bridge;
+    render(
+      <I18nProvider initialLocale="en" loadPersistedLocale={nullLocaleLoader}>
+        <VersionUpdateEntry checkDelayMs={0} webOnly />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(screen.queryByTestId("version-capsule")).toBeNull());
+    expect(bridge.getState).not.toHaveBeenCalled();
+    expect(bridge.checkForUpdate).not.toHaveBeenCalled();
+  });
+
+  it("triggers an automatic recheck when opening the popover in desktop mode", async () => {
+    markDesktopShell();
+    const { bridge } = makeBridge();
+    window.vocatryaUpdate = bridge;
+    const user = userEvent.setup();
+    renderEntry();
+    await waitFor(() => expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1));
+
+    await openPopover(user);
+    await waitFor(() => expect(bridge.checkForUpdate).toHaveBeenCalledTimes(2));
+    expect(bridge.checkForUpdate).toHaveBeenLastCalledWith({ automatic: true });
+  });
 });
 
 describe("update channel setting (Settings → About)", () => {

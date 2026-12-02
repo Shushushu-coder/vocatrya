@@ -10,6 +10,54 @@
   ; Do not remove $LOCALAPPDATA\Vocatrya (database, secrets, files, backups, logs).
 !macroend
 
+; Cross-volume upgrade safety for customRemoveFiles.
+; Upstream uninstaller.nsh runs `un.atomicRMDir` when `--updated` is passed,
+; renaming every file in `$INSTDIR` into `$PLUGINSDIR\old-install`. When the
+; user installed Vocatrya onto a non-system volume (e.g. G:\Vocatrya) while
+; %TEMP% ($PLUGINSDIR) lives on C:\, NSIS `Rename` (Win32 MoveFile) fails
+; across volumes with ERROR_NOT_SAME_DEVICE and aborts every upgrade with exit
+; code 2. Keep atomic rename on same-volume upgrades; on cross-volume upgrades
+; verify the executable is unlocked and remove `$INSTDIR` directly.
+!macro customRemoveFiles
+  ${if} ${isUpdated}
+    StrCpy $0 $INSTDIR 2
+    StrCpy $1 $PLUGINSDIR 2
+    ${if} $0 == $1
+      CreateDirectory "$PLUGINSDIR\old-install"
+
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+
+      ${if} $R0 != 0
+        DetailPrint "File is busy, aborting: $R0"
+
+        # Attempt to restore previous directory
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+
+        Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+      ${endif}
+    ${else}
+      DetailPrint `Cross-volume update ($0 vs $1): skipping cross-drive rename into TEMP.`
+      ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        ClearErrors
+        FileOpen $2 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" a
+        ${if} ${Errors}
+          DetailPrint `Application executable is still locked: $INSTDIR\${APP_EXECUTABLE_FILENAME}`
+          Abort `Application executable is busy.`
+        ${endif}
+        FileClose $2
+      ${endif}
+    ${endif}
+  ${endif}
+
+  # Move out of $INSTDIR so it can be removed
+  SetOutPath $TEMP
+  RMDir /r $INSTDIR
+!macroend
+
 ; Silent-safe old-version uninstall failure handling.
 ; Upstream installUtil.nsh handleUninstallResult ends with
 ;   MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"

@@ -221,6 +221,7 @@ function createAppUpdateService({
   powershellExe = "powershell.exe",
   isPackaged = undefined,
   appVersion = undefined,
+  logFilePath = null,
   logger = console,
 } = {}) {
   if (!cacheDir) throw new Error("update cacheDir is required");
@@ -255,6 +256,29 @@ function createAppUpdateService({
   let check = initialCheckState(channelStore ? channelStore.read() : "stable");
   let activeCheck = null;
   let checkGeneration = 0;
+  // Loaded once from install-result.txt and retained for the current session so
+  // duplicate getState()/emit() calls never erase a previous install's error
+  // before the user opens the update popover.
+  let lastInstallState = undefined;
+
+  function logUpdate(level, message) {
+    const line = `[app-update] ${message}`;
+    try {
+      if (level === "error") logger?.error?.(line);
+      else if (level === "warn") logger?.warn?.(line);
+      else logger?.log?.(line);
+    } catch {
+      // Logging must never affect update execution.
+    }
+    if (typeof logFilePath === "string" && logFilePath.trim()) {
+      try {
+        fsImpl.mkdirSync(path.dirname(logFilePath), { recursive: true });
+        fsImpl.appendFileSync(logFilePath, `${new Date().toISOString()} [${level}] ${message}\n`, "utf8");
+      } catch {
+        // Best-effort file log only.
+      }
+    }
+  }
 
   function emit() {
     if (typeof emitState === "function") {
@@ -915,10 +939,13 @@ function createAppUpdateService({
       throw updateError("UPDATE_BUSY", "An update operation is already running");
     }
     aborted = false;
+    // Starting a fresh download clears any prior install failure notice for this session.
+    lastInstallState = null;
     const channel = channelStore ? channelStore.read() : "stable";
     const controller = new AbortController();
     activeDownloadController = controller;
     try {
+      logUpdate("info", `starting update download (channel=${channel})`);
       return await runPipeline(channel, controller.signal);
     } catch (error) {
       const code = aborted || controller.signal.aborted
@@ -926,6 +953,7 @@ function createAppUpdateService({
         : error instanceof UpdateError
           ? error.code
           : "DOWNLOAD_FAILED";
+      logUpdate("warn", `update download ended with ${code}`);
       if (code === "CANCELLED") {
         setOperation({ phase: "cancelled", channel });
       } else {
@@ -951,16 +979,181 @@ function createAppUpdateService({
     return { ok: true, cancelled };
   }
 
-  function buildInstallScript({ installerPath, resultPath }) {
+  function buildInstallScript({ installerPath, resultPath, targetVersion = "", logPath = null }) {
+    const effectiveLogPath = logPath || path.join(cacheDir, "install-update.log");
+    const versionLabel = targetVersion ? `Vocatrya ${targetVersion}` : "Vocatrya";
     const lines = [
       "# Vocatrya in-app update: wait for the app to exit, run the NSIS",
-      "# silent install over the recorded install directory, relaunch on success.",
+      "# silent install over the recorded install directory with visible",
+      "# progress feedback, and relaunch cleanly.",
       "$ErrorActionPreference = 'Continue'",
-      `try { Wait-Process -Id ${pid} -Timeout 90 -ErrorAction SilentlyContinue } catch {}`,
-      `& ${psQuote(installerPath)} /S | Out-Null`,
-      "$code = $LASTEXITCODE",
-      `Set-Content -Path ${psQuote(resultPath)} -Value $code -Encoding ascii`,
-      `if ($code -eq 0) { Start-Process -FilePath ${psQuote(execPath)} }`,
+      `$installerPath = ${psQuote(installerPath)}`,
+      `$resultPath = ${psQuote(resultPath)}`,
+      `$execPath = ${psQuote(execPath)}`,
+      `$logPath = ${psQuote(effectiveLogPath)}`,
+      `$versionLabel = ${psQuote(versionLabel)}`,
+      "$installDir = Split-Path -Path $execPath -Parent",
+      "",
+      "function Write-UpdateLog([string]$msg) {",
+      "  try {",
+      "    $dir = Split-Path -Path $logPath -Parent",
+      "    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }",
+      "    Add-Content -LiteralPath $logPath -Value ('{0} {1}' -f (Get-Date -Format 'o'), $msg) -Encoding utf8",
+      "  } catch {}",
+      "}",
+      "",
+      "$uiEnabled = $false",
+      "$form = $null",
+      "$statusLabel = $null",
+      "try {",
+      "  Add-Type -AssemblyName System.Windows.Forms",
+      "  Add-Type -AssemblyName System.Drawing",
+      "  [System.Windows.Forms.Application]::EnableVisualStyles()",
+      "  $form = New-Object System.Windows.Forms.Form",
+      "  $form.Text = 'Vocatrya 更新'",
+      "  $form.Size = New-Object System.Drawing.Size(420, 148)",
+      "  $form.StartPosition = 'CenterScreen'",
+      "  $form.FormBorderStyle = 'FixedDialog'",
+      "  $form.ControlBox = $false",
+      "  $form.MaximizeBox = $false",
+      "  $form.MinimizeBox = $false",
+      "  $form.TopMost = $false",
+      "  $statusLabel = New-Object System.Windows.Forms.Label",
+      "  $statusLabel.Location = New-Object System.Drawing.Point(20, 20)",
+      "  $statusLabel.Size = New-Object System.Drawing.Size(370, 40)",
+      "  $statusLabel.Text = '正在等待旧版本 Vocatrya 退出…'",
+      "  $progress = New-Object System.Windows.Forms.ProgressBar",
+      "  $progress.Location = New-Object System.Drawing.Point(20, 68)",
+      "  $progress.Size = New-Object System.Drawing.Size(370, 20)",
+      "  $progress.Style = 'Marquee'",
+      "  $progress.MarqueeAnimationSpeed = 30",
+      "  $form.Controls.Add($statusLabel)",
+      "  $form.Controls.Add($progress)",
+      "  $form.Show()",
+      "  $form.Activate()",
+      "  [System.Windows.Forms.Application]::DoEvents()",
+      "  $uiEnabled = $true",
+      "} catch {",
+      "  $uiEnabled = $false",
+      "}",
+      "",
+      "function Set-UpdateUiStatus([string]$text) {",
+      "  if ($uiEnabled -and $statusLabel -and $form -and -not $form.IsDisposed) {",
+      "    try {",
+      "      $statusLabel.Text = $text",
+      "      [System.Windows.Forms.Application]::DoEvents()",
+      "    } catch {}",
+      "  }",
+      "}",
+      "",
+      "function Pump-UpdateUi([int]$ms) {",
+      "  $until = (Get-Date).AddMilliseconds($ms)",
+      "  while ((Get-Date) -lt $until) {",
+      "    if ($uiEnabled -and $form -and -not $form.IsDisposed) {",
+      "      try { [System.Windows.Forms.Application]::DoEvents() } catch {}",
+      "    }",
+      "    Start-Sleep -Milliseconds 100",
+      "  }",
+      "}",
+      "",
+      "function Close-UpdateUi {",
+      "  if ($uiEnabled -and $form -and -not $form.IsDisposed) {",
+      "    try { $form.Close(); $form.Dispose() } catch {}",
+      "  }",
+      "}",
+      "",
+      `Write-UpdateLog ("handoff started pid=${pid} target=" + $versionLabel + " installDir=" + $installDir)`,
+      "",
+      "# Wait for the main Electron process to exit while keeping the progress window responsive.",
+      "$mainDeadline = (Get-Date).AddSeconds(90)",
+      "while ((Get-Date) -lt $mainDeadline) {",
+      `  try { Wait-Process -Id ${pid} -Timeout 1 -ErrorAction SilentlyContinue } catch {}`,
+      `  $alive = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+      "  if (-not $alive) { break }",
+      "  Pump-UpdateUi 100",
+      "}",
+      "",
+      "# Wait for any remaining Vocatrya child processes (GPU/renderer/backend) under the install dir.",
+      "if ($installDir) {",
+      "  $prefix = ($installDir.TrimEnd('\\') + '\\').ToLowerInvariant()",
+      "  $childDeadline = (Get-Date).AddSeconds(20)",
+      "  while ((Get-Date) -lt $childDeadline) {",
+      "    $stillRunning = @()",
+      "    try {",
+      "      $stillRunning = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {",
+      "        $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($prefix)",
+      "      })",
+      "    } catch {}",
+      "    if ($stillRunning.Count -eq 0) { break }",
+      "    Pump-UpdateUi 250",
+      "  }",
+      "}",
+      "",
+      "# Cross-volume mitigation: older NSIS uninstallers use MoveFile into %TEMP%\\...\\old-install,",
+      "# which fails across drives (e.g. G:\\Vocatrya vs C:\\Users\\...\\Temp) with exit code 2.",
+      "# Point TEMP/TMP at a temporary directory on the install volume during the upgrade.",
+      "$origTemp = $env:TEMP",
+      "$origTmp = $env:TMP",
+      "$sameDriveTemp = $null",
+      "try {",
+      "  $installRoot = [System.IO.Path]::GetPathRoot($installDir)",
+      "  $tempRoot = if ($env:TEMP) { [System.IO.Path]::GetPathRoot($env:TEMP) } else { $null }",
+      "  if ($installRoot -and $tempRoot -and ($installRoot -ine $tempRoot)) {",
+      "    $parentDir = Split-Path -Path $installDir -Parent",
+      "    $candidates = @()",
+      "    if ($parentDir) { $candidates += (Join-Path $parentDir ('.vocatrya-update-tmp-' + $PID)) }",
+      "    $candidates += (Join-Path $installRoot ('.vocatrya-update-tmp-' + $PID))",
+      "    foreach ($candidate in $candidates) {",
+      "      try {",
+      "        New-Item -ItemType Directory -Path $candidate -Force -ErrorAction Stop | Out-Null",
+      "        $sameDriveTemp = $candidate",
+      "        $env:TEMP = $sameDriveTemp",
+      "        $env:TMP = $sameDriveTemp",
+      "        Write-UpdateLog ('using same-volume temp dir: ' + $sameDriveTemp)",
+      "        break",
+      "      } catch {}",
+      "    }",
+      "  }",
+      "} catch {}",
+      "",
+      "Set-UpdateUiStatus ('正在安装 ' + $versionLabel + '，请稍候…')",
+      "$code = 1",
+      "try {",
+      "  $proc = Start-Process -FilePath $installerPath -ArgumentList '/S' -PassThru -ErrorAction Stop",
+      "  $null = $proc.Handle",
+      "  while (-not $proc.HasExited) {",
+      "    Pump-UpdateUi 150",
+      "  }",
+      "  $proc.WaitForExit()",
+      "  if ($null -ne $proc.ExitCode) { $code = [int]$proc.ExitCode } else { $code = 1 }",
+      "} catch {",
+      "  Write-UpdateLog ('installer launch failed: ' + $_.Exception.Message)",
+      "  $code = 1",
+      "} finally {",
+      "  $env:TEMP = $origTemp",
+      "  $env:TMP = $origTmp",
+      "  if ($sameDriveTemp -and (Test-Path -LiteralPath $sameDriveTemp)) {",
+      "    try { Remove-Item -LiteralPath $sameDriveTemp -Recurse -Force -ErrorAction SilentlyContinue } catch {}",
+      "  }",
+      "}",
+      "",
+      "Write-UpdateLog ('installer finished with exitCode=' + $code)",
+      "Set-Content -LiteralPath $resultPath -Value $code -Encoding ascii",
+      "if ($code -eq 0) {",
+      "  Set-UpdateUiStatus ('安装完成，正在启动 ' + $versionLabel + '…')",
+      "  Pump-UpdateUi 300",
+      "  Close-UpdateUi",
+      "  if (Test-Path -LiteralPath $execPath) { Start-Process -FilePath $execPath }",
+      "} else {",
+      "  Close-UpdateUi",
+      "  if ($uiEnabled) {",
+      "    try {",
+      "      $msg = $versionLabel + ' 安装未完成（退出码 ' + $code + '）。' + [Environment]::NewLine + '将重新打开当前版本，你也可以前往下载页手动安装。'",
+      "      [void][System.Windows.Forms.MessageBox]::Show($msg, 'Vocatrya 更新失败', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)",
+      "    } catch {}",
+      "  }",
+      "  if (Test-Path -LiteralPath $execPath) { Start-Process -FilePath $execPath }",
+      "}",
       "",
     ];
     // BOM matters: Windows PowerShell reads UTF-8 only when the file says
@@ -975,7 +1168,7 @@ function createAppUpdateService({
     if (!operation || operation.phase !== "ready" || typeof operation.filePath !== "string") {
       throw updateError("UPDATE_NOT_READY", "No verified installer is staged");
     }
-    const { filePath, expectedHex } = operation;
+    const { filePath, expectedHex, version, tag } = operation;
     // Re-hash right before launch: the staged file is the only thing the
     // installer may ever run, and tampering after the first verify must
     // still fail closed.
@@ -983,6 +1176,7 @@ function createAppUpdateService({
     if (!recheck || recheck !== expectedHex) {
       await removeDirQuietly(path.dirname(filePath));
       setOperation({ phase: "error", error: { code: "CHECKSUM_MISMATCH" } });
+      logUpdate("error", "pre-launch installer checksum verification failed");
       throw updateError("CHECKSUM_MISMATCH", "Staged installer failed its pre-launch check");
     }
     const resultPath = path.join(cacheDir, INSTALL_RESULT_FILE_NAME);
@@ -990,7 +1184,12 @@ function createAppUpdateService({
     await fsImpl.promises.mkdir(cacheDir, { recursive: true });
     await fsImpl.promises.writeFile(
       scriptPath,
-      buildInstallScript({ installerPath: filePath, resultPath }),
+      buildInstallScript({
+        installerPath: filePath,
+        resultPath,
+        targetVersion: version || tag || "",
+        logPath: logFilePath || path.join(cacheDir, "install-update.log"),
+      }),
       "utf8",
     );
     const child = spawnImpl(
@@ -999,22 +1198,30 @@ function createAppUpdateService({
       { detached: true, stdio: "ignore", windowsHide: true },
     );
     if (child && typeof child.unref === "function") child.unref();
+    lastInstallState = null;
+    logUpdate("info", `spawned install handoff for version=${version || tag || "unknown"}`);
     setOperation({ ...operation, phase: "installing" });
     if (typeof requestQuit === "function") requestQuit();
     return { ok: true };
   }
 
   function readInstallResult() {
+    if (lastInstallState !== undefined) return lastInstallState ? { ...lastInstallState } : null;
     const resultPath = path.join(cacheDir, INSTALL_RESULT_FILE_NAME);
     let raw;
     try {
       raw = fsImpl.readFileSync(resultPath, "utf8");
       fsImpl.rmSync(resultPath, { force: true });
     } catch {
+      lastInstallState = null;
       return null;
     }
     const code = Number.parseInt(String(raw).trim(), 10);
-    return Number.isFinite(code) ? { exitCode: code } : null;
+    lastInstallState = Number.isFinite(code) ? { exitCode: code } : null;
+    if (lastInstallState) {
+      logUpdate(lastInstallState.exitCode === 0 ? "info" : "warn", `loaded previous install result exitCode=${lastInstallState.exitCode}`);
+    }
+    return lastInstallState ? { ...lastInstallState } : null;
   }
 
   function initialCheckState(channel) {
@@ -1062,13 +1269,15 @@ function createAppUpdateService({
       if (checkIsStale(channel, generation)) {
         return { ok: false, code: "CHECK_CHANNEL_CHANGED", state: getState() };
       }
+      const updateAvailable = isNewerVersion(release.tag, currentVersion);
+      logUpdate("info", `check succeeded (channel=${channel}, current=${currentVersion}, latest=${release.tag}, updateAvailable=${updateAvailable})`);
       setCheck({
         status: "checked",
         channel,
         checkedAt: new Date().toISOString(),
         latestTag: release.tag,
         latestVersion: release.version,
-        updateAvailable: isNewerVersion(release.tag, currentVersion),
+        updateAvailable,
         releaseUrl: release.releaseUrl,
         releaseNotesBody: release.releaseNotesBody,
         error: null,
@@ -1079,6 +1288,7 @@ function createAppUpdateService({
         return { ok: false, code: "CHECK_CHANNEL_CHANGED", state: getState() };
       }
       const code = error instanceof UpdateError ? error.code : "CHECK_FAILED";
+      logUpdate("warn", `check failed (channel=${channel}, code=${code}, detail=${error?.message || "unknown"})`);
       setCheck({
         status: "error",
         channel,

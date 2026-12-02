@@ -774,6 +774,10 @@ describe("install handoff", () => {
     expect(script).toContain(INSTALLER_NAME);
     expect(script).toContain("/S");
     expect(script).toContain("Vocatrya.exe");
+    expect(script).toContain("Win32_Process");
+    expect(script).toContain("GetPathRoot");
+    expect(script).toContain("System.Windows.Forms");
+    expect(script).toContain("MessageBox");
     expect(requestQuit).toHaveBeenCalledOnce();
     expect(service.getState().operation.phase).toBe("installing");
     await rig.close();
@@ -806,13 +810,33 @@ describe("install handoff", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("surfaces a previous install's failure exit code once, then clears it", async () => {
+  it("retains a previous install's failure exit code for the current session, removes the disk file once, and clears on a new session or retry", async () => {
     const root = makeRoot();
-    const service = makeService(root, {});
+    const logFilePath = path.join(root, "logs", "app-update.log");
+    const service = createAppUpdateService({
+      isPackaged: true,
+      platform: "win32",
+      appVersion: "1.0.0",
+      allowedHttpHosts: ["127.0.0.1"],
+      cacheDir: path.join(root, "updates"),
+      channelStore: makeStore(root, "stable"),
+      logFilePath,
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const resultFile = path.join(root, "updates", "install-result.txt");
     fs.mkdirSync(path.join(root, "updates"), { recursive: true });
-    fs.writeFileSync(path.join(root, "updates", "install-result.txt"), "2", "utf8");
+    fs.writeFileSync(resultFile, "2", "utf8");
+
+    // Repeated getState() calls within the same launch keep surfacing the error
+    // instead of wiping it before the user opens the update popover.
     expect(service.getState().lastInstall).toEqual({ exitCode: 2 });
-    expect(service.getState().lastInstall).toBeNull();
+    expect(fs.existsSync(resultFile)).toBe(false);
+    expect(service.getState().lastInstall).toEqual({ exitCode: 2 });
+    expect(fs.readFileSync(logFilePath, "utf8")).toContain("exitCode=2");
+
+    // A fresh launch (new service instance) no longer sees the consumed file.
+    const nextLaunch = makeService(root, {});
+    expect(nextLaunch.getState().lastInstall).toBeNull();
     fs.rmSync(root, { recursive: true, force: true });
   });
 });

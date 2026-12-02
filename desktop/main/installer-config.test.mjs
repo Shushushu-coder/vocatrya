@@ -143,6 +143,19 @@ describe("old-version uninstall failure handling", () => {
     expect(body).toMatch(/IfErrors 0 \+3[\s\S]*Not able to launch uninstaller[\s\S]*Return/);
     expect(body).toMatch(/\$R0 != 0[\s\S]*\/SD IDOK[\s\S]*SetErrorLevel 2[\s\S]*Quit/);
   });
+
+  it("handles cross-volume upgrades in customRemoveFiles without cross-drive Rename into TEMP", () => {
+    expect(nsh).toMatch(/!macro customRemoveFiles\b/);
+    const start = nsh.indexOf("!macro customRemoveFiles");
+    const end = nsh.indexOf("!macroend", start);
+    const body = nsh.slice(start, end);
+    expect(body).toContain("StrCpy $0 $INSTDIR 2");
+    expect(body).toContain("StrCpy $1 $PLUGINSDIR 2");
+    expect(body).toContain("Call un.atomicRMDir");
+    expect(body).toContain("Cross-volume update");
+    expect(body).toContain("FileOpen $2");
+    expect(body).toContain("RMDir /r $INSTDIR");
+  });
 });
 
 describe("installer artifact scanning", () => {

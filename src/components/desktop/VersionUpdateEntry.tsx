@@ -12,6 +12,7 @@ import {
 
 import { useI18n } from "@/i18n";
 import { APP_CONSTANTS } from "@/lib/constants";
+import { toastError, toastInfo } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,10 +65,15 @@ function formatBytes(bytes: number): string {
 export function VersionUpdateEntry({
   className,
   checkDelayMs = CHECK_DELAY_MS,
+  webOnly = false,
 }: {
   className?: string;
   // Injection seam for tests; production always uses the deferred check.
   checkDelayMs?: number;
+  // When true, suppress mounting/effects inside the Electron desktop shell so
+  // the CSS-hidden header fallback never duplicates IPC calls or toasts
+  // alongside TitleBarActions.
+  webOnly?: boolean;
 }) {
   const { t, locale } = useI18n();
   // Both probes wait for mount: SSR and the first client paint stay
@@ -82,11 +88,17 @@ export function VersionUpdateEntry({
   const [open, setOpen] = useState(false);
   const [activity, setActivity] = useState<ActivitySnapshot | null>(null);
   const [activityCheckFailed, setActivityCheckFailed] = useState(false);
+  const [checkingActivity, setCheckingActivity] = useState(false);
   const [installRequested, setInstallRequested] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const notesFetchedForRef = useRef<string | null>(null);
   const notesForceRef = useRef(false);
   const [notesRefreshSeq, setNotesRefreshSeq] = useState(0);
+  const prevOpenRef = useRef(false);
+  const notifiedTagRef = useRef<string | null>(null);
+  const notifiedInstallFailureRef = useRef<number | null>(null);
+
+  const suppressed = webOnly && desktop;
 
   const channel: VocatryaUpdateChannel =
     updateState?.channel === "rc" ? "rc" : "stable";
@@ -171,7 +183,9 @@ export function VersionUpdateEntry({
 
   // Host probe + live update-state subscription.
   useEffect(() => {
-    setDesktop(isDesktopShell());
+    const inDesktop = isDesktopShell();
+    setDesktop(inDesktop);
+    if (webOnly && inDesktop) return;
     const candidate = window.vocatryaUpdate;
     if (!candidate || typeof candidate.getState !== "function") return;
     setBridge(candidate);
@@ -190,15 +204,34 @@ export function VersionUpdateEntry({
       cancelled = true;
       unsubscribe?.();
     };
-  }, []);
+  }, [webOnly]);
 
   // Delayed first check — and an immediate re-check whenever the channel
   // changes (the RC toggle in Settings → About writes through the same
   // bridge, and the pushed snapshot re-runs this effect).
   useEffect(() => {
+    if (webOnly && isDesktopShell()) return;
     const timer = setTimeout(() => void runCheck({ automatic: true }), checkDelayMs);
     return () => clearTimeout(timer);
-  }, [runCheck, channel, checkDelayMs]);
+  }, [runCheck, channel, checkDelayMs, webOnly]);
+
+  // Opening the popover triggers an automatic check if stale or previously
+  // failed; the main process reuses a fresh (<10 min) check without hitting
+  // GitHub again.
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened || suppressed) return;
+    if (bridge && typeof bridge.checkForUpdate === "function") {
+      if (!checking && mainCheck?.status !== "checking") {
+        void runCheck({ automatic: true });
+      }
+      return;
+    }
+    if (effectiveCheckFailed && !checking) {
+      void runCheck({ automatic: true });
+    }
+  }, [open, suppressed, bridge, checking, mainCheck?.status, effectiveCheckFailed, runCheck]);
 
   // Release notes load lazily — only when the popover opens and only once
   // per (channel, latest-tag) pair.
@@ -270,6 +303,9 @@ export function VersionUpdateEntry({
   // streams and running HarnessTasks. A failed probe is stated honestly —
   // never silently treated as "nothing running".
   const requestInstall = useCallback(async () => {
+    if (checkingActivity || installRequested) return;
+    setCheckingActivity(true);
+    setInstallError(null);
     try {
       const res = await fetch("/api/system/activity");
       if (!res.ok) throw new Error(`status ${res.status}`);
@@ -277,16 +313,19 @@ export function VersionUpdateEntry({
       if (snapshot.busy) {
         setActivity(snapshot);
         setActivityCheckFailed(false);
+        setCheckingActivity(false);
         return;
       }
     } catch {
       setActivity(null);
       setActivityCheckFailed(true);
+      setCheckingActivity(false);
       return;
     }
+    setCheckingActivity(false);
     setInstallRequested(true);
     void doInstall();
-  }, [doInstall]);
+  }, [checkingActivity, installRequested, doInstall]);
 
   const operation = updateState?.operation ?? null;
   const phase = operation?.phase ?? null;
@@ -329,6 +368,49 @@ export function VersionUpdateEntry({
 
   const showBusyConfirm = activity !== null || activityCheckFailed;
 
+  // Surface one-time, non-intrusive notifications when a newer release is
+  // detected in the background or when the previous install exited non-zero.
+  useEffect(() => {
+    if (suppressed) return;
+    const latestTag = effectiveVersionInfo?.latest ?? null;
+    if (
+      updateAvailable &&
+      latestTag &&
+      !open &&
+      phase !== "installing" &&
+      !installRequested &&
+      notifiedTagRef.current !== latestTag
+    ) {
+      notifiedTagRef.current = latestTag;
+      toastInfo(t("settings.update.availableNotice", { version: latestTag }), undefined, {
+        action: {
+          label: t("settings.update.viewUpdate"),
+          onClick: () => setOpen(true),
+        },
+      });
+    }
+  }, [suppressed, updateAvailable, effectiveVersionInfo?.latest, open, phase, installRequested, t]);
+
+  useEffect(() => {
+    if (suppressed) return;
+    const exitCode = updateState?.lastInstall?.exitCode;
+    if (
+      typeof exitCode === "number" &&
+      exitCode !== 0 &&
+      notifiedInstallFailureRef.current !== exitCode
+    ) {
+      notifiedInstallFailureRef.current = exitCode;
+      toastError(t("settings.update.installFailed", { code: exitCode }), undefined, {
+        action: {
+          label: t("settings.update.viewUpdate"),
+          onClick: () => setOpen(true),
+        },
+      });
+    }
+  }, [suppressed, updateState?.lastInstall?.exitCode, t]);
+
+  if (suppressed) return null;
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -338,6 +420,7 @@ export function VersionUpdateEntry({
           aria-label={t("settings.update.capsule", { version: capsuleVersion })}
           className={cn(
             "relative inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+            dot && "text-primary hover:text-primary",
             className,
           )}
         >
@@ -594,9 +677,14 @@ export function VersionUpdateEntry({
                   size="sm"
                   className="h-7 gap-1 text-xs"
                   data-testid="update-install"
+                  disabled={checkingActivity}
                   onClick={() => void requestInstall()}
                 >
-                  <Download className="h-3.5 w-3.5" aria-hidden />
+                  {checkingActivity ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" aria-hidden />
+                  )}
                   {t("settings.update.install")}
                 </Button>
               ) : updateAvailable || phase === "error" || phase === "cancelled" ? (

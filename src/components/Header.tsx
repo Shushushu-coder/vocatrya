@@ -104,7 +104,7 @@ function Header() {
           so the desktop never shows a second action row. */}
       <div className="header-global-actions flex flex-1 items-center gap-2">
         <div className="relative ml-auto flex items-center gap-2">
-          <VersionUpdateEntry />
+          <VersionUpdateEntry webOnly />
           <TodayPlanEntry variant="outline" />
           <AgentChatTrigger />
         </div>

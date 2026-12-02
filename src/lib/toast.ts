@@ -27,15 +27,17 @@ export const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
 export function toastError(message?: string, title?: string, opts?: ToastOptions) {
   const text = message ?? GENERIC_ERROR_MESSAGE;
   const id = dedupeId("error", title, text);
-  if (title) toast.error(title, { id, description: text, duration: opts?.sticky ? Infinity : undefined });
-  else toast.error(text, { id, duration: opts?.sticky ? Infinity : undefined });
+  const action = opts?.action ? { label: opts.action.label, onClick: opts.action.onClick } : undefined;
+  if (title) toast.error(title, { id, description: text, duration: opts?.sticky ? Infinity : undefined, action });
+  else toast.error(text, { id, duration: opts?.sticky ? Infinity : undefined, action });
 }
 
 // For outcomes that are neither: a deliberate interruption is not an error.
 export function toastInfo(message: string, title?: string, opts?: ToastOptions) {
   const id = dedupeId("info", title, message);
-  if (title) toast.info(title, { id, description: message, duration: opts?.sticky ? Infinity : undefined });
-  else toast.info(message, { id, duration: opts?.sticky ? Infinity : undefined });
+  const action = opts?.action ? { label: opts.action.label, onClick: opts.action.onClick } : undefined;
+  if (title) toast.info(title, { id, description: message, duration: opts?.sticky ? Infinity : undefined, action });
+  else toast.info(message, { id, duration: opts?.sticky ? Infinity : undefined, action });
 }
 
 // Collapses the repeated success/error branch into one call.

@@ -2209,6 +2209,8 @@
       "checking": "Checking for updates…",
       "upToDate": "You're up to date",
       "available": "New version available",
+      "availableNotice": "New version {version} is available.",
+      "viewUpdate": "View update",
       "checkFailed": "Couldn't check for updates right now",
       "recheck": "Check again",
       "updateNow": "Update now",
