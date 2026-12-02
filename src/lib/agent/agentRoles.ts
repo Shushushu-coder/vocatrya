@@ -77,6 +77,8 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "read_webpage",
     "get_resume",
     "add_job",
+    "update_job",
+    "update_application_status",
     "notion_search",
     "notion_read",
     "notion_create_page",

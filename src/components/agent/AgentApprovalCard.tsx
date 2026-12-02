@@ -291,6 +291,52 @@ function FeishuWriteBody({
   );
 }
 
+function UpdateJobBody({ input }: { input: Record<string, unknown> }) {
+  const { t } = useI18n();
+  const description = text(input.jobDescription);
+  return (
+    <div>
+      <Row label={t("common.company")} value={text(input.company)} />
+      <Row label={t("agent.jobTitle")} value={text(input.jobTitle)} />
+      <Row label={t("common.location")} value={text(input.location)} />
+      <Row label={t("agent.source")} value={text(input.source)} />
+      <Row label={t("common.url")} value={text(input.jobUrl)} />
+      <Row label={t("common.salary")} value={text(input.salaryRange)} />
+      <Row label={t("agent.jobType")} value={text(input.jobType)} />
+      <Row label={t("agent.workplaceType")} value={text(input.workplaceType)} />
+      <Row label={t("agent.deadline")} value={text(input.deadlineOn) ?? text(input.dueDate)} />
+      {description ? (
+        <div className="mt-2 rounded-sm border bg-muted/20 p-2">
+          <p className="text-xs text-muted-foreground">{t("agent.updatedDescription")}</p>
+          <p className="mt-1 line-clamp-3 text-xs">{description.slice(0, 240)}</p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function UpdateApplicationStatusBody({ input }: { input: Record<string, unknown> }) {
+  const { t } = useI18n();
+  const step = input.step && typeof input.step === "object"
+    ? (input.step as Record<string, unknown>)
+    : null;
+  return (
+    <div>
+      <Row label={t("agent.applicationStatus")} value={text(input.status)} />
+      <Row label={t("agent.appliedDate")} value={text(input.appliedDate)} />
+      {step ? (
+        <div className="mt-2 rounded-sm border bg-muted/20 p-2">
+          <Row label={t("agent.processStep")} value={text(step.label)} />
+          <Row label={t("agent.stepCategory")} value={text(step.category)} />
+          <Row label={t("agent.stepResult")} value={text(step.result)} />
+          <Row label={t("agent.stepScheduledAt")} value={text(step.scheduledAt)} />
+          <Row label={t("agent.stepNotes")} value={text(step.notes)} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function AgentProposalInputBody({
   toolName,
   input,
@@ -313,6 +359,10 @@ export function AgentProposalInputBody({
       );
     case "match_job":
       return <MatchJobBody input={input} />;
+    case "update_job":
+      return <UpdateJobBody input={input} />;
+    case "update_application_status":
+      return <UpdateApplicationStatusBody input={input} />;
     case "today_plan":
       return <TodayPlanBody input={input} />;
     default:

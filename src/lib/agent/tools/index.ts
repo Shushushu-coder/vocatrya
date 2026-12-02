@@ -5,6 +5,8 @@ import type { PageContext } from "@/models/agent.model";
 import type { NestedGenerationGuard } from "@/lib/agent/nestedGeneration";
 import { effectiveAgentToolNames } from "../toolPermissions";
 import { buildAddJobTool } from "./addJob";
+import { buildUpdateJobTool } from "./updateJob";
+import { buildUpdateApplicationStatusTool } from "./updateApplicationStatus";
 import { buildListJobsTool } from "./listJobs";
 import { buildGetJobTool } from "./getJob";
 import { buildGetResumeTool } from "./getResume";
@@ -93,6 +95,15 @@ export function buildAgentTools(ctx: {
       request: ctx.request,
       messages: ctx.messages,
     }),
+    update_job: buildUpdateJobTool(ctx.userId, ctx.pageContext?.jobId, {
+      canonical: canonicalJobs,
+      request: ctx.request,
+    }),
+    update_application_status: buildUpdateApplicationStatusTool(
+      ctx.userId,
+      ctx.pageContext?.jobId,
+      { canonical: canonicalJobs, request: ctx.request },
+    ),
     list_jobs: buildListJobsTool(ctx.userId),
     get_job: buildGetJobTool(ctx.userId, ctx.pageContext?.jobId),
     read_webpage: buildReadWebpageTool(ctx.messages ?? []),
@@ -204,6 +215,8 @@ export function buildAgentTools(ctx: {
 
 export {
   buildAddJobTool,
+  buildUpdateJobTool,
+  buildUpdateApplicationStatusTool,
   buildListJobsTool,
   buildGetJobTool,
   buildGetResumeTool,

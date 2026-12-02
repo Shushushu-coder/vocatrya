@@ -47,6 +47,8 @@ import {
   executeCanonicalMatchJobWrite,
   executeLegacyMatchJobWrite,
   executeTodayPlanWrite,
+  executeUpdateApplicationStatusWrite,
+  executeUpdateJobWrite,
   isLocalProposalWriteTool,
   localProposalInputHash,
   validateLocalProposalInput,
@@ -732,6 +734,45 @@ async function executeLocalAgentWriteTask(
             status: "failed",
             code,
           },
+          taskStatus: HARNESS_TASK_STATUS.FAILED,
+          failureCode: code,
+        });
+      }
+      return;
+    }
+
+    if (toolName === "update_job" || toolName === "update_application_status") {
+      const result = toolName === "update_job"
+        ? await executeUpdateJobWrite({
+            userId: task.userId,
+            pageJobId: material.pageJobId ?? null,
+            rawInput: validated.data,
+            canonicalJobs: material.canonicalJobs === true,
+            db,
+          })
+        : await executeUpdateApplicationStatusWrite({
+            userId: task.userId,
+            pageJobId: material.pageJobId ?? null,
+            rawInput: validated.data,
+            canonicalJobs: material.canonicalJobs === true,
+            db,
+          });
+      if (result.updated) {
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.SUCCEEDED,
+          outcome: { ...result, saved: true, tool: toolName },
+          taskStatus: HARNESS_TASK_STATUS.SUCCEEDED,
+          failureCode: null,
+        });
+      } else {
+        const code = result.archived
+          ? "OPPORTUNITY_ARCHIVED"
+          : result.unavailable
+            ? "RUNTIME_UNAVAILABLE"
+            : "VALIDATION_FAILED";
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
+          outcome: { ...result, saved: false, tool: toolName, status: "failed", code },
           taskStatus: HARNESS_TASK_STATUS.FAILED,
           failureCode: code,
         });

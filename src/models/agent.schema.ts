@@ -244,6 +244,236 @@ export const AgentGetJobSchema = z.object({
 
 export type AgentGetJobInput = z.infer<typeof AgentGetJobSchema>;
 
+// ─── update_job / update_application_status (P0-2) ────────────────────────
+// Both writes always show a confirmation card (agentToolApproval: "always").
+// jobId is the same id surface get_job takes: an id list_jobs returned, or
+// omitted so the server uses the job open on the current page. userId is
+// never accepted from the model.
+
+const AGENT_UPDATE_JOB_FIELDS = [
+  "company",
+  "jobTitle",
+  "jobDescription",
+  "location",
+  "source",
+  "jobType",
+  "workplaceType",
+  "jobUrl",
+  "salaryRange",
+  "dueDate",
+  "deadlineOn",
+] as const;
+
+export const AgentUpdateJobSchema = z.object({
+  jobId: z
+    .string()
+    .optional()
+    .describe(
+      "Id of the job to update, as returned by list_jobs. Omit this to update the job currently open on the page.",
+    ),
+  company: z.string().min(1).optional().describe("New company name."),
+  jobTitle: z.string().min(1).optional().describe("New job title."),
+  jobDescription: z
+    .string()
+    .min(10)
+    .optional()
+    .describe(
+      "Replacement job description, copied verbatim from what the user supplied — never summarized, shortened or paraphrased.",
+    ),
+  location: z
+    .string()
+    .optional()
+    .describe("New location — city, province/state, country, or 'Remote'. No street address."),
+  source: z
+    .string()
+    .optional()
+    .describe("New source — job board or site the listing came from, e.g. 'LinkedIn', 'company website'."),
+  jobType: z
+    .string()
+    .optional()
+    .describe("Employment type: 'Full-time', 'Part-time', 'Contract', or 'Internship'."),
+  workplaceType: McpAddJobInputShape.workplaceType,
+  jobUrl: z.string().url().optional().describe("New direct URL to the job posting."),
+  salaryRange: z
+    .string()
+    .optional()
+    .describe("Salary range as a free-form string, e.g. '¥25k–35k·14薪' or '$120k–$150k'."),
+  dueDate: z
+    .string()
+    .datetime({ offset: true })
+    .optional()
+    .describe("New application deadline as an ISO-8601 datetime string — an exact instant, never invented midnight for a calendar-day deadline."),
+  // Same calendar-day carrier as add_job: only where the canonical job
+  // pipeline is enabled; mutually exclusive with dueDate.
+  deadlineOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .describe("New application deadline as a calendar date YYYY-MM-DD (the whole local day). Use instead of dueDate when the user only gives a day; never pass both."),
+});
+
+// Parsed inside execute, after the model's input has been validated — same
+// deferred-transform contract as AgentAddJobParseSchema.
+export const AgentUpdateJobParseSchema = AgentUpdateJobSchema.extend({
+  dueDate: z
+    .string()
+    .datetime({ offset: true })
+    .optional()
+    .transform((v) => (v ? new Date(v) : undefined)),
+}).superRefine((input, ctx) => {
+  if (input.deadlineOn && input.dueDate) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["deadlineOn"],
+      message:
+        "deadlineOn and dueDate are mutually exclusive — pass deadlineOn for a day-level deadline or dueDate for an exact instant, not both.",
+    });
+  }
+  if (!AGENT_UPDATE_JOB_FIELDS.some((field) => input[field] !== undefined)) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "At least one field to update is required — pass only the fields that should change.",
+    });
+  }
+});
+
+export type AgentUpdateJobInput = z.infer<typeof AgentUpdateJobParseSchema>;
+
+// The pipeline statuses this tool may set — the same uiStatus vocabulary the
+// reads expose. 'archived' is deliberately absent: archiving stays a user
+// action, and an archived job rejects writes instead of reviving silently.
+export const AGENT_APPLICATION_STATUS_VALUES = [
+  "applied",
+  "interview",
+  "offer",
+  "offer-accepted",
+  "offer-declined",
+  "rejected",
+  "expired",
+] as const;
+
+export type AgentApplicationStatus =
+  (typeof AGENT_APPLICATION_STATUS_VALUES)[number];
+
+export const AGENT_PROCESS_STEP_CATEGORY_VALUES = [
+  "SCREENING",
+  "ASSESSMENT",
+  "INTERVIEW",
+  "OFFER",
+  "ONBOARDING",
+  "OTHER",
+] as const;
+
+export const AgentApplicationStepSchema = z.object({
+  category: z
+    .enum(AGENT_PROCESS_STEP_CATEGORY_VALUES)
+    .describe(
+      "Kind of step: SCREENING (简历筛选/HR沟通), ASSESSMENT (笔试/测评), INTERVIEW (a numbered interview round), OFFER, ONBOARDING, OTHER.",
+    ),
+  label: z
+    .string()
+    .min(1)
+    .max(120)
+    .describe("The step as the user named it — e.g. '笔试', '一面', 'HR面', 'offer call'."),
+  result: z
+    .enum(["passed", "failed"])
+    .optional()
+    .describe("Outcome of this step. Omit to record the step as upcoming/scheduled."),
+  scheduledAt: z
+    .string()
+    .datetime({ offset: true })
+    .optional()
+    .describe("When the step happens as an ISO-8601 datetime string, when the user gave one."),
+  notes: z
+    .string()
+    .max(2000)
+    .optional()
+    .describe("Short note the user attached to this step."),
+});
+
+export const AgentUpdateApplicationStatusSchema = z
+  .object({
+    jobId: z
+      .string()
+      .optional()
+      .describe(
+        "Id of the job to update, as returned by list_jobs. Omit this to update the job currently open on the page.",
+      ),
+    status: z
+      .enum(AGENT_APPLICATION_STATUS_VALUES)
+      .optional()
+      .describe(
+        "The job's new overall application status — e.g. 'applied' after submitting, 'interview' while rounds are in progress, 'rejected' when the whole application failed, 'offer' when an offer arrived.",
+      ),
+    appliedDate: z
+      .string()
+      .datetime({ offset: true })
+      .optional()
+      .describe(
+        "When the application was submitted as an ISO-8601 datetime string. Only meaningful together with status 'applied'; never invent a date.",
+      ),
+    step: AgentApplicationStepSchema.optional().describe(
+      "One application process step to record — a written test, an interview round, an offer call. Re-reporting the same round updates it rather than duplicating it.",
+    ),
+  })
+  .superRefine((input, ctx) => {
+    if (input.status === undefined && input.step === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "Pass status to advance the overall application status, or step to record one round — at least one is required.",
+      });
+    }
+    if (input.appliedDate !== undefined && input.status !== "applied") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["appliedDate"],
+        message: "appliedDate is only meaningful together with status 'applied'.",
+      });
+    }
+  });
+
+// Parsed inside execute — scheduledAt/appliedDate become Dates there; the
+// model-facing schema above keeps them as strings.
+export const AgentUpdateApplicationStatusParseSchema = z
+  .object({
+    jobId: z.string().optional(),
+    status: z.enum(AGENT_APPLICATION_STATUS_VALUES).optional(),
+    appliedDate: z
+      .string()
+      .datetime({ offset: true })
+      .optional()
+      .transform((v) => (v ? new Date(v) : undefined)),
+    step: AgentApplicationStepSchema.extend({
+      scheduledAt: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .transform((v) => (v ? new Date(v) : undefined)),
+    }).optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.status === undefined && input.step === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "Pass status to advance the overall application status, or step to record one round — at least one is required.",
+      });
+    }
+    if (input.appliedDate !== undefined && input.status !== "applied") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["appliedDate"],
+        message: "appliedDate is only meaningful together with status 'applied'.",
+      });
+    }
+  });
+
+export type AgentUpdateApplicationStatusInput = z.infer<
+  typeof AgentUpdateApplicationStatusParseSchema
+>;
+
 export const AgentReadWebpageSchema = z.object({
   url: z
     .string()

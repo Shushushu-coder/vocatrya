@@ -21,8 +21,13 @@ import {
 import { MatchAnalysisService } from "@/lib/career/matchAnalysisService";
 import { listAbResumeChoices } from "@/lib/career/resumeReadDispatch";
 import { createJobFromNames, renderJobDescription } from "@/lib/jobs/createJobFromNames";
+import { updateAgentJob } from "@/lib/jobs/updateAgentJob";
+import { updateAgentLegacyApplicationStatus } from "@/lib/jobs/updateAgentApplicationStatus";
+import { updateAgentOpportunityInTransaction } from "@/lib/career/updateAgentOpportunity";
+import { updateAgentApplicationStatusInTransaction } from "@/lib/career/updateAgentApplicationStatus";
 import { saveMatchInTransaction } from "@/lib/jobs/generatedResults";
 import { JobResolutionError } from "@/lib/jobs/resolve";
+import { CareerRuntimeError } from "@/lib/career/errors";
 import { applyTodayPlanWriteInTx } from "@/lib/todayPlan/service";
 import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
@@ -37,6 +42,10 @@ import {
   AgentCanonicalMatchJobSchema,
   AgentMatchJobSchema,
   AgentTodayPlanSchema,
+  AgentUpdateApplicationStatusParseSchema,
+  AgentUpdateApplicationStatusSchema,
+  AgentUpdateJobParseSchema,
+  AgentUpdateJobSchema,
 } from "@/models/agent.schema";
 import type {
   AgentAddJobResult,
@@ -44,6 +53,8 @@ import type {
   AgentMatchJobResult,
   AgentReviewResumeResult,
   AgentTodayPlanWriteResult,
+  AgentUpdateApplicationStatusResult,
+  AgentUpdateJobResult,
 } from "@/models/agent.model";
 import { log } from "@/lib/telemetry";
 
@@ -57,6 +68,8 @@ import { log } from "@/lib/telemetry";
  */
 export const LOCAL_PROPOSAL_WRITE_TOOLS = [
   "add_job",
+  "update_job",
+  "update_application_status",
   "today_plan",
   "match_job",
 ] as const;
@@ -167,6 +180,58 @@ export function validateLocalProposalInput(
       }
       return { ok: true, data: jsonParsed.data as Record<string, unknown> };
     }
+    case "update_job": {
+      const canonical = material.canonicalJobs === true;
+      if (!canonical && raw && typeof raw === "object" && "deadlineOn" in raw) {
+        return {
+          ok: false,
+          error:
+            "deadlineOn is not supported in this mode. Pass dueDate only when the user gave an exact instant.",
+        };
+      }
+      const fullParsed = AgentUpdateJobParseSchema.safeParse(raw ?? {});
+      if (!fullParsed.success) {
+        return {
+          ok: false,
+          error: fullParsed.error.issues
+            .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+            .join("; "),
+        };
+      }
+      const jsonParsed = (
+        canonical ? AgentUpdateJobSchema : AgentUpdateJobSchema.omit({ deadlineOn: true })
+      ).safeParse(raw ?? {});
+      if (!jsonParsed.success) {
+        return {
+          ok: false,
+          error: jsonParsed.error.issues
+            .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+            .join("; "),
+        };
+      }
+      return { ok: true, data: jsonParsed.data as Record<string, unknown> };
+    }
+    case "update_application_status": {
+      const fullParsed = AgentUpdateApplicationStatusParseSchema.safeParse(raw ?? {});
+      if (!fullParsed.success) {
+        return {
+          ok: false,
+          error: fullParsed.error.issues
+            .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+            .join("; "),
+        };
+      }
+      const jsonParsed = AgentUpdateApplicationStatusSchema.safeParse(raw ?? {});
+      if (!jsonParsed.success) {
+        return {
+          ok: false,
+          error: jsonParsed.error.issues
+            .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+            .join("; "),
+        };
+      }
+      return { ok: true, data: jsonParsed.data as Record<string, unknown> };
+    }
     case "today_plan": {
       const parsed = AgentTodayPlanSchema.safeParse(raw ?? {});
       if (!parsed.success) {
@@ -216,6 +281,37 @@ export function localProposalSummaryOf(
         .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
         .join(" · ");
       return { target, content: meta || undefined };
+    }
+    case "update_job": {
+      const fields = [
+        "company",
+        "jobTitle",
+        "jobDescription",
+        "location",
+        "source",
+        "jobType",
+        "workplaceType",
+        "jobUrl",
+        "salaryRange",
+        "dueDate",
+        "deadlineOn",
+      ].filter((field) => input[field] !== undefined);
+      const company = typeof input.company === "string" ? input.company.trim() : "";
+      const title = typeof input.jobTitle === "string" ? input.jobTitle.trim() : "";
+      return {
+        target: [company, title].filter(Boolean).join(" · ") || undefined,
+        content: fields.length > 0 ? `fields: ${fields.join(", ")}`.slice(0, 200) : undefined,
+      };
+    }
+    case "update_application_status": {
+      const status = typeof input.status === "string" ? input.status : undefined;
+      const step = input.step && typeof input.step === "object"
+        ? (input.step as { label?: unknown }).label
+        : undefined;
+      return {
+        target: status,
+        content: typeof step === "string" && step.trim() ? step.trim().slice(0, 200) : undefined,
+      };
     }
     case "today_plan": {
       const target = input.target === "tomorrow" ? "tomorrow" : "today";
@@ -365,6 +461,127 @@ export async function executeAddJobWrite(input: {
       resolutions: [],
       validationError: "Saving the job failed. Try again, or add it from the Jobs page.",
     };
+  }
+}
+
+/** Shared approved executor for `update_job`. */
+export async function executeUpdateJobWrite(input: {
+  userId: string;
+  pageJobId?: string | null;
+  rawInput: unknown;
+  canonicalJobs: boolean;
+  db?: PrismaClient;
+}): Promise<AgentUpdateJobResult> {
+  const db = input.db ?? prisma;
+  const canonical = input.canonicalJobs === true;
+  if (!canonical && input.rawInput && typeof input.rawInput === "object" && "deadlineOn" in input.rawInput) {
+    return { updated: false, validationError: "deadlineOn is not supported in this mode." };
+  }
+  const parsed = AgentUpdateJobParseSchema.safeParse(input.rawInput ?? {});
+  if (!parsed.success) {
+    return {
+      updated: false,
+      validationError: parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+        .join("; "),
+    };
+  }
+  const data = parsed.data;
+  const jobId = data.jobId?.trim() || input.pageJobId || undefined;
+  if (!jobId) {
+    return { updated: false, validationError: "No job was specified, and no job is open on the current page." };
+  }
+  try {
+    return await db.$transaction(async (tx) => {
+      const outcome = canonical
+        ? await updateAgentOpportunityInTransaction(tx, jobId, data, input.userId)
+        : await updateAgentJob(jobId, data, input.userId, tx);
+      const id = "jobOpportunityId" in outcome ? outcome.jobOpportunityId : outcome.jobId;
+      if (outcome.kind === "not_found") {
+        return { updated: false, jobId: id, validationError: "That job is not available to this assistant." };
+      }
+      if (outcome.kind === "archived") {
+        return { updated: false, jobId: id, archived: true, validationError: "That job is archived and cannot be updated." };
+      }
+      return {
+        updated: true,
+        jobId: id,
+        ...(canonical ? { jobOpportunityId: id } : {}),
+        ...("company" in outcome ? { company: outcome.company, title: outcome.title } : {}),
+        changedFields: outcome.kind === "updated" ? outcome.changedFields : [],
+        noChanges: outcome.kind === "unchanged",
+        resolutions: outcome.kind === "updated" ? outcome.resolutions : [],
+      };
+    });
+  } catch (error) {
+    if (error instanceof JobResolutionError) return { updated: false, validationError: error.message };
+    if (error instanceof CareerRuntimeError && error.code === "OPPORTUNITY_ARCHIVED") {
+      return { updated: false, jobId, archived: true, validationError: "That job is archived and cannot be updated." };
+    }
+    log.error("[native-mcp] update_job write failed", { error: error instanceof Error ? error.name : "error" });
+    return { updated: false, validationError: "Updating the job failed. Try again, or edit it from the Jobs page." };
+  }
+}
+
+/** Shared approved executor for `update_application_status`. */
+export async function executeUpdateApplicationStatusWrite(input: {
+  userId: string;
+  pageJobId?: string | null;
+  rawInput: unknown;
+  canonicalJobs: boolean;
+  db?: PrismaClient;
+}): Promise<AgentUpdateApplicationStatusResult> {
+  const db = input.db ?? prisma;
+  const parsed = AgentUpdateApplicationStatusParseSchema.safeParse(input.rawInput ?? {});
+  if (!parsed.success) {
+    return {
+      updated: false,
+      validationError: parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+        .join("; "),
+    };
+  }
+  const data = parsed.data;
+  const jobId = data.jobId?.trim() || input.pageJobId || undefined;
+  if (!jobId) {
+    return { updated: false, validationError: "No job was specified, and no job is open on the current page." };
+  }
+  try {
+    return await db.$transaction(async (tx) => {
+      const outcome = input.canonicalJobs
+        ? await updateAgentApplicationStatusInTransaction(tx, jobId, data, input.userId)
+        : await updateAgentLegacyApplicationStatus(jobId, data, input.userId, tx);
+      const id = "jobOpportunityId" in outcome ? outcome.jobOpportunityId : outcome.jobId;
+      if (outcome.kind === "not_found") {
+        return { updated: false, jobId: id, validationError: "That job is not available to this assistant." };
+      }
+      if (outcome.kind === "archived") {
+        return { updated: false, jobId: id, archived: true, validationError: "That job is archived and cannot be updated." };
+      }
+      if (outcome.kind === "unavailable") {
+        return { updated: false, jobId: id, unavailable: outcome.reason, validationError: outcome.reason };
+      }
+      const noChanges = outcome.kind === "unchanged";
+      const step = "step" in outcome ? outcome.step : undefined;
+      return {
+        updated: true,
+        jobId: id,
+        status: outcome.status,
+        appliedDate: outcome.appliedDate ?? undefined,
+        stepId: step?.id,
+        stepLabel: step?.label,
+        stepResult: step?.result ?? null,
+        stepCreated: step?.created,
+        noChanges,
+        replayed: noChanges,
+      };
+    });
+  } catch (error) {
+    if (error instanceof CareerRuntimeError && error.code === "OPPORTUNITY_ARCHIVED") {
+      return { updated: false, jobId, archived: true, validationError: "That job is archived and cannot be updated." };
+    }
+    log.error("[native-mcp] update_application_status write failed", { error: error instanceof Error ? error.name : "error" });
+    return { updated: false, validationError: "Updating the application progress failed. Try again, or edit it from the Jobs page." };
   }
 }
 

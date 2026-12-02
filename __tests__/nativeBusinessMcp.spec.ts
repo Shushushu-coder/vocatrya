@@ -226,6 +226,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       feishuTools: [FEISHU_TOOL.searchDocs, FEISHU_TOOL.createDoc],
     });
     expect(withIntegrations).toContain('add_job');
+    expect(withIntegrations).toContain('update_job');
+    expect(withIntegrations).toContain('update_application_status');
     expect(withIntegrations).toContain('today_plan');
     expect(withIntegrations).toContain(NOTION_TOOL.createPage);
     expect(withIntegrations).toContain(NOTION_TOOL.deletePages);
@@ -374,6 +376,38 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
         db: deniedDb as never,
       }),
     ).toMatchObject({ ok: false });
+  });
+
+  it('pilot update_job keeps a non-blocking approval proposal even in full mode', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      permissionMode: 'full',
+      allowedTools: ['update_job'],
+    });
+    const result = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'update_job',
+      args: { jobId: 'job-target', company: 'ApprovedCo' },
+      db: db as never,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const payload = JSON.parse(result.content[0].text) as { status?: string; proposalId?: string; tool?: string };
+    expect(payload).toMatchObject({ status: 'approval_required', tool: 'update_job' });
+    const proposal = await getOperationProposal(db, { userId, proposalId: payload.proposalId! });
+    expect(proposal).toMatchObject({
+      conversationId: conversation.id,
+      toolName: 'update_job',
+      status: 'PROPOSED',
+    });
+    expect(proposal?.input).toMatchObject({ jobId: 'job-target', company: 'ApprovedCo' });
   });
 
   it('tools/list projection exposes allowlisted read & write tools with accurate MCP annotations', () => {

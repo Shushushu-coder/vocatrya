@@ -12,7 +12,11 @@ export function AgentToolRunningCard({ part }: { part: ToolUIPart }) {
   const label =
     toolName === "add_job"
       ? t("agent.preparingAddJob")
-      : toolName === "list_jobs"
+      : toolName === "update_job"
+        ? t("agent.updatingJob")
+        : toolName === "update_application_status"
+          ? t("agent.updatingApplicationStatus")
+          : toolName === "list_jobs"
         ? t("agent.listingJobs")
         : toolName === "get_job"
           ? t("agent.readingJob")

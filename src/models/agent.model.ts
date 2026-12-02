@@ -172,6 +172,52 @@ export type AgentAddJobResult = {
   displayError?: string;
 };
 
+// What update_job returns to the model AND to the result card. updated is
+// true whenever the write committed — including a repeat call whose supplied
+// values already matched (noChanges marks that no-op honestly).
+export type AgentUpdateJobResult = {
+  updated: boolean;
+  jobId?: string;
+  /** Canonical JobOpportunity id. Same value as jobId on the canonical path. */
+  jobOpportunityId?: string;
+  company?: string;
+  title?: string;
+  /** Field names that actually changed on the record. */
+  changedFields?: string[];
+  /** True when every supplied field already matched — nothing was written. */
+  noChanges?: boolean;
+  resolutions?: AgentResolvedEntity[];
+  /** The job exists but is archived — the write was refused, not applied. */
+  archived?: boolean;
+  validationError?: string;
+  displayError?: string;
+  /** Runtime family was blocked — jobs are not writable in this mode. */
+  unavailable?: string;
+};
+
+// What update_application_status returns to the model AND to the result card.
+// `status` echoes the overall pipeline state after the write; the step fields
+// report the recorded process step. A repeat of the same status/round is a
+// no-op, never a duplicate record — replayed marks that honestly.
+export type AgentUpdateApplicationStatusResult = {
+  updated: boolean;
+  jobId?: string;
+  status?: string;
+  appliedDate?: string;
+  stepId?: string;
+  stepLabel?: string;
+  stepResult?: string | null;
+  /** True when this call created the step row (false when it matched an existing one). */
+  stepCreated?: boolean;
+  /** True when nothing changed — the job already had this status/step state. */
+  noChanges?: boolean;
+  replayed?: boolean;
+  archived?: boolean;
+  validationError?: string;
+  displayError?: string;
+  unavailable?: string;
+};
+
 // Which rule picked the resume. Surfaced so the result card can say "your
 // default resume" instead of leaving the user guessing which one was read.
 export type AgentResumeSource = "named" | "page" | "default" | "only";
