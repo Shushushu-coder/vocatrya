@@ -2464,6 +2464,7 @@
     "history": "历史",
     "historyEmpty": "还没有对话",
     "historyToday": "今天",
+    "historyGenerating": "生成中",
     "historyYesterday": "昨天",
     "historyEarlier": "更早",
     "historyDelete": "删除",

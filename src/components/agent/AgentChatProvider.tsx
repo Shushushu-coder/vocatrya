@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { useChat } from "@ai-sdk/react";
+import { Chat, useChat } from "@ai-sdk/react";
 import {
   generateId,
   getToolName,
@@ -49,8 +49,6 @@ import { useRightRail } from "@/context/RightRailContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { APP_CONSTANTS } from "@/lib/constants";
-import { toastInfo } from "@/lib/toast";
-import { useI18n } from "@/i18n";
 import {
   archiveChatConversation,
   createChatConversation,
@@ -149,6 +147,56 @@ export type AgentCompactionFeedback = {
 };
 
 type QueuedMessage = { parts: UIMessage["parts"] };
+
+type ActiveExecution = {
+  conversationId: string;
+  requestId: string;
+  existingWrites: Set<string>;
+  operation?: "send" | "regenerate" | "approval" | "reanswer" | "retry_step";
+  /** The user message a rejected "send" would re-issue. */
+  message?: UIMessage;
+  /** The tail message a rejected "regenerate" re-targets. */
+  targetMessageId?: string;
+  /** One automatic re-issue per user action, never more. */
+  retried?: boolean;
+};
+
+type SpecialOp =
+  | { operation: "reanswer"; targetMessageId: string; role: AgentRole }
+  | { operation: "retry_step"; turnId: string; stepIndex: number };
+
+type FailedStepState = {
+  turnId: string;
+  stepIndex: number;
+  role: AgentRole;
+  message?: string;
+};
+
+type SessionRuntime = {
+  key: string;
+  conversationId: string | null;
+  chat: Chat<UIMessage>;
+  revision: number;
+  inFlight: boolean;
+  activeExecution: ActiveExecution | null;
+  completedExecutionId: string | null;
+  needsDurableSync: boolean;
+  durableApproval: boolean;
+  conflict: boolean;
+  replayNextRequest: boolean;
+  selectedApproval: string | null;
+  approvalSending: boolean;
+  regenerateTarget: string | null;
+  regenerateInFlight: boolean;
+  pendingSpecialOp: SpecialOp | null;
+  recovery: { conversationId: string; requestId: string } | null;
+  recoveryBlocked: boolean;
+  toolStreams: Record<string, string>;
+  unifiedStatus: AgentUnifiedStatusData | null;
+  contextUsage: AgentContextUsage | null;
+  failedStep: FailedStepState | null;
+  nativeStatus: "waiting" | "resumed" | "created";
+};
 
 type AgentChatValue = ReturnType<typeof useAgentChatValue>;
 
@@ -297,7 +345,6 @@ function useAgentChatValue(
   seedMessages: UIMessage[],
   userId: string | null,
 ) {
-  const { t } = useI18n();
   const router = useRouter();
   const pathname = usePathname();
   const { holder, requestOpen, close: releaseRail } = useRightRail();
@@ -432,50 +479,21 @@ function useAgentChatValue(
   // The mounted row is authoritative. When this origin has not loaded a row
   // yet, the restored slot pointer still has to survive a snapshot.
   const slotPointerRef = useRef<string | null>(initialSlot.preservedConversationId);
-  const revisionRef = useRef(initial?.revision ?? 0);
-  const activeExecutionRef = useRef<{
-    conversationId: string;
-    requestId: string;
-    existingWrites: Set<string>;
-    operation?: "send" | "regenerate" | "approval" | "reanswer" | "retry_step";
-    /** The user message a rejected "send" would re-issue. */
-    message?: UIMessage;
-    /** The tail message a rejected "regenerate" re-targets. */
-    targetMessageId?: string;
-    /** One automatic re-issue per user action, never more. */
-    retried?: boolean;
-  } | null>(null);
-  const pendingSpecialOpRef = useRef<
-    | { operation: "reanswer"; targetMessageId: string; role: AgentRole }
-    | { operation: "retry_step"; turnId: string; stepIndex: number }
-    | null
-  >(null);
+  // Per-conversation Chat runtimes so background streams keep running across
+  // "New conversation" and conversation/role switches without cross-talk.
+  const runtimesByConvIdRef = useRef<Map<string, SessionRuntime>>(new Map());
+  const runtimeSeqRef = useRef(0);
+  const [streamingConversationIds, setStreamingConversationIds] = useState<string[]>([]);
   // Transient in-memory cache of media dataUrls sent during this session
   // (never persisted to storage/DB), so in-session regenerate / reanswer /
   // retry_step can re-supply media bytes after server-side metadata stripping.
   const sessionMediaCacheRef = useRef<Map<string, AIMediaAttachment[]>>(new Map());
-  const needsDurableSyncRef = useRef(false);
-  const completedExecutionRef = useRef<string | null>(null);
-  const recoveryRef = useRef<{ conversationId: string; requestId: string } | null>(null);
-  const recoveryBlockedRef = useRef(false);
   const selectionEpochRef = useRef(0);
   const roleSelectionPendingRef = useRef(false);
   const preflightEpochRef = useRef(0);
   const [recoveryFailure, setRecoveryFailure] = useState<{
     conversationId: string; requestId: string; operation: "reload" | "cancel";
   } | null>(null);
-  const selectedApprovalRef = useRef<string | null>(null);
-  const approvalSendingRef = useRef(false);
-  const durableApprovalRef = useRef(Boolean(initial));
-  const conflictRef = useRef(false);
-  // Arms exactly one automatic re-issue after a CAS conflict reload: the
-  // replayed request carries retried=true, so a second rejection surfaces
-  // the banner instead of looping. A fresh user action re-arms the retry.
-  const replayNextRequestRef = useRef(false);
-  const regenerateTargetRef = useRef<string | null>(null);
-  // Status lags one render behind the click, so an in-flight ref is the only
-  // thing that stops a fast second click from opening a second request.
-  const regenerateInFlightRef = useRef(false);
   const contextRef = useRef(context);
   const explicitRef = useRef<ExplicitModelSelection | null>(
     initialSlot.draft?.explicit ?? null,
@@ -879,258 +897,592 @@ function useAgentChatValue(
     return inline.length > 0 ? inline : undefined;
   };
 
-  const chat = useChat({
-    messages: initial?.messages ?? seedMessages,
-    transport: new VocatryaChatTransport({
-      api: "/api/ai/chat",
-      isCurrentRequest: (id) => id === activeExecutionRef.current?.requestId,
-      prepareSendMessagesRequest: ({ messages, trigger, messageId }) => {
-        const requestId = generateId();
-        const id = conversationIdRef.current!;
-        const specialOp = pendingSpecialOpRef.current;
-        pendingSpecialOpRef.current = null;
-        if (specialOp) {
-          activeExecutionRef.current = {
-            conversationId: id,
-            requestId,
-            existingWrites: savedWriteCallIds(messages),
-            operation: specialOp.operation,
-          };
-          recoveryRef.current = null;
-          completedExecutionRef.current = null;
-          durableApprovalRef.current = false;
-          const specialAttachments = lookupTurnMedia(
-            id,
-            messages,
-            specialOp.operation === "reanswer" ? specialOp.targetMessageId : undefined,
-          );
-          return {
-            headers: { "x-vocatrya-unified-chat": "1" },
-            body: {
+  const activeRuntimeRef = useRef<SessionRuntime | null>(null);
+  const activeChatHelpersRef = useRef<ReturnType<typeof useChat> | null>(null);
+
+  const isActiveRuntime = useCallback(
+    (rt: SessionRuntime) => activeRuntimeRef.current === rt,
+    [],
+  );
+
+  const isRuntimeStreaming = useCallback(
+    (rt: SessionRuntime) =>
+      rt.inFlight ||
+      rt.chat.status === "streaming" ||
+      rt.chat.status === "submitted",
+    [],
+  );
+
+  const syncStreamingIds = useCallback(() => {
+    const ids = new Set<string>();
+    for (const rt of runtimesByConvIdRef.current.values()) {
+      if (rt.conversationId && isRuntimeStreaming(rt)) {
+        ids.add(rt.conversationId);
+      }
+    }
+    const active = activeRuntimeRef.current;
+    if (active?.conversationId && isRuntimeStreaming(active)) {
+      ids.add(active.conversationId);
+    }
+    const next = [...ids].sort();
+    setStreamingConversationIds((prev) =>
+      prev.length === next.length && prev.every((id, idx) => id === next[idx])
+        ? prev
+        : next,
+    );
+  }, [isRuntimeStreaming]);
+
+  const gcBackgroundRuntime = useCallback(
+    (rt: SessionRuntime) => {
+      if (activeRuntimeRef.current === rt) return;
+      if (isRuntimeStreaming(rt)) return;
+      if (
+        rt.conversationId &&
+        runtimesByConvIdRef.current.get(rt.conversationId) === rt
+      ) {
+        runtimesByConvIdRef.current.delete(rt.conversationId);
+      }
+    },
+    [isRuntimeStreaming],
+  );
+
+  const setRuntimeMessages = useCallback(
+    (
+      rt: SessionRuntime,
+      next: UIMessage[] | ((prev: UIMessage[]) => UIMessage[]),
+    ) => {
+      if (activeRuntimeRef.current === rt && activeChatHelpersRef.current) {
+        activeChatHelpersRef.current.setMessages(next);
+        return;
+      }
+      rt.chat.messages =
+        typeof next === "function" ? next(rt.chat.messages) : next;
+    },
+    [],
+  );
+
+  const createSessionRuntime = useCallback(
+    (opts: {
+      conversationId: string | null;
+      messages: UIMessage[];
+      revision: number;
+      durableApproval: boolean;
+    }): SessionRuntime => {
+      const key = `rt-${++runtimeSeqRef.current}`;
+      const rt = {
+        key,
+        conversationId: opts.conversationId,
+        revision: opts.revision,
+        inFlight: false,
+        activeExecution: null,
+        completedExecutionId: null,
+        needsDurableSync: false,
+        durableApproval: opts.durableApproval,
+        conflict: false,
+        replayNextRequest: false,
+        selectedApproval: null,
+        approvalSending: false,
+        regenerateTarget: null,
+        regenerateInFlight: false,
+        pendingSpecialOp: null,
+        recovery: null,
+        recoveryBlocked: false,
+        toolStreams: {},
+        unifiedStatus: null,
+        contextUsage: null,
+        failedStep: null,
+        nativeStatus: "waiting",
+      } as SessionRuntime;
+
+      rt.chat = new Chat<UIMessage>({
+        messages: opts.messages,
+        transport: new VocatryaChatTransport({
+          api: "/api/ai/chat",
+          isCurrentRequest: (id) => id === rt.activeExecution?.requestId,
+          prepareSendMessagesRequest: ({ messages, trigger, messageId }) => {
+            const requestId = generateId();
+            const id = rt.conversationId ?? conversationIdRef.current!;
+            rt.conversationId = id;
+            runtimesByConvIdRef.current.set(id, rt);
+            const specialOp = rt.pendingSpecialOp;
+            rt.pendingSpecialOp = null;
+            if (specialOp) {
+              rt.activeExecution = {
+                conversationId: id,
+                requestId,
+                existingWrites: savedWriteCallIds(messages),
+                operation: specialOp.operation,
+              };
+              rt.inFlight = true;
+              rt.recovery = null;
+              rt.completedExecutionId = null;
+              rt.durableApproval = false;
+              syncStreamingIds();
+              const specialAttachments = lookupTurnMedia(
+                id,
+                messages,
+                specialOp.operation === "reanswer"
+                  ? specialOp.targetMessageId
+                  : undefined,
+              );
+              return {
+                headers: { "x-vocatrya-unified-chat": "1" },
+                body: {
+                  conversationId: id,
+                  requestId,
+                  expectedRevision: rt.revision,
+                  ...specialOp,
+                  ...(specialAttachments?.length
+                    ? { attachments: specialAttachments }
+                    : {}),
+                },
+              };
+            }
+            const last = messages.at(-1);
+            const replayed = rt.replayNextRequest;
+            rt.replayNextRequest = false;
+            const approval = last?.parts.find(
+              (p) =>
+                isToolUIPart(p) &&
+                p.state === "approval-responded" &&
+                p.approval?.id === rt.selectedApproval,
+            );
+            const operation =
+              trigger === "regenerate-message"
+                ? "regenerate"
+                : approval
+                  ? "approval"
+                  : "send";
+            if (operation === "send") rememberTurnMedia(id, last);
+            const regenerateTarget = rt.regenerateTarget ?? messageId;
+            const regenerateAttachments =
+              operation === "regenerate"
+                ? lookupTurnMedia(id, messages, regenerateTarget)
+                : undefined;
+            rt.activeExecution = {
               conversationId: id,
               requestId,
-              expectedRevision: revisionRef.current,
-              ...specialOp,
-              ...(specialAttachments?.length ? { attachments: specialAttachments } : {}),
-            },
-          };
-        }
-        const last = messages.at(-1);
-        const replayed = replayNextRequestRef.current;
-        replayNextRequestRef.current = false;
-        const approval = last?.parts.find(p => isToolUIPart(p) && p.state === "approval-responded" && p.approval?.id === selectedApprovalRef.current);
-        const operation = trigger === "regenerate-message" ? "regenerate" : approval ? "approval" : "send";
-        if (operation === "send") rememberTurnMedia(id, last);
-        const regenerateTarget = regenerateTargetRef.current ?? messageId;
-        const regenerateAttachments =
-          operation === "regenerate"
-            ? lookupTurnMedia(id, messages, regenerateTarget)
-            : undefined;
-        activeExecutionRef.current = {
-          conversationId: id, requestId, existingWrites: savedWriteCallIds(messages), operation,
-          ...(replayed ? { retried: true } : {}),
-          ...(operation === "send" && last ? { message: last } : {}),
-          ...(operation === "regenerate" ? { targetMessageId: regenerateTarget } : {}),
-        };
-        recoveryRef.current = null;
-        completedExecutionRef.current = null;
-        durableApprovalRef.current = false;
-        return {
-          headers: { "x-vocatrya-unified-chat": "1" },
-          body: {
-            conversationId: id, requestId, expectedRevision: revisionRef.current, operation,
-            ...(operation === "send" ? { newMessage: last } : operation === "regenerate" ? {
-              targetMessageId: regenerateTarget,
-              ...(regenerateAttachments?.length ? { attachments: regenerateAttachments } : {}),
-            } : {
-              approvalId: isToolUIPart(approval!) ? approval!.approval?.id : undefined,
-              decision: isToolUIPart(approval!) ? approval!.approval?.approved : undefined,
-              reason: isToolUIPart(approval!) ? approval!.approval?.reason : undefined,
-            }),
+              existingWrites: savedWriteCallIds(messages),
+              operation,
+              ...(replayed ? { retried: true } : {}),
+              ...(operation === "send" && last ? { message: last } : {}),
+              ...(operation === "regenerate"
+                ? { targetMessageId: regenerateTarget }
+                : {}),
+            };
+            rt.inFlight = true;
+            rt.recovery = null;
+            rt.completedExecutionId = null;
+            rt.durableApproval = false;
+            syncStreamingIds();
+            return {
+              headers: { "x-vocatrya-unified-chat": "1" },
+              body: {
+                conversationId: id,
+                requestId,
+                expectedRevision: rt.revision,
+                operation,
+                ...(operation === "send"
+                  ? { newMessage: last }
+                  : operation === "regenerate"
+                    ? {
+                        targetMessageId: regenerateTarget,
+                        ...(regenerateAttachments?.length
+                          ? { attachments: regenerateAttachments }
+                          : {}),
+                      }
+                    : {
+                        approvalId: isToolUIPart(approval!)
+                          ? approval!.approval?.id
+                          : undefined,
+                        decision: isToolUIPart(approval!)
+                          ? approval!.approval?.approved
+                          : undefined,
+                        reason: isToolUIPart(approval!)
+                          ? approval!.approval?.reason
+                          : undefined,
+                      }),
+              },
+            };
           },
-        };
-      },
-    }),
-    sendAutomaticallyWhen: (options) => !conflictRef.current && durableApprovalRef.current && Boolean(selectedApprovalRef.current) && Boolean(options.messages.at(-1)?.parts.some(p => isToolUIPart(p) && p.state === "approval-responded" && p.approval?.id === selectedApprovalRef.current)),
-    onError: (error) => {
-      const active = activeExecutionRef.current;
-      if (!active || active.conversationId !== conversationIdRef.current || ("conversationRequestId" in error && error.conversationRequestId !== active.requestId)) return;
-      const { code } = readAgentChatError(error);
-      conflictRef.current = true;
-      durableApprovalRef.current = false;
-      selectedApprovalRef.current = null;
-      approvalSendingRef.current = false;
-      setQueued(undefined);
-      recoveryRef.current = active;
-      recoveryBlockedRef.current = true;
-      const isCurrent = () => recoveryRef.current === active && activeExecutionRef.current?.requestId === active.requestId && conversationIdRef.current === active.conversationId;
-      void (async () => {
-        try {
-          const result = await getChatConversation(active.conversationId);
-          if (!isCurrent()) return;
-          if (!result.success || !result.data) throw new Error("reload failed");
-          revisionRef.current = result.data.revision;
-          durableApprovalRef.current = true;
-          recoveryBlockedRef.current = false;
-          recoveryRef.current = null;
-          chat.setMessages(result.data.messages);
-          setHistoryVersion(n => n + 1);
-          // A CAS rejection means the user's own operation never ran — the
-          // reload just synced revision and transcript, so re-issuing the
-          // same intent lands without a second click. retried bounds it to
-          // one automatic re-issue per action, and a pending approval in the
-          // durable transcript wins the user's attention over any replay.
+        }),
+        sendAutomaticallyWhen: (options) =>
+          !rt.conflict &&
+          rt.durableApproval &&
+          Boolean(rt.selectedApproval) &&
+          Boolean(
+            options.messages
+              .at(-1)
+              ?.parts.some(
+                (p) =>
+                  isToolUIPart(p) &&
+                  p.state === "approval-responded" &&
+                  p.approval?.id === rt.selectedApproval,
+              ),
+          ),
+        onError: (error) => {
+          rt.inFlight = false;
+          const active = rt.activeExecution;
           if (
-            !active.retried &&
-            (code === "CONVERSATION_STALE_WRITE" ||
-              code === "CONVERSATION_TURN_CONFLICT") &&
-            (active.operation === "send" || active.operation === "regenerate") &&
-            !hasPendingApproval(result.data.messages)
+            !active ||
+            active.conversationId !== rt.conversationId ||
+            ("conversationRequestId" in error &&
+              error.conversationRequestId !== active.requestId)
           ) {
-            active.retried = true;
-            conflictRef.current = false;
-            setActionError(null);
-            chat.clearError();
-            if (active.operation === "regenerate" && active.targetMessageId) {
-              regenerateTargetRef.current = active.targetMessageId;
-              regenerateInFlightRef.current = true;
-              const settle = () => {
-                regenerateInFlightRef.current = false;
-              };
-              try {
-                replayNextRequestRef.current = true;
-                void Promise.resolve(
-                  chat.regenerate({ messageId: active.targetMessageId }),
-                ).then(settle, settle);
-              } catch {
-                replayNextRequestRef.current = false;
-                settle();
+            gcBackgroundRuntime(rt);
+            syncStreamingIds();
+            return;
+          }
+          if (!isActiveRuntime(rt)) {
+            rt.activeExecution = null;
+            rt.conflict = true;
+            rt.durableApproval = false;
+            rt.selectedApproval = null;
+            rt.approvalSending = false;
+            gcBackgroundRuntime(rt);
+            setHistoryVersion((n) => n + 1);
+            syncStreamingIds();
+            return;
+          }
+          const { code } = readAgentChatError(error);
+          rt.conflict = true;
+          rt.durableApproval = false;
+          rt.selectedApproval = null;
+          rt.approvalSending = false;
+          setQueued(undefined);
+          rt.recovery = active;
+          rt.recoveryBlocked = true;
+          syncStreamingIds();
+          const isCurrent = () =>
+            isActiveRuntime(rt) &&
+            rt.recovery === active &&
+            rt.activeExecution?.requestId === active.requestId &&
+            rt.conversationId === active.conversationId;
+          void (async () => {
+            try {
+              const result = await getChatConversation(active.conversationId);
+              if (!isCurrent()) return;
+              if (!result.success || !result.data) throw new Error("reload failed");
+              rt.revision = result.data.revision;
+              rt.durableApproval = true;
+              rt.recoveryBlocked = false;
+              rt.recovery = null;
+              setRuntimeMessages(rt, result.data.messages);
+              setHistoryVersion((n) => n + 1);
+              // A CAS rejection means the user's own operation never ran — the
+              // reload just synced revision and transcript, so re-issuing the
+              // same intent lands without a second click. retried bounds it to
+              // one automatic re-issue per action, and a pending approval in the
+              // durable transcript wins the user's attention over any replay.
+              if (
+                !active.retried &&
+                (code === "CONVERSATION_STALE_WRITE" ||
+                  code === "CONVERSATION_TURN_CONFLICT") &&
+                (active.operation === "send" || active.operation === "regenerate") &&
+                !hasPendingApproval(result.data.messages)
+              ) {
+                active.retried = true;
+                rt.conflict = false;
+                setActionError(null);
+                rt.chat.clearError();
+                if (active.operation === "regenerate" && active.targetMessageId) {
+                  rt.regenerateTarget = active.targetMessageId;
+                  rt.regenerateInFlight = true;
+                  const settle = () => {
+                    rt.regenerateInFlight = false;
+                  };
+                  try {
+                    rt.replayNextRequest = true;
+                    void Promise.resolve(
+                      rt.chat.regenerate({ messageId: active.targetMessageId }),
+                    ).then(settle, settle);
+                  } catch {
+                    rt.replayNextRequest = false;
+                    settle();
+                  }
+                } else if (
+                  active.operation === "send" &&
+                  active.message &&
+                  !result.data.messages.some((m) => m.id === active.message!.id)
+                ) {
+                  rt.replayNextRequest = true;
+                  void rt.chat.sendMessage({ parts: active.message.parts });
+                } else {
+                  setActionError({ code });
+                }
+                return;
               }
-            } else if (
-              active.operation === "send" &&
-              active.message &&
-              !result.data.messages.some((m) => m.id === active.message!.id)
+              const savedWrite = [...savedWriteCallIds(result.data.messages)].some(
+                (id) => !active.existingWrites.has(id),
+              );
+              setActionError({
+                code:
+                  savedWrite && !code.startsWith("CONVERSATION_")
+                    ? "CONVERSATION_OPERATION_SAVED"
+                    : code,
+              });
+              rt.chat.clearError();
+            } catch {
+              setRecoveryFailure({
+                conversationId: active.conversationId,
+                requestId: active.requestId,
+                operation: "reload",
+              });
+              if (!isCurrent()) return;
+              setActionError({ code: "CONVERSATION_REFRESH_FAILED" });
+            }
+          })();
+        },
+        onData: (part) => {
+          if (part.type === "data-native-session") {
+            const data = part.data as {
+              conversationId: string;
+              requestId: string;
+              resumed: boolean;
+            };
+            if (
+              data.conversationId === rt.conversationId &&
+              data.requestId === rt.activeExecution?.requestId
             ) {
-              replayNextRequestRef.current = true;
-              void chat.sendMessage({ parts: active.message.parts });
-            } else {
-              setActionError({ code });
+              const nextNativeStatus = data.resumed ? "resumed" : "created";
+              rt.nativeStatus = nextNativeStatus;
+              if (isActiveRuntime(rt)) setNativeStatus(nextNativeStatus);
             }
             return;
           }
-          const savedWrite = [...savedWriteCallIds(result.data.messages)].some(id => !active.existingWrites.has(id));
-          setActionError({ code: savedWrite && !code.startsWith("CONVERSATION_") ? "CONVERSATION_OPERATION_SAVED" : code });
-          chat.clearError();
-        } catch {
-          setRecoveryFailure({ conversationId: active.conversationId, requestId: active.requestId, operation: "reload" });
-          if (!isCurrent()) return;
-          setActionError({ code: "CONVERSATION_REFRESH_FAILED" });
-        }
-      })();
-    },
-    onData: (part) => {
-      if (part.type === "data-native-session") {
-        const data = part.data as { conversationId: string; requestId: string; resumed: boolean };
-        if (data.conversationId === conversationIdRef.current && data.requestId === activeExecutionRef.current?.requestId) setNativeStatus(data.resumed ? "resumed" : "created");
-        return;
-      }
-      if (part.type === "data-conversation") {
-        const data = part.data as { conversationId: string; requestId: string; revision: number; durable?: boolean; released?: boolean };
-        if (data.conversationId !== conversationIdRef.current || data.requestId !== activeExecutionRef.current?.requestId) return;
-        revisionRef.current = data.revision;
-        if (data.durable && data.released) {
-          completedExecutionRef.current = data.requestId;
-          durableApprovalRef.current = true;
-        }
-        return;
-      }
-      if (part.type === AGENT_CONTEXT_USAGE_PART_TYPE) {
-        const data = part.data as AgentContextUsage;
-        if (data.conversationId !== conversationIdRef.current || data.requestId !== activeExecutionRef.current?.requestId) return;
-        setContextUsage(data);
-        return;
-      }
-      if (part.type === AGENT_UNIFIED_STATUS_PART_TYPE) {
-        if (!activeExecutionRef.current || activeExecutionRef.current.conversationId !== conversationIdRef.current) return;
-        const data = part.data as AgentUnifiedStatusData;
-        if (
-          (data.stepCount && data.stepCount > 1) ||
-          data.phase === "step_handoff" ||
-          data.phase === "step_blocked" ||
-          data.phase === "step_failed"
-        ) {
-          needsDurableSyncRef.current = true;
-        }
-        if (data.phase === "step_failed" && data.turnId && typeof data.stepIndex === "number" && data.role) {
-          setFailedStep({
-            turnId: data.turnId,
-            stepIndex: data.stepIndex,
-            role: data.role,
-            message: data.message,
-          });
-          setUnifiedStatus(null);
-          return;
-        }
-        if (data.phase === "done") {
-          setUnifiedStatus(null);
-          return;
-        }
-        setUnifiedStatus(data);
-        if (data.role && isAgentRole(data.role)) {
-          activeRoleRef.current = data.role;
-          setActiveRole(data.role);
-        }
-        return;
-      }
-      if (!activeExecutionRef.current || activeExecutionRef.current.conversationId !== conversationIdRef.current) return;
-      if (part.type !== AGENT_NESTED_STREAM_PART_TYPE || !part.id) return;
-      const id = part.id;
-      const { delta } = part.data as AgentNestedStreamData;
-      setToolStreams((prev) => ({ ...prev, [id]: (prev[id] ?? "") + delta }));
-    },
-    onFinish: ({ message, isAbort, isError }) => {
-      setUnifiedStatus(null);
-      const active = activeExecutionRef.current;
-      if (!active || active.conversationId !== conversationIdRef.current || completedExecutionRef.current !== active.requestId || isAbort || isError) return;
-      if (!hasPendingApproval(message ? [message] : [])) {
-        setBrandCompletion((n) => n + 1);
-      }
-
-      selectedApprovalRef.current = null;
-      approvalSendingRef.current = false;
-      const finishedParts = message?.parts ?? [];
-      const wrote = createdJobToolCallIds(message ? [message] : []).length > 0;
-      const finishedTools = finishedParts
-        .filter((part) => isToolUIPart(part) && part.state === "output-available")
-        .map((part) => getToolName(part as ToolUIPart));
-      const generated = finishedTools.some(isNestedTool);
-      const scored = finishedTools.includes("match_job");
-
-      if (wrote) chat.setMessages((prev) => stubConsumedPastes(prev));
-      if (generated) router.refresh();
-      if (scored) setJobWrites((n) => n + 1);
-      setHistoryVersion((n) => n + 1);
-
-      if (needsDurableSyncRef.current) {
-        needsDurableSyncRef.current = false;
-        const targetId = active.conversationId;
-        const targetReq = active.requestId;
-        void getChatConversation(targetId).then((res) => {
+          if (part.type === "data-conversation") {
+            const data = part.data as {
+              conversationId: string;
+              requestId: string;
+              revision: number;
+              durable?: boolean;
+              released?: boolean;
+            };
+            if (
+              data.conversationId !== rt.conversationId ||
+              data.requestId !== rt.activeExecution?.requestId
+            ) {
+              return;
+            }
+            rt.revision = data.revision;
+            if (data.durable && data.released) {
+              rt.completedExecutionId = data.requestId;
+              rt.durableApproval = true;
+            }
+            return;
+          }
+          if (part.type === AGENT_CONTEXT_USAGE_PART_TYPE) {
+            const data = part.data as AgentContextUsage;
+            if (
+              data.conversationId !== rt.conversationId ||
+              data.requestId !== rt.activeExecution?.requestId
+            ) {
+              return;
+            }
+            rt.contextUsage = data;
+            if (isActiveRuntime(rt)) setContextUsage(data);
+            return;
+          }
+          if (part.type === AGENT_UNIFIED_STATUS_PART_TYPE) {
+            if (
+              !rt.activeExecution ||
+              rt.activeExecution.conversationId !== rt.conversationId
+            ) {
+              return;
+            }
+            const data = part.data as AgentUnifiedStatusData;
+            if (
+              (data.stepCount && data.stepCount > 1) ||
+              data.phase === "step_handoff" ||
+              data.phase === "step_blocked" ||
+              data.phase === "step_failed"
+            ) {
+              rt.needsDurableSync = true;
+            }
+            if (
+              data.phase === "step_failed" &&
+              data.turnId &&
+              typeof data.stepIndex === "number" &&
+              data.role
+            ) {
+              const nextFailed: FailedStepState = {
+                turnId: data.turnId,
+                stepIndex: data.stepIndex,
+                role: data.role,
+                message: data.message,
+              };
+              rt.failedStep = nextFailed;
+              rt.unifiedStatus = null;
+              if (isActiveRuntime(rt)) {
+                setFailedStep(nextFailed);
+                setUnifiedStatus(null);
+              }
+              return;
+            }
+            if (data.phase === "done") {
+              rt.unifiedStatus = null;
+              if (isActiveRuntime(rt)) setUnifiedStatus(null);
+              return;
+            }
+            rt.unifiedStatus = data;
+            if (isActiveRuntime(rt)) {
+              setUnifiedStatus(data);
+              if (data.role && isAgentRole(data.role)) {
+                activeRoleRef.current = data.role;
+                setActiveRole(data.role);
+              }
+            }
+            return;
+          }
           if (
-            !res.success ||
-            !res.data ||
-            conversationIdRef.current !== targetId ||
-            activeExecutionRef.current?.requestId !== targetReq
+            !rt.activeExecution ||
+            rt.activeExecution.conversationId !== rt.conversationId
           ) {
             return;
           }
-          revisionRef.current = res.data.revision;
-          chat.setMessages(res.data.messages);
-          setConversationTitle(res.data.title ?? res.data.titleFallback ?? null);
-        });
+          if (part.type !== AGENT_NESTED_STREAM_PART_TYPE || !part.id) return;
+          const id = part.id;
+          const { delta } = part.data as AgentNestedStreamData;
+          rt.toolStreams = {
+            ...rt.toolStreams,
+            [id]: (rt.toolStreams[id] ?? "") + delta,
+          };
+          if (isActiveRuntime(rt)) {
+            setToolStreams(rt.toolStreams);
+          }
+        },
+        onFinish: ({ message, isAbort, isError }) => {
+          rt.inFlight = false;
+          rt.unifiedStatus = null;
+          if (isActiveRuntime(rt)) setUnifiedStatus(null);
+          const active = rt.activeExecution;
+          if (
+            !active ||
+            active.conversationId !== rt.conversationId ||
+            rt.completedExecutionId !== active.requestId ||
+            isAbort ||
+            isError
+          ) {
+            gcBackgroundRuntime(rt);
+            syncStreamingIds();
+            return;
+          }
+          if (
+            isActiveRuntime(rt) &&
+            !hasPendingApproval(message ? [message] : [])
+          ) {
+            setBrandCompletion((n) => n + 1);
+          }
+
+          rt.selectedApproval = null;
+          rt.approvalSending = false;
+          const finishedParts = message?.parts ?? [];
+          const wrote = createdJobToolCallIds(message ? [message] : []).length > 0;
+          const finishedTools = finishedParts
+            .filter(
+              (part) => isToolUIPart(part) && part.state === "output-available",
+            )
+            .map((part) => getToolName(part as ToolUIPart));
+          const generated = finishedTools.some(isNestedTool);
+          const scored = finishedTools.includes("match_job");
+
+          if (wrote) setRuntimeMessages(rt, (prev) => stubConsumedPastes(prev));
+          if (generated) router.refresh();
+          if (scored) setJobWrites((n) => n + 1);
+          setHistoryVersion((n) => n + 1);
+
+          if (rt.needsDurableSync) {
+            rt.needsDurableSync = false;
+            const targetId = active.conversationId;
+            const targetReq = active.requestId;
+            void getChatConversation(targetId).then((res) => {
+              if (
+                !res.success ||
+                !res.data ||
+                rt.conversationId !== targetId ||
+                rt.activeExecution?.requestId !== targetReq
+              ) {
+                return;
+              }
+              rt.revision = res.data.revision;
+              setRuntimeMessages(rt, res.data.messages);
+              if (isActiveRuntime(rt)) {
+                setConversationTitle(
+                  res.data.title ?? res.data.titleFallback ?? null,
+                );
+              }
+            });
+          }
+          gcBackgroundRuntime(rt);
+          syncStreamingIds();
+        },
+      });
+
+      if (opts.conversationId) {
+        runtimesByConvIdRef.current.set(opts.conversationId, rt);
+      }
+      return rt;
+    },
+    [
+      gcBackgroundRuntime,
+      isActiveRuntime,
+      router,
+      setRuntimeMessages,
+      syncStreamingIds,
+    ],
+  );
+
+  const [activeRuntime, setActiveRuntime] = useState<SessionRuntime>(() => {
+    const rt = createSessionRuntime({
+      conversationId: initial?.id ?? null,
+      messages: initial?.messages ?? seedMessages,
+      revision: initial?.revision ?? 0,
+      durableApproval: Boolean(initial),
+    });
+    activeRuntimeRef.current = rt;
+    return rt;
+  });
+  activeRuntimeRef.current = activeRuntime;
+
+  const chat = useChat({ chat: activeRuntime.chat });
+  activeChatHelpersRef.current = chat;
+
+  const parkOrDiscardRuntime = useCallback(
+    (rt: SessionRuntime) => {
+      if (rt.conversationId && isRuntimeStreaming(rt)) {
+        runtimesByConvIdRef.current.set(rt.conversationId, rt);
+        return;
+      }
+      if (
+        rt.conversationId &&
+        runtimesByConvIdRef.current.get(rt.conversationId) === rt
+      ) {
+        runtimesByConvIdRef.current.delete(rt.conversationId);
       }
     },
-  });
+    [isRuntimeStreaming],
+  );
+
+  const activateRuntime = useCallback(
+    (next: SessionRuntime) => {
+      const prev = activeRuntimeRef.current;
+      if (prev && prev !== next) {
+        parkOrDiscardRuntime(prev);
+      }
+      if (next.conversationId) {
+        runtimesByConvIdRef.current.set(next.conversationId, next);
+      }
+      activeRuntimeRef.current = next;
+      setActiveRuntime(next);
+      setToolStreams(next.toolStreams);
+      setUnifiedStatus(next.unifiedStatus);
+      setContextUsage(next.contextUsage);
+      setFailedStep(next.failedStep);
+      setNativeStatus(next.nativeStatus);
+      syncStreamingIds();
+    },
+    [parkOrDiscardRuntime, syncStreamingIds],
+  );
 
   // Live view of the transcript for callbacks declared before `chat` —
   // addImages reads it for the per-conversation image byte cap.
@@ -1148,41 +1500,80 @@ function useAgentChatValue(
     router.refresh();
   }, [chat.messages, router]);
 
+  useEffect(() => {
+    syncStreamingIds();
+  }, [chat.status, conversationId, syncStreamingIds]);
+
   const streamingRef = useRef(false);
   streamingRef.current =
     chat.status === "streaming" || chat.status === "submitted";
 
-  const stop = useCallback(() => {
-    const active = activeExecutionRef.current;
-    chat.stop();
-    activeExecutionRef.current = null;
-    completedExecutionRef.current = null;
-    durableApprovalRef.current = false;
-    selectedApprovalRef.current = null;
-    approvalSendingRef.current = false;
-    setQueued(undefined);
-    recoveryRef.current = active;
-    if (active) {
-      recoveryBlockedRef.current = true;
-      const isCurrent = () => recoveryRef.current === active && conversationIdRef.current === active.conversationId && !activeExecutionRef.current;
-      void (async () => {
-        try {
-          const result = await cancelChatConversationRequest(active.conversationId, active.requestId);
-          if (!result.success || !result.data) throw new Error("cancel failed");
-          if (!isCurrent()) return;
-          revisionRef.current = result.data.revision;
-          chat.setMessages(result.data.messages);
-          durableApprovalRef.current = true;
-          recoveryBlockedRef.current = false;
-          recoveryRef.current = null;
-        } catch {
-          setRecoveryFailure({ conversationId: active.conversationId, requestId: active.requestId, operation: "cancel" });
-          if (!isCurrent()) return;
-          setActionError({ code: "CONVERSATION_CANCEL_FAILED" });
+  const stopRuntime = useCallback(
+    (rt: SessionRuntime, options?: { forRemoval?: boolean }) => {
+      const active = rt.activeExecution;
+      rt.chat.stop();
+      rt.inFlight = false;
+      rt.activeExecution = null;
+      rt.completedExecutionId = null;
+      rt.durableApproval = false;
+      rt.selectedApproval = null;
+      rt.approvalSending = false;
+      rt.unifiedStatus = null;
+      if (isActiveRuntime(rt)) {
+        setUnifiedStatus(null);
+        setQueued(undefined);
+      }
+      rt.recovery = active;
+      if (options?.forRemoval && rt.conversationId) {
+        if (runtimesByConvIdRef.current.get(rt.conversationId) === rt) {
+          runtimesByConvIdRef.current.delete(rt.conversationId);
         }
-      })();
-    }
-  }, [chat]);
+      }
+      if (active) {
+        rt.recoveryBlocked = true;
+        const isCurrent = () =>
+          !options?.forRemoval &&
+          isActiveRuntime(rt) &&
+          rt.recovery === active &&
+          rt.conversationId === active.conversationId &&
+          !rt.activeExecution;
+        void (async () => {
+          try {
+            const result = await cancelChatConversationRequest(
+              active.conversationId,
+              active.requestId,
+            );
+            if (!result.success || !result.data) throw new Error("cancel failed");
+            if (!isCurrent()) return;
+            rt.revision = result.data.revision;
+            setRuntimeMessages(rt, result.data.messages);
+            rt.durableApproval = true;
+            rt.recoveryBlocked = false;
+            rt.recovery = null;
+          } catch {
+            if (!options?.forRemoval) {
+              setRecoveryFailure({
+                conversationId: active.conversationId,
+                requestId: active.requestId,
+                operation: "cancel",
+              });
+            }
+            if (!isCurrent()) return;
+            setActionError({ code: "CONVERSATION_CANCEL_FAILED" });
+          }
+        })();
+      }
+      if (!options?.forRemoval) {
+        gcBackgroundRuntime(rt);
+      }
+      syncStreamingIds();
+    },
+    [gcBackgroundRuntime, isActiveRuntime, setRuntimeMessages, syncStreamingIds],
+  );
+
+  const stop = useCallback(() => {
+    stopRuntime(activeRuntimeRef.current!);
+  }, [stopRuntime]);
 
   const close = useCallback(() => {
     // Closing the panel must not kill an in-flight turn: the provider stays
@@ -1368,7 +1759,6 @@ function useAgentChatValue(
 
   const resetTransient = useCallback(() => {
     setBrandCompletion(0);
-    chat.clearError();
     setActionError(null);
     composerApiRef.current = null;
     updateComposerSeed("");
@@ -1376,16 +1766,11 @@ function useAgentChatValue(
     setPasteChip(undefined);
     setFileChips([]);
     setImageChips([]);
-    setContextUsage(null);
     setCompacting(false);
     compactingRef.current = false;
     setCompactionFeedback(null);
-    setToolStreams({});
     setQueued(undefined);
-    setUnifiedStatus(null);
-    setFailedStep(null);
-    needsDurableSyncRef.current = false;
-  }, [chat, updateComposerSeed, setPasteChip, setFileChips, setImageChips]);
+  }, [updateComposerSeed, setPasteChip, setFileChips, setImageChips]);
 
   // ------------------------------------------------------------------
   // Role slots (D1)
@@ -1435,9 +1820,13 @@ function useAgentChatValue(
       title?: string | null;
       titleFallback?: string | null;
     }) => {
-      revisionRef.current = data.revision;
-      durableApprovalRef.current = true;
-      conflictRef.current = false;
+      const rt = activeRuntimeRef.current!;
+      rt.conversationId = data.id;
+      rt.revision = data.revision;
+      rt.durableApproval = true;
+      rt.conflict = false;
+      rt.nativeStatus = "waiting";
+      runtimesByConvIdRef.current.set(data.id, rt);
       conversationIdRef.current = data.id;
       slotPointerRef.current = data.id;
       lockKindRef.current = data.lockKind;
@@ -1517,13 +1906,19 @@ function useAgentChatValue(
       files?: AgentFileChip[];
     }) => {
       setDraftPermissionMode(undefined);
-      stop();
+      // Do not stop an in-flight conversation when opening a fresh draft:
+      // activateRuntime parks any streaming runtime in runtimesByConvIdRef so
+      // it finishes persisting in the background while the new draft starts
+      // with its own isolated Chat instance.
+      const draftRuntime = createSessionRuntime({
+        conversationId: null,
+        messages: [],
+        revision: 0,
+        durableApproval: false,
+      });
+      activateRuntime(draftRuntime);
       selectionEpochRef.current += 1;
       roleSelectionPendingRef.current = false;
-      recoveryRef.current = null;
-      recoveryBlockedRef.current = false;
-      revisionRef.current = 0;
-      conflictRef.current = false;
       conversationIdRef.current = null;
       slotPointerRef.current = null;
       lockKindRef.current = null;
@@ -1535,7 +1930,6 @@ function useAgentChatValue(
       setForceAppOrchestrated(forcedApp);
       explicitRef.current = slot.explicit;
       setExplicit(slot.explicit);
-      chat.setMessages([]);
       resetTransient();
       updateComposerSeed(slot.draft ?? "");
       setPasteChip(slot.paste ?? undefined);
@@ -1548,7 +1942,15 @@ function useAgentChatValue(
       setIdentity(UNKNOWN_IDENTITY);
       void runPreflight();
     },
-    [chat, stop, resetTransient, runPreflight, updateComposerSeed, setPasteChip, setFileChips],
+    [
+      activateRuntime,
+      createSessionRuntime,
+      resetTransient,
+      runPreflight,
+      updateComposerSeed,
+      setPasteChip,
+      setFileChips,
+    ],
   );
 
   const startNewConversation = useCallback(
@@ -1561,7 +1963,6 @@ function useAgentChatValue(
       /** 1A explicit diagnostic fallback: run Codex roles via APP_ORCHESTRATED. */
       forceAppOrchestrated?: boolean;
     }) => {
-      const wasStreaming = streamingRef.current;
       const carried = options?.carry
         ? {
             draft: composerApiRef.current?.read() || composerSeedRef.current,
@@ -1587,7 +1988,6 @@ function useAgentChatValue(
         files: carried.files,
       });
       persistActiveSlot();
-      if (wasStreaming) toastInfo(t("agent.conversationStartedStopped"));
       const page = pageContextFor(pathnameRef.current);
       if (!page.jobId && !page.resumeId) return;
       const epoch = selectionEpochRef.current;
@@ -1622,7 +2022,7 @@ function useAgentChatValue(
         });
       }
     },
-    [enterDraft, persistActiveSlot, t],
+    [enterDraft, persistActiveSlot],
   );
 
   const selectConversation = useCallback(
@@ -1630,10 +2030,8 @@ function useAgentChatValue(
       id: string,
       options?: { composerText?: string | null; paste?: AgentPastePartData | null },
     ) => {
-      if (streamingRef.current) stop();
-      recoveryRef.current = null;
-      recoveryBlockedRef.current = true;
-      activeExecutionRef.current = null;
+      // Do not stop an in-flight conversation when switching history rows:
+      // the outgoing runtime stays parked in runtimesByConvIdRef until done.
       const epoch = ++selectionEpochRef.current;
       const capturedConversationId = conversationIdRef.current;
       let result: Awaited<ReturnType<typeof getChatConversation>>;
@@ -1663,11 +2061,17 @@ function useAgentChatValue(
         setActiveRole(rowRole);
       }
       roleSelectionPendingRef.current = false;
-      revisionRef.current = data.revision;
-      durableApprovalRef.current = true;
-      recoveryBlockedRef.current = false;
-      activeExecutionRef.current = null;
-      conflictRef.current = false;
+      const existingRuntime = runtimesByConvIdRef.current.get(data.id);
+      const targetRuntime =
+        existingRuntime && isRuntimeStreaming(existingRuntime)
+          ? existingRuntime
+          : createSessionRuntime({
+              conversationId: data.id,
+              messages: data.messages,
+              revision: data.revision,
+              durableApproval: true,
+            });
+      activateRuntime(targetRuntime);
       conversationIdRef.current = data.id;
       slotPointerRef.current = data.id;
       lockKindRef.current = data.lockKind;
@@ -1677,14 +2081,12 @@ function useAgentChatValue(
       setConversationTitle(data.title ?? data.titleFallback ?? null);
       setTaskBinding(data.agentTaskId ? { conversationId: data.id, taskId: data.agentTaskId } : null);
       setNativeSession(data.executionPath === "NATIVE_CODEX_V1");
-      setNativeStatus("waiting");
       const forcedApp = Boolean(data.context?.forceAppOrchestrated);
       forceAppOrchestratedRef.current = forcedApp;
       setForceAppOrchestrated(forcedApp);
       setContext(data.context);
       contextRef.current = data.context;
       contextSettledRef.current = true;
-      chat.setMessages(data.messages);
       resetTransient();
       // The seed lands on the same remount resetTransient triggered, so a
       // slot's unsent text reappears instead of clearing with the reset.
@@ -1726,7 +2128,16 @@ function useAgentChatValue(
       void runPreflight();
       return true;
     },
-    [chat, stop, resetTransient, runPreflight, snapshotActiveSlot, updateComposerSeed, setPasteChip],
+    [
+      activateRuntime,
+      createSessionRuntime,
+      isRuntimeStreaming,
+      resetTransient,
+      runPreflight,
+      snapshotActiveSlot,
+      updateComposerSeed,
+      setPasteChip,
+    ],
   );
 
   const startNativeConversation = useCallback(
@@ -1803,7 +2214,6 @@ function useAgentChatValue(
   const switchRole = useCallback(
     async (role: AgentRole) => {
       if (role === activeRoleRef.current) return;
-      if (streamingRef.current) stop();
       snapshotActiveSlot();
       roleSelectionPendingRef.current = false;
       activeRoleRef.current = role;
@@ -1868,7 +2278,7 @@ function useAgentChatValue(
         });
       }
     },
-    [stop, snapshotActiveSlot, selectConversation, enterDraft],
+    [snapshotActiveSlot, selectConversation, enterDraft],
   );
   switchRoleRef.current = switchRole;
 
@@ -1888,10 +2298,21 @@ function useAgentChatValue(
       id: string,
       run: (id: string) => Promise<{ success: boolean; code?: string }>,
     ) => {
+      const tracked =
+        activeRuntimeRef.current?.conversationId === id
+          ? activeRuntimeRef.current
+          : runtimesByConvIdRef.current.get(id);
+      if (tracked && isRuntimeStreaming(tracked)) {
+        stopRuntime(tracked, { forRemoval: true });
+      }
       const result = await run(id);
       if (!result.success) {
         setActionError({ code: result.code ?? "GENERIC" });
         return false;
+      }
+      if (runtimesByConvIdRef.current.has(id)) {
+        runtimesByConvIdRef.current.delete(id);
+        syncStreamingIds();
       }
       for (const key of sessionMediaCacheRef.current.keys()) {
         if (key.startsWith(`${id}:`)) sessionMediaCacheRef.current.delete(key);
@@ -1907,7 +2328,13 @@ function useAgentChatValue(
       await startNewConversation();
       return true;
     },
-    [selectConversation, startNewConversation],
+    [
+      isRuntimeStreaming,
+      selectConversation,
+      startNewConversation,
+      stopRuntime,
+      syncStreamingIds,
+    ],
   );
 
   const removeConversation = useCallback(
@@ -1927,12 +2354,14 @@ function useAgentChatValue(
 
   const dispatch = useCallback(
     (message: QueuedMessage) => {
-      if (recoveryBlockedRef.current || roleSelectionPendingRef.current) return;
-      conflictRef.current = false;
+      const rt = activeRuntimeRef.current!;
+      if (rt.recoveryBlocked || roleSelectionPendingRef.current) return;
+      rt.conflict = false;
       setActionError(null);
+      rt.failedStep = null;
       setFailedStep(null);
-      needsDurableSyncRef.current = false;
-      if (conversationIdRef.current) return chat.sendMessage(message);
+      rt.needsDurableSync = false;
+      if (conversationIdRef.current) return rt.chat.sendMessage(message);
       if (creatingRef.current) {
         setQueued(message);
         return;
@@ -1942,13 +2371,13 @@ function useAgentChatValue(
         try {
           const id = await createPersisted(firstText(message.parts), []);
           if (!id) return;
-          await chat.sendMessage(message);
+          await activeRuntimeRef.current!.chat.sendMessage(message);
         } finally {
           creatingRef.current = false;
         }
       })();
     },
-    [chat, createPersisted],
+    [createPersisted],
   );
 
   const sendMessage = useCallback(
@@ -2005,81 +2434,86 @@ function useAgentChatValue(
   }, []);
 
   useEffect(() => {
-    if (conflictRef.current || !queued || approvalPending || chat.status !== "ready") return;
+    if (activeRuntimeRef.current?.conflict || !queued || approvalPending || chat.status !== "ready") return;
     if (creatingRef.current) return;
     setQueued(undefined);
     void dispatch(queued);
   }, [queued, approvalPending, chat.status, dispatch]);
 
   const regenerate = useCallback((messageId?: string) => {
+    const rt = activeRuntimeRef.current!;
     if (nativeSession) return;
-    if (regenerateInFlightRef.current || recoveryBlockedRef.current || streamingRef.current || !conversationIdRef.current) return;
+    if (rt.regenerateInFlight || rt.recoveryBlocked || streamingRef.current || !conversationIdRef.current) return;
     const target = messageId ?? chat.messages.at(-1)?.id;
     if (!target) return;
-    regenerateInFlightRef.current = true;
-    regenerateTargetRef.current = target;
-    conflictRef.current = false;
+    rt.regenerateInFlight = true;
+    rt.regenerateTarget = target;
+    rt.conflict = false;
     setActionError(null);
-    const settle = () => { regenerateInFlightRef.current = false; };
+    const settle = () => { rt.regenerateInFlight = false; };
     try {
       void Promise.resolve(
         messageId === undefined
-          ? chat.regenerate()
-          : chat.regenerate({ messageId }),
+          ? rt.chat.regenerate()
+          : rt.chat.regenerate({ messageId }),
       ).then(settle, settle);
     } catch {
       settle();
     }
-  }, [chat, nativeSession]);
+  }, [chat.messages, nativeSession]);
 
   const clearQueued = useCallback(() => setQueued(undefined), []);
 
   const reanswer = useCallback(
     (targetMessageId: string, role: AgentRole) => {
+      const rt = activeRuntimeRef.current!;
       if (
-        recoveryBlockedRef.current ||
+        rt.recoveryBlocked ||
         streamingRef.current ||
         approvalPending ||
         !conversationIdRef.current
       ) {
         return;
       }
-      conflictRef.current = false;
+      rt.conflict = false;
       setActionError(null);
+      rt.failedStep = null;
       setFailedStep(null);
-      needsDurableSyncRef.current = true;
-      pendingSpecialOpRef.current = {
+      rt.needsDurableSync = true;
+      rt.pendingSpecialOp = {
         operation: "reanswer",
         targetMessageId,
         role,
       };
-      void chat.sendMessage();
+      void rt.chat.sendMessage();
     },
-    [approvalPending, chat],
+    [approvalPending],
   );
 
   const retryStep = useCallback(
     (turnId: string, stepIndex: number) => {
+      const rt = activeRuntimeRef.current!;
       if (
-        recoveryBlockedRef.current ||
+        rt.recoveryBlocked ||
         streamingRef.current ||
         approvalPending ||
         !conversationIdRef.current
       ) {
         return;
       }
-      conflictRef.current = false;
+      rt.conflict = false;
       setActionError(null);
+      rt.failedStep = null;
       setFailedStep(null);
-      needsDurableSyncRef.current = true;
-      pendingSpecialOpRef.current = {
+      rt.needsDurableSync = true;
+      rt.pendingSpecialOp = {
         operation: "retry_step",
         turnId,
         stepIndex,
       };
-      void chat.sendMessage();
+      void rt.chat.sendMessage();
     },
-    [approvalPending, chat],
+    [approvalPending],
   );
 
   // suggest_role handoff (MAO-B): the card carries the request into the
@@ -2442,12 +2876,13 @@ function useAgentChatValue(
     failedStep,
     conversationTitle,
     addToolApprovalResponse: (...args: Parameters<typeof chat.addToolApprovalResponse>) => {
-      if (recoveryBlockedRef.current || !durableApprovalRef.current || streamingRef.current || approvalSendingRef.current) return;
-      selectedApprovalRef.current = args[0].id;
-      approvalSendingRef.current = true;
-      conflictRef.current = false;
+      const rt = activeRuntimeRef.current!;
+      if (rt.recoveryBlocked || !rt.durableApproval || streamingRef.current || rt.approvalSending) return;
+      rt.selectedApproval = args[0].id;
+      rt.approvalSending = true;
+      rt.conflict = false;
       setActionError(null);
-      return chat.addToolApprovalResponse(...args);
+      return rt.chat.addToolApprovalResponse(...args);
     },
     approvalPending,
     queued,
@@ -2461,6 +2896,7 @@ function useAgentChatValue(
     removeConversation,
     archiveConversation,
     historyVersion,
+    streamingConversationIds,
     conversationId,
     ensureTodayPlanConversation,
     context,

@@ -19,16 +19,82 @@ const chat = {
         : (update as typeof chat.messages);
   }),
 };
-const useChatSpy = vi.fn((..._args: any[]) => chat);
+const chatInits: any[] = [];
+const chatInstances: MockChat[] = [];
+class MockChat {
+  readonly init: any;
+  ownMessages: any[] | undefined;
+  ownStatus: string | undefined;
+  ownError: Error | undefined;
+  constructor(init: any = {}) {
+    this.init = init;
+    chatInits.push(init);
+    chatInstances.push(this);
+  }
+  get messages() {
+    return this.ownMessages ?? chat.messages;
+  }
+  set messages(next: any[]) {
+    this.ownMessages = next;
+    chat.messages = next;
+  }
+  get status() {
+    return this.ownStatus ?? chat.status;
+  }
+  set status(next: string) {
+    this.ownStatus = next;
+  }
+  get error() {
+    return this.ownError ?? chat.error;
+  }
+  sendMessage = (...args: any[]) => chat.sendMessage(...args);
+  stop = (...args: any[]) => chat.stop(...args);
+  regenerate = (...args: any[]) => chat.regenerate(...args);
+  clearError = (...args: any[]) => chat.clearError(...args);
+  addToolApprovalResponse = (...args: any[]) =>
+    chat.addToolApprovalResponse(...args);
+}
+const useChatSpy = vi.fn((options?: any) => {
+  const instance = options?.chat as MockChat | undefined;
+  if (!instance) return chat;
+  return {
+    get messages() {
+      return instance.messages;
+    },
+    get status() {
+      return instance.status;
+    },
+    get error() {
+      return instance.error;
+    },
+    sendMessage: instance.sendMessage,
+    stop: instance.stop,
+    regenerate: instance.regenerate,
+    clearError: instance.clearError,
+    addToolApprovalResponse: instance.addToolApprovalResponse,
+    setMessages: (update: unknown) => {
+      if (instance.ownMessages !== undefined) {
+        instance.ownMessages =
+          typeof update === "function"
+            ? (update as (p: any[]) => any[])(instance.ownMessages)
+            : (update as any[]);
+      }
+      chat.setMessages(update);
+    },
+  };
+});
 vi.mock("@ai-sdk/react", () => ({
+  Chat: function MockChatProxy(init?: any) {
+    return new MockChat(init);
+  },
   useChat: (...a: unknown[]) => useChatSpy(...(a as [])),
 }));
 
-const chatInit = (call = 0) => useChatSpy.mock.calls[call][0] as any;
-function beginExecution(durable = true) {
-  const init = chatInit();
+const chatInit = (call = 0) => chatInits[call];
+function beginExecution(durable = true, call = 0, conversationId = "conv-1") {
+  const init = chatInit(call);
   const prepared = init.transport.prepareSendMessagesRequest({ messages: [{ id: "request-user", role: "user", parts: [{ type: "text", text: "hi" }] }], trigger: "submit-message" });
-  const data = { conversationId: "conv-1", requestId: prepared.body.requestId, revision: durable ? 2 : 1, durable, released: durable };
+  const data = { conversationId, requestId: prepared.body.requestId, revision: durable ? 2 : 1, durable, released: durable };
   init.onData({ type: "data-conversation", data });
   return data;
 }
@@ -114,6 +180,7 @@ function Probe() {
       <button onClick={() => void c.regenerate("a2")}>regenerateTarget</button>
       <button onClick={c.stop}>stop</button>
       <button onClick={() => void c.selectConversation("conv-2")}>switchConversation</button>
+      <button onClick={() => void c.selectConversation("conv-1")}>switchConversation1</button>
       <button
         onClick={() =>
           void c.sendMessage({ parts: [{ type: "text", text: "hello" }] } as any)
@@ -165,6 +232,7 @@ function Probe() {
         {c.explicit ? `${c.explicit.connectionId}/${c.explicit.model}` : ""}
       </span>
       <span data-testid="history-version">{c.historyVersion}</span>
+      <span data-testid="streaming-ids">{c.streamingConversationIds.join(",")}</span>
       <span data-testid="brand-completion">{c.brandCompletion}</span>
       <button onClick={() => void c.addToolApprovalResponse({ id: "ap1", approved: true })}>approve</button>
       <button onClick={() => void c.addToolApprovalResponse({ id: "ap2", approved: false })}>rejectSecond</button>
@@ -318,6 +386,8 @@ describe("AgentChatProvider", () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+    chatInits.length = 0;
+    chatInstances.length = 0;
     // mockReset also drops queued once-implementations — a resolve that a
     // previous test armed but never fired must not answer this test's call.
     vi.mocked(resolveDraftPageContext).mockReset();
@@ -1116,14 +1186,14 @@ describe("AgentChatProvider", () => {
     expect(screen.getByTestId("state").textContent).toContain("|false|");
   });
 
-  it("starts a new conversation without deleting history", async () => {
+  it("starts a new conversation without deleting history or stopping the previous stream", async () => {
     chat.status = "streaming";
     setup();
     await userEvent.click(screen.getByText("newConversation"));
-    const stopOrder = chat.stop.mock.invocationCallOrder[0];
-    const resetOrder = chat.setMessages.mock.invocationCallOrder[0];
-    expect(stopOrder).toBeLessThan(resetOrder);
+    expect(chat.stop).not.toHaveBeenCalled();
     expect(deleteChatConversation).not.toHaveBeenCalled();
+    expect(screen.getByTestId("conversation-id")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("streaming-ids")).toHaveTextContent("conv-1");
   });
 
   it("signals the composer to reset on clear", async () => {
@@ -1809,6 +1879,8 @@ describe("agent slots across a new loopback origin", () => {
   let bridge: ReturnType<typeof slotBridge>;
 
   beforeEach(() => {
+    chatInits.length = 0;
+    chatInstances.length = 0;
     localStorage.clear();
     resetAgentSlotPersistenceForTests();
     bridge = slotBridge();
@@ -1967,7 +2039,13 @@ describe("agent slots across a new loopback origin", () => {
 });
 
 describe("conversation client concurrency protocol", () => {
-  beforeEach(() => { vi.clearAllMocks(); chat.messages = []; chat.status = "ready"; });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    chatInits.length = 0;
+    chatInstances.length = 0;
+    chat.messages = [];
+    chat.status = "ready";
+  });
   it("sends a unique requestId and the acknowledged revision, without a full transcript", () => {
     setup();
     const first = beginExecution();
@@ -2105,12 +2183,13 @@ describe("conversation client concurrency protocol", () => {
     expect(screen.getByTestId("recovery-failure")).toHaveTextContent("conv-1:cancel");
   });
 
-  it("can send in a new conversation while the old conversation's cancel is unresolved", async () => {
+  it("can send in a new conversation while the old conversation's explicit cancel is unresolved", async () => {
     setup();
     beginExecution(false);
     let reject!: (error: Error) => void;
     vi.mocked(cancelChatConversationRequest).mockReturnValueOnce(new Promise<never>((_, fail) => { reject = fail; }));
     vi.mocked(createChatConversation).mockResolvedValueOnce(createdSnapshot("conv-new"));
+    await userEvent.click(screen.getByText("stop"));
     await userEvent.click(screen.getByText("newConversation"));
     await userEvent.click(screen.getByText("sendMessage"));
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
@@ -2227,17 +2306,85 @@ describe("conversation client concurrency protocol", () => {
     expect(chat.regenerate).not.toHaveBeenCalled();
   });
 
-  it("cancels captured C1 identity on New Conversation and ignores its late durable finish", async () => {
+  it("keeps C1 generating in the background on New Conversation and commits without polluting the new draft", async () => {
     setup();
     const execution = beginExecution(false);
+    const c1Init = chatInit(0);
     await userEvent.click(screen.getByText("newConversation"));
+    expect(chat.stop).not.toHaveBeenCalled();
+    expect(cancelChatConversationRequest).not.toHaveBeenCalled();
+    expect(screen.getByTestId("conversation-id")).toHaveTextContent("");
+    expect(screen.getByTestId("streaming-ids")).toHaveTextContent("conv-1");
+    const before = Number(screen.getByTestId("history-version").textContent);
+    act(() => {
+      c1Init.onData({ type: "data-conversation", data: { ...execution, revision: 99, durable: true, released: true } });
+      c1Init.onFinish({ message: { parts: [] }, isAbort: false, isError: false });
+    });
+    expect(screen.getByTestId("conversation-id")).toHaveTextContent("");
+    expect(Number(screen.getByTestId("history-version").textContent)).toBe(before + 1);
+    expect(screen.getByTestId("streaming-ids")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("brand-completion")).toHaveTextContent("0");
+  });
+
+  it("keeps C1 generating when switching to C2 and restores C1's live runtime when switching back", async () => {
+    setup();
+    const execution = beginExecution(false);
+    const c1Init = chatInit(0);
+    const c1Instance = chatInstances[0];
+    c1Instance.ownMessages = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
+      { id: "a1", role: "assistant", parts: [{ type: "text", text: "streaming reply" }] },
+    ];
+    act(() => {
+      c1Init.onData({ type: "data-nested-stream", id: "rv1", data: { delta: "live-chunk" } });
+    });
+    expect(screen.getByTestId("review-stream")).toHaveTextContent("live-chunk");
+
+    vi.mocked(getChatConversation).mockResolvedValueOnce({
+      success: true,
+      data: { ...conversation([{ id: "c2-u", role: "user", parts: [] }]), id: "conv-2", revision: 3 },
+    });
+    await userEvent.click(screen.getByText("switchConversation"));
+    await waitFor(() => expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-2"));
+    expect(chat.stop).not.toHaveBeenCalled();
+    expect(cancelChatConversationRequest).not.toHaveBeenCalled();
+    expect(screen.getByTestId("streaming-ids")).toHaveTextContent("conv-1");
+    expect(screen.getByTestId("review-stream")).toBeEmptyDOMElement();
+
+    // Background C1 receives another chunk while C2 is visible — must not bleed into C2.
+    act(() => {
+      c1Init.onData({ type: "data-nested-stream", id: "rv1", data: { delta: "-more" } });
+    });
+    expect(screen.getByTestId("review-stream")).toBeEmptyDOMElement();
+
+    // Switch back to C1: reuses the live runtime and restores its accumulated stream.
+    vi.mocked(getChatConversation).mockResolvedValueOnce({
+      success: true,
+      data: { ...conversation([{ id: "stale-db", role: "user", parts: [] }]), id: "conv-1", revision: 1 },
+    });
+    await userEvent.click(screen.getByText("switchConversation1"));
+    await waitFor(() => expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-1"));
+    expect(screen.getByTestId("review-stream")).toHaveTextContent("live-chunk-more");
+    expect(screen.getByTestId("message-roles")).toHaveTextContent("user,assistant");
+    // Finish C1 cleanly.
+    act(() => {
+      c1Init.onData({ type: "data-conversation", data: { ...execution, revision: 2, durable: true, released: true } });
+      c1Init.onFinish({ message: { parts: [] }, isAbort: false, isError: false });
+    });
+    expect(screen.getByTestId("streaming-ids")).toBeEmptyDOMElement();
+  });
+
+  it("ignores late durable finish after an explicit stop", async () => {
+    setup();
+    const execution = beginExecution(false);
+    const c1Init = chatInit(0);
+    await userEvent.click(screen.getByText("stop"));
     expect(cancelChatConversationRequest).toHaveBeenCalledWith("conv-1", execution.requestId);
     const before = screen.getByTestId("history-version").textContent;
     act(() => {
-      chatInit().onData({ type: "data-conversation", data: { ...execution, revision: 99, durable: true, released: true } });
-      chatInit().onFinish({ message: { parts: [] }, isAbort: false, isError: false });
+      c1Init.onData({ type: "data-conversation", data: { ...execution, revision: 99, durable: true, released: true } });
+      c1Init.onFinish({ message: { parts: [] }, isAbort: false, isError: false });
     });
-    expect(screen.getByTestId("conversation-id")).toHaveTextContent("");
     expect(screen.getByTestId("history-version").textContent).toBe(before);
     expect(refresh).not.toHaveBeenCalled();
   });

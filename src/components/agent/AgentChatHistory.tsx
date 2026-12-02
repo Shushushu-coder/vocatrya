@@ -31,7 +31,9 @@ export function AgentChatHistory({ onClose }: { onClose: () => void }) {
     archiveConversation,
     removeConversation,
     historyVersion,
+    streamingConversationIds = [],
   } = useAgentChat();
+  const streamingSet = new Set(streamingConversationIds);
   const [rows, setRows] = useState<ChatConversationSummary[]>([]);
   const [pendingArchive, setPendingArchive] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -99,6 +101,18 @@ export function AgentChatHistory({ onClose }: { onClose: () => void }) {
                         >
                           <span className="flex items-center gap-1.5">
                             <span className="block min-w-0 truncate text-sm">{title}</span>
+                            {streamingSet.has(row.id) ? (
+                              <span
+                                data-testid={`history-generating-${row.id}`}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-primary/10 px-1.5 py-px text-[10px] leading-4 font-medium text-primary"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary"
+                                />
+                                {t("agent.historyGenerating")}
+                              </span>
+                            ) : null}
                             {row.chatMode !== "UNIFIED" ? (
                               <span className="shrink-0 rounded-sm bg-muted px-1 py-px text-[10px] leading-4 text-muted-foreground">
                                 {copy(roleNameKey(normalizeAgentRole(row.agentRole)))}

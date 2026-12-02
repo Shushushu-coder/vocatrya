@@ -2464,6 +2464,7 @@
     "history": "History",
     "historyEmpty": "No conversations yet",
     "historyToday": "Today",
+    "historyGenerating": "Generating",
     "historyYesterday": "Yesterday",
     "historyEarlier": "Earlier",
     "historyDelete": "Delete",
