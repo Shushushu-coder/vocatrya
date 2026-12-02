@@ -23,6 +23,7 @@ const execute = (agentTool: any, input?: unknown) =>
 
 const toolCtx = {
   userId: "user-1",
+  agentRole: "pilot",
   pageContext: { jobId: "page-job" },
   model: {} as never,
   provider: "ollama",
@@ -42,16 +43,17 @@ describe("list_jobs and get_job", () => {
     const tools = buildAgentTools(toolCtx);
     expect(Object.keys(tools)).toEqual([
       "add_job",
+      "update_job",
+      "update_application_status",
       "list_jobs",
       "list_questions",
+      "questions_write",
       "get_job",
       "list_interviews",
       "interview_write",
       "read_webpage",
       "get_resume",
-      "review_resume",
-      "match_job",
-      "generate_cover_letter",
+      "suggest_role",
       "today_plan_read",
       "today_plan",
       "search_past_conversations",

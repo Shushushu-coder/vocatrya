@@ -16,6 +16,8 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   today_plan_read: "nativeSession.tool.todayPlanRead",
   read_webpage: "nativeSession.tool.readWebpage",
   add_job: "nativeSession.tool.addJob",
+  update_job: "nativeSession.tool.updateJob",
+  update_application_status: "nativeSession.tool.updateApplicationStatus",
   today_plan: "nativeSession.tool.todayPlan",
   list_interviews: "nativeSession.tool.listInterviews",
   interview_write: "nativeSession.tool.interviewWrite",

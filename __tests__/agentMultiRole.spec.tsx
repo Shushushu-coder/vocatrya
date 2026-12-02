@@ -74,7 +74,7 @@ describe("per-role tool allowlists", () => {
     for (const agentRole of [null, undefined, "future-role"]) {
       const tools = buildAgentTools({ ...toolCtx, agentRole });
       expect(Object.keys(tools)).toContain("generate_cover_letter");
-      expect(Object.keys(tools)).toHaveLength(11);
+      expect(Object.keys(tools)).toHaveLength(14);
     }
   });
 
@@ -120,10 +120,11 @@ describe("per-role system prompts", () => {
     expect(prompts.pilot).toContain("answer the part your job tools can cover");
   });
 
-  // Reflect promises dialogue only — no saved-record reads it could fake.
+  // Reflect can read saved interview rounds/debriefs via list_interviews,
+  // but cannot record or edit them.
   it("keeps Reflect honest about its limits", () => {
     expect(prompts.reflect).toContain("Voca Reflect");
-    expect(prompts.reflect).toContain("no access to saved reflection");
+    expect(prompts.reflect).toContain("cannot record or edit them");
     expect(prompts.reflect).not.toContain("review_resume produces");
     expect(prompts.reflect).not.toContain("add_job");
   });

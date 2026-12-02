@@ -235,6 +235,8 @@ const fail = (code: ConversationErrorCode): never => { throw new ConversationReq
 const APPROVAL_BOUND_TOOL_RECEIPTS = new Set([
   "add_job",
   "questions_write",
+  "update_job",
+  "update_application_status",
   "match_job",
   // The adopt-plan approval must settle under its own admitted toolCall.
   "today_plan",

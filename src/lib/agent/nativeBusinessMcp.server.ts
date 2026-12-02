@@ -47,6 +47,8 @@ import {
   AgentSearchPastConversationsSchema,
   AgentTodayPlanReadSchema,
   AgentTodayPlanSchema,
+  AgentUpdateApplicationStatusSchema,
+  AgentUpdateJobSchema,
 } from "@/models/agent.schema";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
 import { buildGetJobTool } from "@/lib/agent/tools/getJob";
@@ -92,6 +94,8 @@ import {
   executeLegacyMatchJobWrite,
   executeReviewResumeWrite,
   executeTodayPlanWrite,
+  executeUpdateApplicationStatusWrite,
+  executeUpdateJobWrite,
   localProposalInputHash,
   localProposalSummaryOf,
   validateLocalProposalInput,
@@ -125,6 +129,8 @@ export const NATIVE_BUSINESS_CORE_TOOLS = [
 export const NATIVE_BUSINESS_CORE_WRITE_TOOLS = [
   "add_job",
   "questions_write",
+  "update_job",
+  "update_application_status",
   "today_plan",
   "review_resume",
   "match_job",
@@ -515,6 +521,24 @@ export function findNativeBusinessTool(
         inputSchema: AgentQuestionsWriteSchema,
         annotations,
       };
+    case "update_job":
+      return {
+        description: record.canonicalJobs
+          ? AGENT_TOOL_DESCRIPTIONS.update_job_canonical
+          : AGENT_TOOL_DESCRIPTIONS.update_job,
+        inputSchema: record.canonicalJobs
+          ? AgentUpdateJobSchema
+          : AgentUpdateJobSchema.omit({ deadlineOn: true }),
+        annotations,
+      };
+    case "update_application_status":
+      return {
+        description: record.canonicalJobs
+          ? AGENT_TOOL_DESCRIPTIONS.update_application_status_canonical
+          : AGENT_TOOL_DESCRIPTIONS.update_application_status,
+        inputSchema: AgentUpdateApplicationStatusSchema,
+        annotations,
+      };
     case "today_plan":
       return {
         description: AGENT_TOOL_DESCRIPTIONS.today_plan,
@@ -794,6 +818,68 @@ export async function executeNativeBusinessToolCall(input: {
     } catch (error) {
       log.error("[native-mcp] questions_write proposal failed", { error: String(error) });
       return { ok: false, error: "failed to create approval proposal" };
+    }
+  }
+
+  // 2b. update_job / update_application_status (always non-blocking approval proposals)
+  if (name === "update_job" || name === "update_application_status") {
+    const validated = validateLocalProposalInput(name, args ?? {}, {
+      canonicalJobs: record.canonicalJobs,
+    });
+    if (!validated.ok) {
+      return { ok: false, error: `invalid input: ${validated.error}` };
+    }
+    const needsApproval = approvalPolicy === "always" || approvalPolicy === "conditional";
+    if (needsApproval) {
+      try {
+        const proposal = await createNativeOperationProposal(db, {
+          userId: record.userId,
+          conversationId: record.conversationId,
+          turnKey: record.turnKey,
+          toolName: name,
+          validatedInput: validated.data,
+          inputHash: localProposalInputHash(validated.data),
+          material: {
+            canonicalJobs: record.canonicalJobs,
+            freshNativeFull: record.freshNativeFull,
+            pageJobId: record.pageJobId,
+          },
+        });
+        record.mintedProposalIds.add(proposal.id);
+        return okJson(
+          approvalRequiredPayload({
+            tool: name,
+            proposalId: proposal.id,
+            approvalId: proposal.approvalId,
+            expiresAt: proposal.expiresAt,
+            summary: localProposalSummaryOf(name, validated.data),
+          }),
+        );
+      } catch (error) {
+        log.error("[native-mcp] job progress proposal failed", { tool: name, error: String(error) });
+        return { ok: false, error: "failed to create approval proposal" };
+      }
+    }
+    try {
+      const result = name === "update_job"
+        ? await executeUpdateJobWrite({
+            userId: record.userId,
+            pageJobId: record.pageJobId,
+            rawInput: validated.data,
+            canonicalJobs: record.canonicalJobs,
+            db,
+          })
+        : await executeUpdateApplicationStatusWrite({
+            userId: record.userId,
+            pageJobId: record.pageJobId,
+            rawInput: validated.data,
+            canonicalJobs: record.canonicalJobs,
+            db,
+          });
+      return okJson(result);
+    } catch (error) {
+      log.error("[native-mcp] job progress direct write failed", { tool: name, error: String(error) });
+      return { ok: false, error: "tool execution failed" };
     }
   }
 

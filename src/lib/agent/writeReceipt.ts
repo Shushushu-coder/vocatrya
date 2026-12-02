@@ -9,6 +9,8 @@ import { isToolUIPart, type UIMessage } from "ai";
 const writeTools = new Set([
   "add_job",
   "questions_write",
+  "update_job",
+  "update_application_status",
   "match_job",
   "generate_cover_letter",
   "today_plan",
@@ -26,7 +28,9 @@ const writeTools = new Set([
 export function hasWriteReceipt(message: UIMessage) {
   return message.parts.some(part => isToolUIPart(part) && writeTools.has(part.type.replace(/^tool-/, "")) &&
     part.state === "output-available" && !!part.output && typeof part.output === "object" &&
-    ((part.output as { created?: boolean; saved?: boolean }).created === true || (part.output as { saved?: boolean }).saved === true));
+    ((part.output as { created?: boolean; saved?: boolean; updated?: boolean }).created === true ||
+      (part.output as { saved?: boolean }).saved === true ||
+      (part.output as { updated?: boolean }).updated === true));
 }
 
 // The regenerate admission rule's tail check: a saved business fact anywhere

@@ -1,5 +1,7 @@
 export const AGENT_TOOL_LABEL_KEYS = {
   add_job: "agent.tools.addJob",
+  update_job: "agent.tools.updateJob",
+  update_application_status: "agent.tools.updateApplicationStatus",
   list_jobs: "agent.tools.listJobs",
   list_questions: "agent.tools.listQuestions",
   questions_write: "agent.tools.questionsWrite",

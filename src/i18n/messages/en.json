@@ -71,7 +71,9 @@
       "feishuAppendContent": "Append to Feishu doc",
       "feishuUpdateContent": "Edit Feishu doc",
       "listInterviews": "Read interviews",
-      "interviewWrite": "Record interview"
+      "interviewWrite": "Record interview",
+      "updateJob": "Update job",
+      "updateApplicationStatus": "Update application progress"
     }
   },
   "canonicalImport": {
@@ -2688,7 +2690,9 @@
       "todayPlan": "Update today's checklist",
       "generic": "Action",
       "listInterviews": "List interviews",
-      "interviewWrite": "Record interview"
+      "interviewWrite": "Record interview",
+      "updateJob": "Update job",
+      "updateApplicationStatus": "Update application progress"
     },
     "errors": {
       "conversationChanged": "This conversation has been updated. Its saved history has been reloaded; repeat your action when ready.",
@@ -2831,7 +2835,30 @@
       }
     },
     "listingInterviews": "Reading interviews…",
-    "updatingInterview": "Preparing interview record…"
+    "updatingInterview": "Preparing interview record…",
+    "jobType": "Job type",
+    "workplaceType": "Workplace type",
+    "deadline": "Deadline",
+    "updatedDescription": "Job description to write",
+    "applicationStatus": "Application status",
+    "appliedDate": "Applied at",
+    "processStep": "Process step",
+    "stepCategory": "Step type",
+    "stepResult": "Step result",
+    "stepScheduledAt": "Scheduled at",
+    "stepNotes": "Notes",
+    "stepPending": "pending",
+    "updatingJob": "Updating the job…",
+    "updatingApplicationStatus": "Updating application progress…",
+    "updateArchivedJob": "This job is archived and cannot be updated.",
+    "couldNotUpdateJob": "Could not update the job — {error}",
+    "jobUpdated": "Job updated",
+    "jobAlreadyUpToDate": "The job is already up to date",
+    "changedFields": "Changed fields: {fields}",
+    "applicationUpdated": "Application progress updated",
+    "applicationAlreadyUpToDate": "Application progress is already up to date",
+    "applicationStatusNow": "Current status: {status}",
+    "processStepRecorded": "Recorded step: {label} ({result})"
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",

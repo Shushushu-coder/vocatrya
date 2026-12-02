@@ -2,6 +2,10 @@
 
 import { getToolName, type ToolUIPart } from "ai";
 import { AddJobResult } from "./AddJobResult";
+import {
+  UpdateApplicationStatusResult,
+  UpdateJobResult,
+} from "./JobUpdateResult";
 import { GetJobResult, ListJobsResult } from "./JobReadResult";
 import { InterviewWriteResult, ListInterviewsResult } from "./InterviewResult";
 import {
@@ -27,6 +31,8 @@ import { TodayPlanReadResult, TodayPlanWriteResult } from "./TodayPlanResult";
 import { WebpageResult } from "./WebpageResult";
 import type {
   AgentAddJobResult,
+  AgentUpdateApplicationStatusResult as AgentUpdateApplicationStatusResultType,
+  AgentUpdateJobResult as AgentUpdateJobResultType,
   AgentCanonicalMatchJobResult,
   AgentCoverLetterResult,
   AgentGetJobResult,
@@ -110,6 +116,12 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
       <AddJobResult
         output={part.output as AgentAddJobResult}
         input={(part.input ?? {}) as Record<string, unknown>}
+      />
+    ) : toolName === "update_job" ? (
+      <UpdateJobResult output={part.output as AgentUpdateJobResultType} />
+    ) : toolName === "update_application_status" ? (
+      <UpdateApplicationStatusResult
+        output={part.output as AgentUpdateApplicationStatusResultType}
       />
     ) : toolName === "list_jobs" ? (
       <ListJobsResult output={part.output as AgentListJobsResult} />

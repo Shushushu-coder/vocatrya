@@ -5,6 +5,8 @@ import type { PageContext } from "@/models/agent.model";
 import type { NestedGenerationGuard } from "@/lib/agent/nestedGeneration";
 import { effectiveAgentToolNames } from "../toolPermissions";
 import { buildAddJobTool } from "./addJob";
+import { buildUpdateJobTool } from "./updateJob";
+import { buildUpdateApplicationStatusTool } from "./updateApplicationStatus";
 import { buildListJobsTool } from "./listJobs";
 import { buildListQuestionsTool } from "./listQuestions";
 import { buildQuestionsWriteTool } from "./questionsWrite";
@@ -97,6 +99,15 @@ export function buildAgentTools(ctx: {
       request: ctx.request,
       messages: ctx.messages,
     }),
+    update_job: buildUpdateJobTool(ctx.userId, ctx.pageContext?.jobId, {
+      canonical: canonicalJobs,
+      request: ctx.request,
+    }),
+    update_application_status: buildUpdateApplicationStatusTool(
+      ctx.userId,
+      ctx.pageContext?.jobId,
+      { canonical: canonicalJobs, request: ctx.request },
+    ),
     list_jobs: buildListJobsTool(ctx.userId),
     // Question-bank reads are shared across all three roles; writes are
     // registered here but pruned to Pilot by effectiveAgentToolNames.
@@ -221,6 +232,8 @@ export function buildAgentTools(ctx: {
 
 export {
   buildAddJobTool,
+  buildUpdateJobTool,
+  buildUpdateApplicationStatusTool,
   buildListJobsTool,
   buildListQuestionsTool,
   buildQuestionsWriteTool,

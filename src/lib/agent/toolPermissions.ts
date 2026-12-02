@@ -17,7 +17,7 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
   const role = normalizeAgentRole(input.agentRole);
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
-  const names = ["add_job", "list_jobs", "list_questions",
+  const names = ["add_job", "update_job", "update_application_status", "list_jobs", "list_questions",
     // questions_write is pilot-only by contract. In particular the NULL
     // legacy general-assistant surface must not inherit it merely because
     // NULL historically skips role filtering.
@@ -35,7 +35,12 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
     ...(role && !input.unified ? ["suggest_role"] : []),
   ];
   const extra = role === "pilot" ? input.taskExtraTools ?? [] : [];
-  return names.filter(name => !role || AGENT_ROLE_TOOL_ALLOWLIST[role].includes(name) || extra.includes(name));
+  const pilotOnly = new Set(["update_job", "update_application_status"]);
+  return names.filter(name =>
+    role
+      ? AGENT_ROLE_TOOL_ALLOWLIST[role].includes(name) || extra.includes(name)
+      : !pilotOnly.has(name),
+  );
 }
 
 export function agentToolApproval(name: string, freshNativeFull: boolean, mode: import("./preferences").PermissionMode = "ask"): "always" | "conditional" | "none" {
@@ -44,6 +49,9 @@ export function agentToolApproval(name: string, freshNativeFull: boolean, mode: 
   if (name === "questions_write") return "always";
   // Body edits apply immediately. Page deletion keeps a card in every mode, including full.
   if (name === "notion_update_content") return "none";
+  // Job/progress writes are user-visible business mutations and keep their
+  // approval card in every permission mode, including rules/full.
+  if (name === "update_job" || name === "update_application_status") return "always";
   // Canonical match_job's gate is constant in every mode (contract D3): the
   // durable execution binds to the admitted approval turn — no mode lifts it.
   if (name === "match_job" && freshNativeFull) return "always";

@@ -21,6 +21,7 @@ describe("buildAgentTools under fresh + full", () => {
     expect(Object.keys(tools)).toEqual([
       "add_job",
       "list_jobs",
+      "list_questions",
       "get_job",
       "list_interviews",
       "interview_write",
@@ -76,6 +77,7 @@ describe("buildAgentTools under fresh + full", () => {
     expect(Object.keys(tools)).toEqual([
       "add_job",
       "list_jobs",
+      "list_questions",
       "get_job",
       "list_interviews",
       "interview_write",
@@ -108,6 +110,7 @@ describe("buildAgentTools under fresh + full", () => {
       expect(Object.keys(tools)).toEqual([
         "add_job",
         "list_jobs",
+        "list_questions",
         "get_job",
         "list_interviews",
         "interview_write",

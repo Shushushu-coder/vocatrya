@@ -130,7 +130,13 @@ describe("agent chat system prompt", () => {
     expect(Object.keys(AGENT_TOOL_DESCRIPTIONS)).toEqual([
       "add_job",
       "add_job_canonical",
+      "update_job",
+      "update_job_canonical",
+      "update_application_status",
+      "update_application_status_canonical",
       "list_jobs",
+      "list_questions",
+      "questions_write",
       "get_job",
       "read_webpage",
       "get_resume",

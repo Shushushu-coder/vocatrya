@@ -185,10 +185,16 @@ describe("refusal prompts follow the registered tool set", () => {
     expect(AGENT_ROLE_TOOL_ALLOWLIST.reflect).not.toContain("today_plan");
     expect(AGENT_ROLE_TOOL_ALLOWLIST.pilot).toEqual([
       "list_jobs",
+      "list_questions",
+      "questions_write",
       "get_job",
+      "list_interviews",
+      "interview_write",
       "read_webpage",
       "get_resume",
       "add_job",
+      "update_job",
+      "update_application_status",
       "notion_search",
       "notion_read",
       "notion_create_page",
@@ -208,7 +214,9 @@ describe("refusal prompts follow the registered tool set", () => {
     ]);
     expect(AGENT_ROLE_TOOL_ALLOWLIST.reflect).toEqual([
       "list_jobs",
+      "list_questions",
       "get_job",
+      "list_interviews",
       "read_webpage",
       "get_resume",
       "notion_search",

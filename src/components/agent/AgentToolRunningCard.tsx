@@ -6,6 +6,8 @@ import { useI18n } from "@/i18n";
 
 const RUNNING_LABEL_KEYS: Record<string, string> = {
   add_job: "agent.preparingAddJob",
+  update_job: "agent.updatingJob",
+  update_application_status: "agent.updatingApplicationStatus",
   list_jobs: "agent.listingJobs",
   list_questions: "agent.listingQuestions",
   questions_write: "agent.writingQuestions",
