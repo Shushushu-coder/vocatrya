@@ -35,6 +35,7 @@ vi.mock("@/components/agent/AgentChatProvider", () => ({
 }));
 
 import { AgentChatEmptyState } from "@/components/agent/AgentChatEmptyState";
+import { ResumeEvidenceStartDialog } from "@/components/agent/ResumeEvidenceStartDialog";
 
 describe("AgentChatEmptyState", () => {
   beforeEach(() => {
@@ -60,17 +61,13 @@ describe("AgentChatEmptyState", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it("shows the unified intro and legend without naming extensions", () => {
+  it("shows the concise Vocatrya heading and role roster without verbose intro text", () => {
     render(<AgentChatEmptyState />);
-    expect(screen.getByTestId("agent-empty-self")).toHaveTextContent(
-      "Tell me what you need",
-    );
-    expect(screen.getByTestId("agent-empty-self")).toHaveTextContent(
-      "confirmation before any write",
-    );
-    expect(screen.getByTestId("agent-roster-legend")).toHaveTextContent(
-      "routed automatically",
-    );
+    expect(
+      screen.getByText("Start a job-search conversation with Vocatrya"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-empty-self")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-roster-legend")).not.toBeInTheDocument();
     expect(screen.getByTestId("agent-empty-state").textContent).not.toMatch(
       /notion/i,
     );
@@ -78,17 +75,13 @@ describe("AgentChatEmptyState", () => {
 
   it("shows four role suggestions that only fill the composer", async () => {
     render(<AgentChatEmptyState />);
-    const buttons = screen
-      .getAllByRole("button")
-      .filter((b) => b.closest("[data-testid='agent-empty-state']"));
-    // Exactly four suggestions per role.
-    expect(screen.getAllByRole("button")).toHaveLength(9); // logo entry + 4 suggestions + 3 context picks + Resume Evidence entry (Pilot)
+    // Logo entry + 4 suggestions (context & skills moved to the composer toolbar).
+    expect(screen.getAllByRole("button")).toHaveLength(5);
     await userEvent.click(screen.getByText("Add a job"));
     expect(fillComposer).toHaveBeenCalledWith(
       "Add this job posting to my jobs: ",
     );
     expect(sendMessage).not.toHaveBeenCalled();
-    void buttons;
   });
 
   it.each([
@@ -110,14 +103,12 @@ describe("AgentChatEmptyState", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it("keeps the context entries wired to the existing picker", async () => {
+  it("does not duplicate context or skill pickers in the empty state", () => {
     render(<AgentChatEmptyState />);
-    const user = userEvent.setup();
-    for (const name of ["Choose a job", "Choose a resume", "Add context"]) {
-      await user.click(screen.getByRole("button", { name }));
-    }
-    expect(requestAddContext).toHaveBeenCalledTimes(3);
-    expect(fillComposer).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Choose a job" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose a resume" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add context" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("resume-evidence-entry")).not.toBeInTheDocument();
   });
 
   it("names the context job when one is selected", () => {
@@ -136,20 +127,7 @@ describe("AgentChatEmptyState", () => {
     expect(screen.getByText("AI Product Analyst")).toBeInTheDocument();
   });
 
-  it("offers the Resume Evidence entry directly in the unified empty state", () => {
-    const { unmount } = render(<AgentChatEmptyState />);
-    expect(screen.getByTestId("resume-evidence-entry")).toHaveTextContent(
-      "Dig into one experience",
-    );
-    unmount();
-    activeRole = "insight";
-    render(<AgentChatEmptyState />);
-    expect(screen.getByTestId("resume-evidence-entry")).toHaveTextContent(
-      "Dig into one experience",
-    );
-  });
-
-  it("starts a run by sending the single-experience pack, read-only", async () => {
+  it("starts a Resume Evidence run by sending the single-experience pack, read-only", async () => {
     // Radix Select needs these in jsdom.
     Element.prototype.hasPointerCapture ??= () => false;
     Element.prototype.releasePointerCapture ??= () => {};
@@ -161,9 +139,9 @@ describe("AgentChatEmptyState", () => {
         { id: "m2", type: "AWARD", title: "Other thing", evidence: [] },
       ],
     });
+    const onOpenChange = vi.fn();
     const user = userEvent.setup();
-    render(<AgentChatEmptyState />);
-    await user.click(screen.getByTestId("resume-evidence-entry"));
+    render(<ResumeEvidenceStartDialog open onOpenChange={onOpenChange} />);
     expect(await screen.findByTestId("resume-evidence-start-dialog")).toBeInTheDocument();
     await user.click(await screen.findByRole("combobox"));
     await user.click(await screen.findByRole("option", { name: "Payments rewrite" }));
@@ -178,13 +156,14 @@ describe("AgentChatEmptyState", () => {
     expect(text).toContain('"id": "m1"');
     expect(text).not.toContain("m2");
     expect(text).toContain("Backend engineer");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("with nothing picked still starts the single-question path", async () => {
     listApplicationMaterials.mockResolvedValue({ success: true, data: [] });
+    const onOpenChange = vi.fn();
     const user = userEvent.setup();
-    render(<AgentChatEmptyState />);
-    await user.click(screen.getByTestId("resume-evidence-entry"));
+    render(<ResumeEvidenceStartDialog open onOpenChange={onOpenChange} />);
     await screen.findByTestId("resume-evidence-start-dialog");
     await user.click(screen.getByRole("button", { name: "Start" }));
     const text = sendMessage.mock.calls[0][0].parts[0].text as string;

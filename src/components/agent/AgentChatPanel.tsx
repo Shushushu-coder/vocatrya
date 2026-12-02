@@ -11,7 +11,9 @@ import { AgentChatInput } from "@/components/agent/AgentChatInput";
 import { AgentChatMessages } from "@/components/agent/AgentChatMessages";
 import { AgentProposalEntry } from "@/components/agent/AgentProposalStatus";
 import { AgentTaskCard } from "@/components/agent/AgentTaskCard";
+import { ResumeEvidenceStartDialog } from "@/components/agent/ResumeEvidenceStartDialog";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
+import { RESUME_EVIDENCE_SKILL_ID } from "@/lib/agent/skills/resumeEvidence/contract";
 import { useI18n } from "@/i18n";
 import { VocatryaMark } from "@/components/brand/VocatryaMark";
 import { useAgentBrandState } from "@/components/brand/useAgentBrandState";
@@ -37,6 +39,8 @@ export function AgentChatPanel() {
     startResize,
     isPanelExpanded,
     togglePanelExpand,
+    activeSkillDialogId,
+    closeSkillDialog,
   } = useAgentChat();
   const [historyOpen, setHistoryOpen] = useState(false);
   // D7 shrink order: the icon group never shrinks; the role subtitle drops
@@ -171,6 +175,12 @@ export function AgentChatPanel() {
         {historyOpen ? (
           <AgentChatHistory onClose={() => setHistoryOpen(false)} />
         ) : null}
+        <ResumeEvidenceStartDialog
+          open={activeSkillDialogId === RESUME_EVIDENCE_SKILL_ID}
+          onOpenChange={(next) => {
+            if (!next) closeSkillDialog?.();
+          }}
+        />
       </SheetContent>
     </Sheet>
   );

@@ -16,6 +16,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { AgentAddContextMenu } from "@/components/agent/AgentChatContextBar";
+import { AgentSkillsMenu } from "@/components/agent/AgentSkillsMenu";
 import { AgentPermissionChip } from "@/components/agent/AgentPermissionChip";
 import { AgentChatIdentity } from "@/components/agent/AgentChatIdentity";
 import { AgentContextUsage } from "@/components/agent/AgentContextUsage";
@@ -363,6 +364,7 @@ function AgentChatComposer() {
         <PromptInputFooter className="flex-wrap gap-2 border-t border-border/50 px-3 pb-3 pt-2">
           <PromptInputTools className={`min-w-0 gap-1.5 ${compact ? "basis-full" : "flex-1"}`}>
             {nativeSession ? null : <AgentAddContextMenu compact={compact} />}
+            {nativeSession ? null : <AgentSkillsMenu compact={compact} />}
             <AgentChatIdentity compact={compact} />
             {nativeSession ? null : <AgentPermissionChip compact={compact} />}
           </PromptInputTools>

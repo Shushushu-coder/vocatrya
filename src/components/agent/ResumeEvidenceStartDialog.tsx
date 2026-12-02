@@ -43,7 +43,7 @@ export function ResumeEvidenceStartDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useI18n();
-  const { sendMessage } = useAgentChat();
+  const { sendMessage, messages, startNewConversation } = useAgentChat();
   const [materials, setMaterials] = useState<MaterialRow[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pickedId, setPickedId] = useState(NONE);
@@ -78,7 +78,7 @@ export function ResumeEvidenceStartDialog({
     };
   }, [open, materials]);
 
-  const start = () => {
+  const start = async () => {
     const material =
       pickedId === NONE
         ? null
@@ -89,6 +89,12 @@ export function ResumeEvidenceStartDialog({
       targetJdText: jdText,
     });
     if (!result.ok) return;
+    const hasTranscript = (messages ?? []).some(
+      (m) => m.role === "user" || m.role === "assistant",
+    );
+    if (hasTranscript && startNewConversation) {
+      await startNewConversation();
+    }
     void sendMessage({ parts: [{ type: "text", text: result.message }] });
     onOpenChange(false);
   };
@@ -168,7 +174,7 @@ export function ResumeEvidenceStartDialog({
           >
             {t("agent.resumeEvidence.cancel")}
           </Button>
-          <Button type="button" onClick={start}>
+          <Button type="button" onClick={() => void start()}>
             {t("agent.resumeEvidence.start")}
           </Button>
         </DialogFooter>

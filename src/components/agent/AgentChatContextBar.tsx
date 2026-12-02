@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Paperclip, Plus, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BriefcaseBusiness, Check, FileText, Paperclip, Plus, Search, X } from "lucide-react";
 import { listAgentContextOptions } from "@/actions/agentChat.actions";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { AgentFileChipCard } from "@/components/agent/fileChip";
@@ -122,18 +122,22 @@ export function AgentChatContextBar() {
   );
 }
 
-// The toolbar "add" entry (AWU-COMPOSER). Lists job/resume context options
-// plus the file picker (AWU-FILES); dictation joins this menu in slice C.
+// The toolbar "add" entry (AWU-COMPOSER). Lists file upload plus tabbed
+// job/resume context pickers with search and separate empty states.
 export function AgentAddContextMenu({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
   const {
+    context,
     addContextItem,
+    removeContextItem,
     contextPickerNonce,
   } = useAgentChat();
   // The hidden file input lives inside PromptInput; its provider registers
   // the opener so this menu can trigger the same dialog (AWU-FILES).
   const attachments = usePromptInputController().attachments;
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"jobs" | "resumes">("jobs");
+  const [query, setQuery] = useState("");
   const [jobs, setJobs] = useState<ContextOption[]>([]);
   const [resumes, setResumes] = useState<ContextOption[]>([]);
 
@@ -148,7 +152,10 @@ export function AgentAddContextMenu({ compact = false }: { compact?: boolean }) 
   }, [contextPickerNonce]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery("");
+      return;
+    }
     let cancelled = false;
     void listAgentContextOptions().then((result) => {
       if (cancelled || !result.success || !result.data) return;
@@ -160,7 +167,30 @@ export function AgentAddContextMenu({ compact = false }: { compact?: boolean }) 
     };
   }, [open]);
 
-  const attach = (option: ContextOption) => {
+  const attachedKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of context?.items ?? []) {
+      set.add(`${item.kind}:${item.entityId}`);
+    }
+    return set;
+  }, [context?.items]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const activeOptions = tab === "jobs" ? jobs : resumes;
+  const filteredOptions = useMemo(() => {
+    if (!normalizedQuery) return activeOptions;
+    return activeOptions.filter((option) => {
+      const hay = `${option.label} ${option.secondary ?? ""}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [activeOptions, normalizedQuery]);
+
+  const toggleOption = (option: ContextOption) => {
+    const key = `${option.kind}:${option.id}`;
+    if (attachedKeys.has(key)) {
+      removeContextItem?.(option.kind, option.id);
+      return;
+    }
     addContextItem({
       kind: option.kind,
       entityId: option.id,
@@ -171,6 +201,12 @@ export function AgentAddContextMenu({ compact = false }: { compact?: boolean }) 
     });
     setOpen(false);
   };
+
+  const emptyMessage = normalizedQuery
+    ? t("agent.contextEmptySearch")
+    : tab === "jobs"
+      ? t("agent.contextEmptyJobs")
+      : t("agent.contextEmptyResumes");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -183,12 +219,9 @@ export function AgentAddContextMenu({ compact = false }: { compact?: boolean }) 
           {compact ? null : <span>{t("agent.addContent")}</span>}
         </PromptInputButton>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-72 p-2">
-        <div className="max-h-64 space-y-2 overflow-y-auto">
-          <div>
-            <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-              {t("agent.fileSection")}
-            </p>
+      <PopoverContent side="top" align="start" className="w-80 p-2">
+        <div className="space-y-2">
+          <div className="border-b pb-2">
             <button
               type="button"
               data-testid="agent-add-file"
@@ -199,62 +232,123 @@ export function AgentAddContextMenu({ compact = false }: { compact?: boolean }) 
               }}
             >
               <Paperclip className="size-3.5 shrink-0 text-muted-foreground" />
-              {t("agent.addFile")}
+              <span className="truncate">{t("agent.addFile")}</span>
             </button>
           </div>
-          <OptionGroup
-            title={t("agent.contextJobs")}
-            empty={t("agent.contextEmpty")}
-            options={jobs}
-            onPick={attach}
-          />
-          <OptionGroup
-            title={t("agent.contextResumes")}
-            empty={t("agent.contextEmpty")}
-            options={resumes}
-            onPick={attach}
-          />
+
+          <div
+            role="tablist"
+            aria-label={t("agent.addContext")}
+            className="grid grid-cols-2 gap-1 rounded-md bg-muted/60 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "jobs"}
+              data-testid="agent-context-tab-jobs"
+              className={`flex items-center justify-center gap-1.5 rounded-sm px-2 py-1 text-xs font-medium transition-colors ${
+                tab === "jobs"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => setTab("jobs")}
+            >
+              <BriefcaseBusiness className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("agent.contextJobs")}</span>
+              {jobs.length > 0 ? (
+                <span className="text-[11px] text-muted-foreground">
+                  {jobs.length}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "resumes"}
+              data-testid="agent-context-tab-resumes"
+              className={`flex items-center justify-center gap-1.5 rounded-sm px-2 py-1 text-xs font-medium transition-colors ${
+                tab === "resumes"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => setTab("resumes")}
+            >
+              <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("agent.contextResumes")}</span>
+              {resumes.length > 0 ? (
+                <span className="text-[11px] text-muted-foreground">
+                  {resumes.length}
+                </span>
+              ) : null}
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={
+                tab === "jobs"
+                  ? t("agent.contextSearchJobs")
+                  : t("agent.contextSearchResumes")
+              }
+              aria-label={
+                tab === "jobs"
+                  ? t("agent.contextSearchJobs")
+                  : t("agent.contextSearchResumes")
+              }
+              data-testid="agent-context-search"
+              className="h-8 w-full rounded-sm border bg-background pl-7 pr-2 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            />
+          </div>
+
+          <div className="max-h-52 space-y-0.5 overflow-y-auto" role="tabpanel">
+            {filteredOptions.length === 0 ? (
+              <p
+                data-testid="agent-context-empty"
+                className="px-2 py-3 text-center text-xs text-muted-foreground"
+              >
+                {emptyMessage}
+              </p>
+            ) : (
+              filteredOptions.map((option) => {
+                const selected = attachedKeys.has(`${option.kind}:${option.id}`);
+                return (
+                  <button
+                    key={`${option.kind}:${option.id}`}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-muted ${
+                      selected ? "bg-muted/60" : ""
+                    }`}
+                    onClick={() => toggleOption(option)}
+                  >
+                    <span className="min-w-0 truncate">
+                      <span>{option.label}</span>
+                      {option.secondary ? (
+                        <span className="ml-1 text-xs text-muted-foreground">
+                          {option.secondary}
+                        </span>
+                      ) : null}
+                    </span>
+                    {selected ? (
+                      <Check
+                        className="size-3.5 shrink-0 text-primary"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
       </PopoverContent>
     </Popover>
-  );
-}
-
-function OptionGroup({
-  title,
-  empty,
-  options,
-  onPick,
-}: {
-  title: string;
-  empty: string;
-  options: ContextOption[];
-  onPick: (option: ContextOption) => void;
-}) {
-  return (
-    <div>
-      <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-        {title}
-      </p>
-      {options.length === 0 ? (
-        <p className="px-2 pb-1 text-xs text-muted-foreground">{empty}</p>
-      ) : (
-        options.map((option) => (
-          <button
-            key={`${option.kind}:${option.id}`}
-            type="button"
-            className="block w-full truncate rounded-sm px-2 py-1.5 text-left text-sm hover:bg-muted"
-            onClick={() => onPick(option)}
-          >
-            {option.label}
-            {option.secondary ? (
-              <span className="ml-1 text-xs text-muted-foreground">
-                {option.secondary}
-              </span>
-            ) : null}
-          </button>
-        ))
-      )}
-    </div>
   );
 }

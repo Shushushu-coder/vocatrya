@@ -241,18 +241,13 @@ describe("homepage and empty state consume the roster", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders the unified empty-state copy without naming extensions", () => {
+  it("renders the concise empty-state roster without verbose intro or extension names", () => {
     render(<AgentChatEmptyState />);
-    const self = screen.getByTestId("agent-empty-self");
-    expect(self).toHaveTextContent(
-      copyFor((key) => key, "en")("agent.roster.unifiedLead"),
-    );
-    expect(self).toHaveTextContent(
-      copyFor((key) => key, "en")("agent.roster.unifiedHandoff"),
-    );
-    expect(screen.getByTestId("agent-roster-legend")).toHaveTextContent(
-      "Insight analyzes",
-    );
+    expect(
+      screen.getByText("Start a job-search conversation with Vocatrya"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-empty-self")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-roster-legend")).not.toBeInTheDocument();
     expect(screen.getByTestId("agent-empty-state").textContent).not.toMatch(
       /notion/i,
     );

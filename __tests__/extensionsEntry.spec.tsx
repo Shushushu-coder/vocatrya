@@ -19,6 +19,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import JourneySection from "@/components/dashboard/JourneySection";
 import { MessagesSquare } from "lucide-react";
 import { BUILT_IN_SKILLS } from "@/lib/agent/skills/registry";
+import {
+  isToolbarSkillEnabled,
+  resetToolbarSkillsPreference,
+} from "@/lib/agent/skills/preferences";
 import { getNotionExtensionState } from "@/lib/extensions/notion/service";
 import { getAutoApplyExtensionStatus } from "@/lib/extensions/autoApply/status";
 
@@ -35,8 +39,10 @@ vi.mock("@/i18n/server", () => ({
 }));
 
 // JourneySection/Header are client components on the client i18n provider.
+const openChatMock = vi.hoisted(() => vi.fn());
+const openSkillMock = vi.hoisted(() => vi.fn());
 vi.mock("@/components/agent/AgentChatProvider", () => ({
-  useAgentChat: () => ({ open: vi.fn() }),
+  useAgentChat: () => ({ open: openChatMock, openSkill: openSkillMock }),
 }));
 vi.mock("@/context/CareerSurfacesContext", () => ({
   useCareerSurfaces: () => ({
@@ -295,14 +301,28 @@ describe("extensions tabs and skills", () => {
     expect(window.location.search).toContain("tab=companion");
   });
 
-  it("lists built-in skills from the registry with host, status and a Pilot entry", async () => {
+  it("lists built-in skills with toolbar toggle and direct chat jump without Pilot host copy", async () => {
+    resetToolbarSkillsPreference();
+    openSkillMock.mockClear();
     render(await ExtensionsPage({ searchParams: Promise.resolve({ tab: "skills" }) }));
     expect(screen.getAllByTestId(/^extensions-skill-[a-zA-Z]+$/, { exact: false }).filter((el) => el.tagName !== "DIV" || el.getAttribute("data-testid") !== "extensions-skill-import")).toHaveLength(BUILT_IN_SKILLS.length);
     expect(BUILT_IN_SKILLS.map((s) => s.i18nKey)).toEqual(["resumeEvidence"]);
     expect(screen.getByText("extensions.skills.items.resumeEvidence.name")).toBeInTheDocument();
     expect(screen.getByTestId("extensions-skill-resumeEvidence-status")).toHaveTextContent("extensions.skills.modes.draftOnly");
-    expect(screen.getByTestId("extensions-skill-resumeEvidence-host")).toHaveTextContent("extensions.skills.hostedBy");
-    expect(screen.getByTestId("extensions-skill-resumeEvidence-cta")).toBeEnabled();
+    expect(screen.queryByTestId("extensions-skill-resumeEvidence-host")).toBeNull();
+    const toggle = screen.getByTestId("extensions-skill-resumeEvidence-toggle");
+    expect(toggle).toHaveAttribute("data-state", "checked");
+    expect(screen.getByTestId("extensions-skill-resumeEvidence-toolbar-state")).toHaveTextContent("extensions.skills.toolbarOn");
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("data-state", "unchecked");
+    expect(screen.getByTestId("extensions-skill-resumeEvidence-toolbar-state")).toHaveTextContent("extensions.skills.toolbarOff");
+    expect(isToolbarSkillEnabled(BUILT_IN_SKILLS[0].id)).toBe(false);
+    const cta = screen.getByTestId("extensions-skill-resumeEvidence-cta");
+    expect(cta).toBeEnabled();
+    await userEvent.click(cta);
+    expect(openSkillMock).toHaveBeenCalledWith(BUILT_IN_SKILLS[0].id);
+    cleanup();
+    resetToolbarSkillsPreference();
   });
 
   it("shows a disabled coming-soon import control with no inputs", async () => {

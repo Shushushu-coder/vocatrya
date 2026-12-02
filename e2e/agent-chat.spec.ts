@@ -85,7 +85,7 @@ async function openChat(page: Page) {
   // draft and does not delete that history. Do not reload here: an unsaved
   // draft falls back to the newest saved conversation.
   await page.getByRole("button", { name: "New conversation" }).click();
-  await expect(page.getByText("Start a Career AI conversation")).toBeVisible();
+  await expect(page.getByText("Start a job-search conversation with Vocatrya")).toBeVisible();
 }
 
 async function send(page: Page, text: string) {
@@ -280,7 +280,7 @@ test.describe("agent chat", () => {
     await expect(page.getByText("Reply for conversation A.")).toBeVisible();
 
     await page.getByRole("button", { name: "New conversation" }).click();
-    await expect(page.getByText("Start a Career AI conversation")).toBeVisible();
+    await expect(page.getByText("Start a job-search conversation with Vocatrya")).toBeVisible();
     await page.getByRole("button", { name: "History", exact: true }).click();
     await expect(alphaHistory).toBeVisible();
     await page.getByRole("button", { name: "Close", exact: true }).click();

@@ -1,7 +1,13 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { AGENT_PASTE_PART_TYPE } from "@/models/agent.model";
+import { listAgentContextOptions } from "@/actions/agentChat.actions";
+import {
+  resetToolbarSkillsPreference,
+  setToolbarSkillEnabled,
+} from "@/lib/agent/skills/preferences";
+import { RESUME_EVIDENCE_SKILL_ID } from "@/lib/agent/skills/resumeEvidence/contract";
 
 const chat = {
   sendMessage: vi.fn(),
@@ -60,6 +66,7 @@ const chat = {
   messages: [] as any[],
   regenerate: vi.fn(),
   requestModelPicker: vi.fn(),
+  openSkill: vi.fn(),
 };
 vi.mock("@/components/agent/AgentChatProvider", () => ({
   useAgentChat: () => chat,
@@ -341,10 +348,60 @@ describe("AgentChatInput", () => {
     expect(screen.getByRole("button", { name: /send/i })).toBeDisabled();
   });
 
-  it("keeps the model picker and add menu in the toolbar", () => {
+  it("keeps the model picker, skills menu, and add menu in the toolbar", () => {
+    resetToolbarSkillsPreference();
     renderComposer();
     expect(screen.getByTestId("agent-identity")).toBeInTheDocument();
     expect(screen.getByTestId("agent-add-context")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-skills-menu")).toBeInTheDocument();
+  });
+
+  it("shows enabled skills in the toolbar menu and hides the menu when disabled", async () => {
+    resetToolbarSkillsPreference();
+    chat.openSkill.mockClear();
+    const user = userEvent.setup();
+    const { rerender } = renderComposer();
+    await user.click(screen.getByTestId("agent-skills-menu"));
+    const item = await screen.findByTestId("resume-evidence-entry");
+    await user.click(item);
+    expect(chat.openSkill).toHaveBeenCalledWith(RESUME_EVIDENCE_SKILL_ID);
+
+    act(() => {
+      setToolbarSkillEnabled(RESUME_EVIDENCE_SKILL_ID, false);
+    });
+    rerender(harness());
+    expect(screen.queryByTestId("agent-skills-menu")).not.toBeInTheDocument();
+    act(() => {
+      resetToolbarSkillsPreference();
+    });
+  });
+
+  it("separates job and resume tabs with dedicated empty states and search in the context menu", async () => {
+    vi.mocked(listAgentContextOptions).mockResolvedValueOnce({
+      success: true,
+      data: {
+        jobs: [
+          { kind: "job", id: "j1", label: "AI Engineer", secondary: "Anker" },
+          { kind: "job", id: "j2", label: "Product Manager", secondary: "Wondershare" },
+        ],
+        resumes: [],
+      },
+    });
+    const user = userEvent.setup();
+    renderComposer();
+    await user.click(screen.getByTestId("agent-add-context"));
+    expect(await screen.findByText("AI Engineer")).toBeInTheDocument();
+    expect(screen.getByText("Product Manager")).toBeInTheDocument();
+
+    await user.type(screen.getByTestId("agent-context-search"), "Anker");
+    expect(screen.getByText("AI Engineer")).toBeInTheDocument();
+    expect(screen.queryByText("Product Manager")).not.toBeInTheDocument();
+
+    await user.clear(screen.getByTestId("agent-context-search"));
+    await user.click(screen.getByTestId("agent-context-tab-resumes"));
+    expect(screen.getByTestId("agent-context-empty")).toHaveTextContent(
+      "No resumes to add yet.",
+    );
   });
 
   // Both menus live inside the composer subtree now, so they remount with

@@ -534,7 +534,6 @@ describe("AgentChatEmptyState under fresh + full", () => {
       "Add this job posting to my jobs: ",
     );
     expect(chat.sendMessage).not.toHaveBeenCalled();
-    expect(screen.getByText("Choose a job")).toBeInTheDocument();
   });
 
   it("suggests the canonical match wording for Insight under fresh + full", () => {

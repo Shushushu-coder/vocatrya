@@ -10,10 +10,12 @@ export interface BuiltInSkillEntry {
   id: string;
   /** Key segment under `extensions.skills.items`. */
   i18nKey: string;
-  /** Agent role that hosts the skill (the chat panel opens on this role). */
+  /** Internal execution host role (unified chat routes transparently). */
   hostRole: AgentRole;
   /** Run mode; copy lives under `extensions.skills.modes`. */
   mode: "draftOnly";
+  /** Whether this skill is shown in the agent composer toolbar by default. */
+  defaultToolbarEnabled: boolean;
 }
 
 export const BUILT_IN_SKILLS: readonly BuiltInSkillEntry[] = [
@@ -22,5 +24,6 @@ export const BUILT_IN_SKILLS: readonly BuiltInSkillEntry[] = [
     i18nKey: "resumeEvidence",
     hostRole: "pilot",
     mode: "draftOnly",
+    defaultToolbarEnabled: true,
   },
 ];

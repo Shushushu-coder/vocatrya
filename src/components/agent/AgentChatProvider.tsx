@@ -425,6 +425,7 @@ function useAgentChatValue(
   const [preflightDismissed, setPreflightDismissed] = useState(false);
   const [contextPickerNonce, setContextPickerNonce] = useState(0);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  const [activeSkillDialogId, setActiveSkillDialogId] = useState<string | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
 
   const conversationIdRef = useRef<string | null>(initial?.id ?? null);
@@ -2093,6 +2094,14 @@ function useAgentChatValue(
     () => setModelPickerNonce((n) => n + 1),
     [],
   );
+  const openSkill = useCallback(
+    (skillId: string) => {
+      open();
+      setActiveSkillDialogId(skillId);
+    },
+    [open],
+  );
+  const closeSkillDialog = useCallback(() => setActiveSkillDialogId(null), []);
 
   const setDraftModel = useCallback(
     (selection: ExplicitModelSelection | null) => {
@@ -2465,6 +2474,9 @@ function useAgentChatValue(
     contextPickerNonce,
     requestModelPicker,
     modelPickerNonce,
+    activeSkillDialogId,
+    openSkill,
+    closeSkillDialog,
     identity,
     preflight,
     refreshPreflight: runPreflight,
