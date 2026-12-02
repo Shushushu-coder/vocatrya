@@ -59,6 +59,8 @@ next-env.d.ts
 /playwright/.cache/
 .playwright-cli/
 /docs
+# Local future-direction notes. Kept ignored even if the blanket /docs rule is narrowed.
+/docs/future-directions/
 .github/*
 !.github/workflows
 .claude
