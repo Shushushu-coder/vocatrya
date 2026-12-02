@@ -186,4 +186,27 @@ describe("desktop filesystem config and backend wiring", () => {
     expect(config.logDirectory.startsWith(root)).toBe(true);
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  it("only accesses defined layout and config properties in desktop/main/main.js", () => {
+    const mainSource = fs.readFileSync(new URL("./main.js", import.meta.url), "utf8");
+    const root = path.resolve(makeTempRoot("vocatrya-main-props-"));
+    try {
+      const layout = buildDesktopLayout(root);
+      const config = buildDesktopFilesystemConfig(layout);
+      const layoutProps = [...mainSource.matchAll(/\bfoundationLayout\??\.([A-Za-z_$][\w$]*)/g)];
+      const configProps = [...mainSource.matchAll(/\bfoundationConfig\??\.([A-Za-z_$][\w$]*)/g)];
+      expect(layoutProps.length).toBeGreaterThan(0);
+      expect(configProps.length).toBeGreaterThan(0);
+      for (const [, prop] of layoutProps) {
+        expect(layout, `foundationLayout.${prop}`).toHaveProperty(prop);
+        expect(typeof layout[prop], `foundationLayout.${prop}`).toBe("string");
+      }
+      for (const [, prop] of configProps) {
+        expect(config, `foundationConfig.${prop}`).toHaveProperty(prop);
+        expect(typeof config[prop], `foundationConfig.${prop}`).toBe("string");
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

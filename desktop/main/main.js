@@ -276,7 +276,9 @@ if (!singleInstance) {
   }
 
   function showStartupFailure(error) {
-    const message = `Vocatrya desktop backend failed to start.\n\n${error.message}\n\nLogs: ${logDirectory}`;
+    const resolvedLogDirectory =
+      logDirectory || (foundationLayout ? foundationLayout.logsDir : path.join(stateRoot(), "logs"));
+    const message = `Vocatrya desktop backend failed to start.\n\n${error.message}\n\nLogs: ${resolvedLogDirectory}`;
     console.error(message);
     dialog.showErrorBox("Vocatrya startup failed", message);
   }
@@ -698,7 +700,7 @@ if (!singleInstance) {
       // all live in the main process. The renderer's bridge can only pick
       // a channel and start/cancel/install — no paths or URLs cross it.
       const updateLogPath = path.join(
-        foundationLayout ? foundationLayout.logDirectory : path.join(stateRoot(), "logs"),
+        foundationLayout ? foundationLayout.logsDir : path.join(stateRoot(), "logs"),
         "app-update.log",
       );
       appUpdateService = createAppUpdateService({
