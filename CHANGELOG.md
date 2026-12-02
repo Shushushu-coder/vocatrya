@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.5](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.4...v1.4.5) (2026-12-02)
+
+
+### Other Changes
+
+* add 1.4.5 bilingual release notes
+
+
 ## [1.4.4](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.3...v1.4.4) (2026-12-02)
 
 
