@@ -3,6 +3,10 @@
 import { getToolName, type ToolUIPart } from "ai";
 import { AddJobResult } from "./AddJobResult";
 import { GetJobResult, ListJobsResult } from "./JobReadResult";
+import {
+  ListQuestionsResult,
+  QuestionsWriteResult,
+} from "./QuestionResult";
 import { GetResumeResult } from "./GetResumeResult";
 import { ReviewResumeResult } from "./ReviewResumeResult";
 import { MatchJobResult } from "./MatchJobResult";
@@ -27,7 +31,9 @@ import type {
   AgentGetJobResult,
   AgentGetResumeResult,
   AgentListJobsResult,
+  AgentListQuestionsResult,
   AgentMatchJobResult,
+  AgentQuestionsWriteResult,
   AgentNotionReadResult,
   AgentNotionSearchResult,
   AgentNotionWriteResult,
@@ -104,6 +110,10 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
       />
     ) : toolName === "list_jobs" ? (
       <ListJobsResult output={part.output as AgentListJobsResult} />
+    ) : toolName === "list_questions" ? (
+      <ListQuestionsResult output={part.output as AgentListQuestionsResult} />
+    ) : toolName === "questions_write" ? (
+      <QuestionsWriteResult output={part.output as AgentQuestionsWriteResult} />
     ) : toolName === "get_job" ? (
       <GetJobResult output={part.output as AgentGetJobResult} />
     ) : toolName === "read_webpage" ? (

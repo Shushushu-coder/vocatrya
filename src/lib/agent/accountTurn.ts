@@ -27,6 +27,7 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import {
   AGENT_CHAT_TERMINAL_TOOLS,
   addJobSettled,
+  questionsWriteSettled,
   isAgentImagePart,
   isAgentMediaPart,
   isAgentPastePart,
@@ -1000,17 +1001,19 @@ export async function runAccountAgentTurn(
   );
 }
 
-// add_job's stop rule needs its result shape — reuse the shared predicate
+// Write-tool stop rules need their result shape — reuse the shared predicates
 // rather than re-deriving "settled" here.
 function isTerminalOutcome(toolName: string, output: unknown): boolean {
   if (!(AGENT_CHAT_TERMINAL_TOOLS as readonly string[]).includes(toolName)) {
     return false;
   }
-  if (toolName !== "add_job") return true;
-  return addJobSettled({
+  const step = {
     toolCalls: [{ toolName, invalid: false }],
     toolResults: [{ toolName, output }],
-  });
+  };
+  if (toolName === "add_job") return addJobSettled(step);
+  if (toolName === "questions_write") return questionsWriteSettled(step);
+  return true;
 }
 
 function findApprovalResponse(message: UIMessage | undefined, toolCallId?: string) {

@@ -90,7 +90,11 @@ import {
   startSpan,
   SURFACES,
 } from "@/lib/telemetry";
-import { addJobSettled, AGENT_CHAT_TERMINAL_TOOLS } from "@/models/agent.model";
+import {
+  addJobSettled,
+  AGENT_CHAT_TERMINAL_TOOLS,
+  questionsWriteSettled,
+} from "@/models/agent.model";
 import prisma from "@/lib/db";
 import { isFullAbCapabilityEnabled } from "@/lib/career/capabilities";
 import { resolveCareerRuntimeMode } from "@/lib/career/runtimeMode";
@@ -127,10 +131,13 @@ import {
 import { unifiedChatResponse } from "@/lib/agent/unifiedTurnOrchestrator.server";
 import { userHasUnifiedModelConfig } from "@/lib/agent/unifiedModelResolver.server";
 
-// The one terminal tool whose stop condition is not "was it called" — see
-// addJobSettled.
+// The write tools whose stop condition is not "was it called" — see
+// addJobSettled/questionsWriteSettled. A validation failure must leave the
+// model the same step to correct its input rather than ending the turn red.
 const addJobSettledStop: StopCondition<any> = ({ steps }) =>
   addJobSettled(steps[steps.length - 1] ?? {});
+const questionsWriteSettledStop: StopCondition<any> = ({ steps }) =>
+  questionsWriteSettled(steps[steps.length - 1] ?? {});
 
 // Task-session handoff trigger. scheduleTaskHandoff is already fire-and-forget
 // and non-throwing; the catch is the last line of defence so a handoff problem
@@ -1124,7 +1131,11 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
           stopWhen: [
             stepCountIs(APP_CONSTANTS.AGENT_CHAT_MAX_STEPS),
             ...AGENT_CHAT_TERMINAL_TOOLS.map((name) =>
-              name === "add_job" ? addJobSettledStop : hasToolCall(name),
+              name === "add_job"
+                ? addJobSettledStop
+                : name === "questions_write"
+                  ? questionsWriteSettledStop
+                  : hasToolCall(name),
             ),
           ],
           // Argument extraction wants determinism.

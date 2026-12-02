@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APP_CONSTANTS } from "@/lib/constants";
 import { McpAddJobInputShape } from "@/models/mcp.schema";
 
 const chatRequestBase = {
@@ -280,6 +281,107 @@ export const AgentSearchPastConversationsSchema = z.object({
 });
 
 export type AgentSearchPastConversationsInput = z.infer<typeof AgentSearchPastConversationsSchema>;
+
+// ─── QUESTIONS ───────────────────────────────────────────────────────────
+// list_questions folds search into one read tool: a keyword filter plus an
+// optional tag-label filter over the user's own bank. Soft-deleted and
+// inactive rows never surface — the archive invariance contract applies to
+// question reads exactly as it does to jobs.
+export const AgentListQuestionsSchema = z.object({
+  query: z
+    .string()
+    .max(200)
+    .optional()
+    .describe(
+      "Optional text search over question text and reference answers. Omit it, or pass an empty string, for no text filter.",
+    ),
+  tag: z
+    .string()
+    .max(60)
+    .optional()
+    .describe(
+      "Optional tag label restricting results to questions carrying that tag, written as the user wrote it. Matching is exact on the normalized tag name; an unknown label returns a tag_not_found result listing the available tags.",
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(40)
+    .optional()
+    .describe("Maximum number of questions to return (1-40). Defaults to 20 when omitted."),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Zero-based number of matching questions to skip."),
+});
+
+export type AgentListQuestionsInput = z.infer<typeof AgentListQuestionsSchema>;
+
+const questionAnswerField = z
+  .string()
+  .max(APP_CONSTANTS.MAX_QUESTION_ANSWER_LENGTH)
+  .refine(
+    (v) => v.length === 0 || v.length >= APP_CONSTANTS.MIN_QUESTION_ANSWER_LENGTH,
+    {
+      message: `answer must be at least ${APP_CONSTANTS.MIN_QUESTION_ANSWER_LENGTH} characters, or empty`,
+    },
+  );
+
+const questionTagsField = z
+  .array(z.string().min(1).max(60))
+  .max(APP_CONSTANTS.MAX_JOB_TAGS)
+  .describe("Skill/topic tag labels — matched to the user's existing tags, or created when new.");
+
+export const AgentQuestionsWriteItemSchema = z.object({
+  question: z
+    .string()
+    .min(APP_CONSTANTS.MIN_QUESTION_LENGTH)
+    .max(APP_CONSTANTS.MAX_QUESTION_LENGTH)
+    .describe("The interview question text, in the user's wording."),
+  answer: questionAnswerField
+    .optional()
+    .describe("Optional reference answer or preparation notes in markdown. Omit when the user only named the question."),
+  tags: questionTagsField.optional(),
+});
+
+// One aggregated write surface for the question bank. create is batch-native:
+// a "split this interview transcript into questions" request is ONE call with
+// the whole items array — never N calls — and duplicate question texts are
+// reported per item rather than re-created. update targets a questionId that
+// list_questions already returned; every omitted field keeps its current
+// value.
+export const AgentQuestionsWriteSchema = z.object({
+  action: z
+    .enum(["create", "update"])
+    .describe("'create' adds one or more new questions; 'update' edits one existing question's text, answer or tags."),
+  items: z
+    .array(AgentQuestionsWriteItemSchema)
+    .min(1)
+    .max(20)
+    .optional()
+    .describe("Required for action='create'. The whole batch in one array — never split it into separate calls."),
+  questionId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Required for action='update': the id of the question to change, as returned by list_questions. Never invent an id."),
+  question: z
+    .string()
+    .min(APP_CONSTANTS.MIN_QUESTION_LENGTH)
+    .max(APP_CONSTANTS.MAX_QUESTION_LENGTH)
+    .optional()
+    .describe("For action='update': replacement question text. Omit to keep the current text."),
+  answer: questionAnswerField
+    .optional()
+    .describe("For action='update': replacement reference answer in markdown — an empty string clears the answer. Omit to keep the current answer."),
+  tags: questionTagsField
+    .optional()
+    .describe("For action='update': the complete replacement tag list — pass [] to clear all tags. Omit to keep current tags."),
+});
+
+export type AgentQuestionsWriteInput = z.infer<typeof AgentQuestionsWriteSchema>;
 
 // ─── EXT-NOTION ───────────────────────────────────────────────────────────
 // Unknown/interrupted writes require manual reconciliation in Notion. The legacy

@@ -8,6 +8,7 @@ import { isToolUIPart, type UIMessage } from "ai";
 // already landed" semantics that block regenerate-as-if-it-never-happened.
 const writeTools = new Set([
   "add_job",
+  "questions_write",
   "match_job",
   "generate_cover_letter",
   "today_plan",

@@ -6,6 +6,8 @@ import type { NestedGenerationGuard } from "@/lib/agent/nestedGeneration";
 import { effectiveAgentToolNames } from "../toolPermissions";
 import { buildAddJobTool } from "./addJob";
 import { buildListJobsTool } from "./listJobs";
+import { buildListQuestionsTool } from "./listQuestions";
+import { buildQuestionsWriteTool } from "./questionsWrite";
 import { buildGetJobTool } from "./getJob";
 import { buildGetResumeTool } from "./getResume";
 import { buildReviewResumeTool } from "./reviewResume";
@@ -94,6 +96,12 @@ export function buildAgentTools(ctx: {
       messages: ctx.messages,
     }),
     list_jobs: buildListJobsTool(ctx.userId),
+    // Question-bank reads are shared across all three roles; writes are
+    // registered here but pruned to Pilot by effectiveAgentToolNames.
+    list_questions: buildListQuestionsTool(ctx.userId),
+    questions_write: buildQuestionsWriteTool(ctx.userId, {
+      request: ctx.request,
+    }),
     get_job: buildGetJobTool(ctx.userId, ctx.pageContext?.jobId),
     read_webpage: buildReadWebpageTool(ctx.messages ?? []),
     get_resume: buildGetResumeTool(ctx.userId, ctx.pageContext?.resumeId),
@@ -205,6 +213,8 @@ export function buildAgentTools(ctx: {
 export {
   buildAddJobTool,
   buildListJobsTool,
+  buildListQuestionsTool,
+  buildQuestionsWriteTool,
   buildGetJobTool,
   buildGetResumeTool,
   buildReviewResumeTool,

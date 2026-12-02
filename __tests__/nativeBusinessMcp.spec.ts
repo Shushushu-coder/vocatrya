@@ -211,6 +211,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(nativeBusinessAllowedTools({})).toEqual([
       'add_job',
       'list_jobs',
+      'list_questions',
       'get_job',
       'read_webpage',
       'get_resume',
@@ -226,6 +227,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       feishuTools: [FEISHU_TOOL.searchDocs, FEISHU_TOOL.createDoc],
     });
     expect(withIntegrations).toContain('add_job');
+    expect(withIntegrations).toContain('list_questions');
+    expect(withIntegrations).toContain('questions_write');
     expect(withIntegrations).toContain('today_plan');
     expect(withIntegrations).toContain(NOTION_TOOL.createPage);
     expect(withIntegrations).toContain(NOTION_TOOL.deletePages);
@@ -241,6 +244,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(insight).toContain('review_resume');
     expect(insight).toContain('match_job');
     expect(insight).toContain('today_plan_read');
+    expect(insight).toContain('list_questions');
+    expect(insight).not.toContain('questions_write');
     expect(insight).not.toContain('today_plan');
     expect(insight).not.toContain('add_job');
     expect(insight).not.toContain(NOTION_TOOL.createPage);
@@ -839,6 +844,95 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
     expect(receipt).toMatchObject({ saved: false, status: 'approval_required', tool: 'match_job' });
     const row = await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } });
     expect(row.status).toBe('PROPOSED');
+  });
+
+  it('Path 2: questions_write stays approval-gated even in full mode, executes only after approval, and auto-creates tags', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const beforeQuestions = await db.question.count({ where: { createdBy: userId } });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      permissionMode: 'full',
+      turnKey: 'turn-questions-write-1',
+    });
+
+    const args = {
+      action: 'create',
+      items: [
+        {
+          question: 'How would you design a resilient interview practice loop?',
+          answer: 'Cover preparation, mock execution, feedback capture, and spaced iteration.',
+          tags: ['Behavioral', 'System Design'],
+        },
+      ],
+    };
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args,
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt).toMatchObject({
+      saved: false,
+      status: 'approval_required',
+      code: 'APPROVAL_REQUIRED',
+      tool: 'questions_write',
+    });
+    expect(typeof receipt.proposalId).toBe('string');
+    expect(ticket.mintedProposalIds.has(receipt.proposalId)).toBe(true);
+    expect(findNativeBusinessTool(ticket, 'questions_write')).toMatchObject({
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    });
+    // Full mode must not bypass the frozen approval boundary or write early.
+    expect(await db.question.count({ where: { createdBy: userId } })).toBe(beforeQuestions);
+
+    const duplicate = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args,
+      db,
+    });
+    expect(duplicate.ok).toBe(true);
+    expect(JSON.parse(duplicate.ok ? duplicate.content[0].text : '{}').proposalId).toBe(receipt.proposalId);
+
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+
+    expect(await db.question.count({ where: { createdBy: userId } })).toBe(beforeQuestions + 1);
+    const stored = await db.question.findFirstOrThrow({
+      where: {
+        createdBy: userId,
+        question: 'How would you design a resilient interview practice loop?',
+      },
+      include: { tags: true },
+    });
+    expect(stored.isActive).toBe(true);
+    expect(stored.deletedAt).toBeNull();
+    expect(stored.createdVia).toBe('chat');
+    expect(stored.tags.map((tag) => tag.label).sort()).toEqual(['Behavioral', 'System Design']);
+
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('succeeded');
+    expect(settled?.outcome).toMatchObject({
+      action: 'create',
+      status: 'ok',
+      saved: true,
+      createdCount: 1,
+      tool: 'questions_write',
+    });
   });
 
   it('Path 2: Notion & Feishu writes fail-closed when disconnected, propose in ask/rules, and keep full-mode honesty', async () => {

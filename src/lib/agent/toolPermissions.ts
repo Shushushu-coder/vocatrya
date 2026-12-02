@@ -17,7 +17,12 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
   const role = normalizeAgentRole(input.agentRole);
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
-  const names = ["add_job", "list_jobs", "get_job", "read_webpage", "get_resume", "review_resume", "match_job",
+  const names = ["add_job", "list_jobs", "list_questions",
+    // questions_write is pilot-only by contract. In particular the NULL
+    // legacy general-assistant surface must not inherit it merely because
+    // NULL historically skips role filtering.
+    ...(role === "pilot" ? ["questions_write"] : []),
+    "get_job", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
     // M3 cross-session scenario search: independent settings switch, default
     // on — explicit off keeps the tool out of every surface (3C).
@@ -34,6 +39,9 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
 }
 
 export function agentToolApproval(name: string, freshNativeFull: boolean, mode: import("./preferences").PermissionMode = "ask"): "always" | "conditional" | "none" {
+  // Question-bank writes are user-curated long-lived data. The card stays in
+  // every permission mode — including rules/full — on both execution paths.
+  if (name === "questions_write") return "always";
   // Body edits apply immediately. Page deletion keeps a card in every mode, including full.
   if (name === "notion_update_content") return "none";
   // Canonical match_job's gate is constant in every mode (contract D3): the

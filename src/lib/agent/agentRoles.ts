@@ -58,6 +58,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   // - reflect: read-only only
   insight: [
     "list_jobs",
+    "list_questions",
     "get_job",
     "read_webpage",
     "get_resume",
@@ -73,6 +74,8 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   ],
   pilot: [
     "list_jobs",
+    "list_questions",
+    "questions_write",
     "get_job",
     "read_webpage",
     "get_resume",
@@ -96,6 +99,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   ],
   reflect: [
     "list_jobs",
+    "list_questions",
     "get_job",
     "read_webpage",
     "get_resume",
