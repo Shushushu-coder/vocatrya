@@ -366,6 +366,10 @@ interface Window {
     read(): string | null;
     write(raw: string): string;
   };
+  vocatryaToolbarSkillsPreferences?: {
+    read(): string | null;
+    write(raw: string): string;
+  };
   vocatryaAgentSlots?: {
     /**
      * Account-scoped role slots in the desktop config directory. `read`

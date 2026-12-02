@@ -24,6 +24,10 @@ contextBridge.exposeInMainWorld("vocatryaInputPreferences", {
   read: () => preferenceRequest("inputPreferences:read"),
   write: (raw) => preferenceRequest("inputPreferences:write", raw),
 });
+contextBridge.exposeInMainWorld("vocatryaToolbarSkillsPreferences", {
+  read: () => preferenceRequest("toolbarSkillsPreferences:read"),
+  write: (raw) => preferenceRequest("toolbarSkillsPreferences:write", raw),
+});
 
 // Mark Electron-hosted documents before first paint so CSS can reveal the
 // desktop-only chrome (custom titlebar strip, window-drag regions). The

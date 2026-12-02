@@ -44,6 +44,7 @@ const { registerShortcutsIpc } = require("./shortcuts-ipc");
 const { createZoomController, registerZoomIpc, ZOOM_FILE_NAME } = require("./zoom");
 const { registerInputPreferencesIpc } = require("./input-preferences");
 const { registerResumePreviewPreferencesIpc } = require("./resume-preview-preferences");
+const { registerToolbarSkillsPreferencesIpc } = require("./toolbar-skills-preferences");
 const { registerAgentRoleSlotsIpc, AGENT_ROLE_SLOTS_FILE_NAME } = require("./agent-role-slots");
 const {
   createAppUpdateService,
@@ -677,6 +678,12 @@ if (!singleInstance) {
       registerResumePreviewPreferencesIpc({
         ipcMain,
         filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), "resume-preview-preferences.json"),
+        getWindow: () => mainWindow,
+        getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
+      });
+      registerToolbarSkillsPreferencesIpc({
+        ipcMain,
+        filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), "toolbar-skills-preferences.json"),
         getWindow: () => mainWindow,
         getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
       });
