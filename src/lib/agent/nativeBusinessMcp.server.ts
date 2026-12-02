@@ -38,7 +38,9 @@ import {
   AgentInterviewWriteSchema,
   AgentListInterviewsSchema,
   AgentListJobsSchema,
+  AgentListQuestionsSchema,
   AgentMatchJobSchema,
+  AgentQuestionsWriteSchema,
   AgentNotionUpdateContentSchema,
   AgentReadWebpageSchema,
   AgentReviewResumeSchema,
@@ -51,6 +53,7 @@ import { buildGetJobTool } from "@/lib/agent/tools/getJob";
 import { buildGetResumeTool } from "@/lib/agent/tools/getResume";
 import { buildListJobsTool } from "@/lib/agent/tools/listJobs";
 import { buildListInterviewsTool } from "@/lib/agent/tools/listInterviews";
+import { buildListQuestionsTool } from "@/lib/agent/tools/listQuestions";
 import { buildSearchPastConversationsTool } from "@/lib/agent/tools/searchPastConversations";
 import { buildTodayPlanReadTool } from "@/lib/agent/tools/todayPlan";
 import { buildReadWebpageTool } from "@/lib/agent/tools/readWebpage";
@@ -106,6 +109,7 @@ const RESULT_MAX_CHARS = 8000;
 /** Core business read tools (Slice 1 + M3 search_past_conversations + Step-4 1B read_webpage). */
 export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_jobs",
+  "list_questions",
   "get_job",
   "list_interviews",
   "get_resume",
@@ -120,6 +124,7 @@ export const NATIVE_BUSINESS_CORE_TOOLS = [
 /** Core business write tools (Slice 2). */
 export const NATIVE_BUSINESS_CORE_WRITE_TOOLS = [
   "add_job",
+  "questions_write",
   "today_plan",
   "review_resume",
   "match_job",
@@ -154,6 +159,7 @@ export function isNativeBusinessWriteTool(name: string): boolean {
 
 const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   list_jobs: AgentListJobsSchema,
+  list_questions: AgentListQuestionsSchema,
   get_job: AgentGetJobSchema,
   list_interviews: AgentListInterviewsSchema,
   get_resume: AgentGetResumeSchema,
@@ -270,23 +276,23 @@ export function mintNativeBusinessTicket(input: {
     ? input.permissionMode
     : "ask";
 
-  // Defense-in-depth: re-intersect with the role surface when a named role is bound.
-  const roleCeiling = agentRole
-    ? new Set(
-        effectiveAgentToolNames({
-          agentRole,
-          freshNativeFull,
-          notionTools: NOTION_ALL_TOOL_NAMES,
-          feishuTools: FEISHU_ALL_TOOL_NAMES,
-          taskExtraTools: input.taskExtraTools,
-        }),
-      )
-    : null;
+  // Defense-in-depth: re-intersect with the effective surface even for the
+  // NULL legacy role. NULL still receives the general registry, but
+  // questions_write is pilot-only by contract and must not leak through it.
+  const roleCeiling = new Set(
+    effectiveAgentToolNames({
+      agentRole,
+      freshNativeFull,
+      notionTools: NOTION_ALL_TOOL_NAMES,
+      feishuTools: FEISHU_ALL_TOOL_NAMES,
+      taskExtraTools: input.taskExtraTools,
+    }),
+  );
 
   const deduped: string[] = [];
   for (const name of input.allowedTools) {
     if (!NATIVE_BUSINESS_TOOLS.has(name)) continue;
-    if (roleCeiling && !roleCeiling.has(name)) continue;
+    if (!roleCeiling.has(name)) continue;
     if (deduped.includes(name)) continue;
     deduped.push(name);
     if (deduped.length >= NATIVE_BUSINESS_TOOLS_MAX) break;
@@ -366,6 +372,8 @@ function findReadToolExecutor(
   switch (name) {
     case "list_jobs":
       return buildListJobsTool(record.userId) as unknown as ExecutableTool;
+    case "list_questions":
+      return buildListQuestionsTool(record.userId) as unknown as ExecutableTool;
     case "get_job":
       return buildGetJobTool(record.userId, record.pageJobId ?? undefined) as unknown as ExecutableTool;
     case "list_interviews":
@@ -501,6 +509,12 @@ export function findNativeBusinessTool(
             }),
         annotations,
       };
+    case "questions_write":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.questions_write,
+        inputSchema: AgentQuestionsWriteSchema,
+        annotations,
+      };
     case "today_plan":
       return {
         description: AGENT_TOOL_DESCRIPTIONS.today_plan,
@@ -634,17 +648,15 @@ export async function executeNativeBusinessToolCall(input: {
   } else if (!record.unified && owned.agentRole !== undefined) {
     liveRole = normalizeAgentRole(owned.agentRole);
   }
-  if (liveRole) {
-    const roleAllowed = effectiveAgentToolNames({
-      agentRole: liveRole,
-      freshNativeFull: record.freshNativeFull,
-      notionTools: NOTION_ALL_TOOL_NAMES,
-      feishuTools: FEISHU_ALL_TOOL_NAMES,
-      unified: record.unified,
-    });
-    if (!roleAllowed.includes(name)) {
-      return { ok: false, error: "tool forbidden for conversation role" };
-    }
+  const roleAllowed = effectiveAgentToolNames({
+    agentRole: liveRole,
+    freshNativeFull: record.freshNativeFull,
+    notionTools: NOTION_ALL_TOOL_NAMES,
+    feishuTools: FEISHU_ALL_TOOL_NAMES,
+    unified: record.unified,
+  });
+  if (!roleAllowed.includes(name)) {
+    return { ok: false, error: "tool forbidden for conversation role" };
   }
 
   // ------------------------------------------------------------ READ TOOLS
@@ -746,7 +758,46 @@ export async function executeNativeBusinessToolCall(input: {
     }
   }
 
-  // 2. today_plan (`suggest` always approval-gated; direct actions write immediately;
+  // 2. questions_write (local write, always approval-gated in every mode).
+  // The bridge freezes a durable proposal and performs zero writes; only the
+  // harness may execute it after the user approves that exact proposal.
+  if (name === "questions_write") {
+    const validated = validateLocalProposalInput("questions_write", args ?? {});
+    if (!validated.ok) {
+      return { ok: false, error: `invalid input: ${validated.error}` };
+    }
+    if (approvalPolicy !== "always") {
+      // Fail closed if the shared permission contract is ever weakened: this
+      // tool has no direct native execution path.
+      return { ok: false, error: "write approval policy unavailable" };
+    }
+    try {
+      const proposal = await createNativeOperationProposal(db, {
+        userId: record.userId,
+        conversationId: record.conversationId,
+        turnKey: record.turnKey,
+        toolName: "questions_write",
+        validatedInput: validated.data,
+        inputHash: localProposalInputHash(validated.data),
+        material: {},
+      });
+      record.mintedProposalIds.add(proposal.id);
+      return okJson(
+        approvalRequiredPayload({
+          tool: "questions_write",
+          proposalId: proposal.id,
+          approvalId: proposal.approvalId,
+          expiresAt: proposal.expiresAt,
+          summary: localProposalSummaryOf("questions_write", validated.data),
+        }),
+      );
+    } catch (error) {
+      log.error("[native-mcp] questions_write proposal failed", { error: String(error) });
+      return { ok: false, error: "failed to create approval proposal" };
+    }
+  }
+
+  // 3. today_plan (`suggest` always approval-gated; direct actions write immediately;
   // compound Step 2 forces `add` -> `suggest` draft card per D06).
   if (name === "today_plan") {
     const coercedArgs =

@@ -24,6 +24,10 @@ import { createJobFromNames, renderJobDescription } from "@/lib/jobs/createJobFr
 import { saveMatchInTransaction } from "@/lib/jobs/generatedResults";
 import { JobResolutionError } from "@/lib/jobs/resolve";
 import { applyTodayPlanWriteInTx } from "@/lib/todayPlan/service";
+import {
+  executeQuestionsWrite,
+  validateQuestionsWriteInput,
+} from "@/lib/agent/questionWrite";
 import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import { createAccountRuntimeLanguageModel } from "./accountLanguageModel";
@@ -43,6 +47,7 @@ import type {
   AgentAddJobResult,
   AgentCanonicalMatchJobResult,
   AgentMatchJobResult,
+  AgentQuestionsWriteResult,
   AgentReviewResumeResult,
   AgentTodayPlanWriteResult,
 } from "@/models/agent.model";
@@ -58,6 +63,7 @@ import { log } from "@/lib/telemetry";
  */
 export const LOCAL_PROPOSAL_WRITE_TOOLS = [
   "add_job",
+  "questions_write",
   "today_plan",
   "match_job",
   "interview_write",
@@ -169,6 +175,11 @@ export function validateLocalProposalInput(
       }
       return { ok: true, data: jsonParsed.data as Record<string, unknown> };
     }
+    case "questions_write": {
+      const validated = validateQuestionsWriteInput(raw ?? {});
+      if (!validated.ok) return { ok: false, error: validated.error };
+      return { ok: true, data: validated.data as Record<string, unknown> };
+    }
     case "today_plan": {
       const parsed = AgentTodayPlanSchema.safeParse(raw ?? {});
       if (!parsed.success) {
@@ -258,6 +269,33 @@ export function localProposalSummaryOf(
         .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
         .join(" · ");
       return { target, content: meta || undefined };
+    }
+    case "questions_write": {
+      if (input.action === "update") {
+        const fields = ["question", "answer", "tags"].filter(
+          (field) => input[field] !== undefined,
+        );
+        return {
+          target:
+            typeof input.questionId === "string" && input.questionId.trim()
+              ? `update question ${input.questionId}`
+              : "update question",
+          content: fields.length > 0 ? `fields: ${fields.join(", ")}` : undefined,
+        };
+      }
+      const items = Array.isArray(input.items) ? input.items : [];
+      const questions = items
+        .map((item) =>
+          item && typeof item === "object" && typeof (item as { question?: unknown }).question === "string"
+            ? ((item as { question: string }).question.trim())
+            : "",
+        )
+        .filter(Boolean)
+        .slice(0, 4);
+      return {
+        target: `create ${items.length} question${items.length === 1 ? "" : "s"}`,
+        content: questions.length > 0 ? questions.join(" / ").slice(0, 200) : undefined,
+      };
     }
     case "today_plan": {
       const target = input.target === "tomorrow" ? "tomorrow" : "today";
@@ -437,6 +475,24 @@ export async function executeAddJobWrite(input: {
       validationError: "Saving the job failed. Try again, or add it from the Jobs page.",
     };
   }
+}
+
+/**
+ * Shared approved executor for `questions_write`. Batch create intentionally
+ * reports per-item outcomes rather than forcing the whole batch into one
+ * all-or-nothing transaction; the in-app path still checkpoints receipt and
+ * write atomically around this executor.
+ */
+export async function executeQuestionsWriteOperation(input: {
+  userId: string;
+  rawInput: unknown;
+  db?: PrismaClient;
+}): Promise<AgentQuestionsWriteResult> {
+  return executeQuestionsWrite({
+    userId: input.userId,
+    rawInput: input.rawInput,
+    ...(input.db ? { db: input.db } : {}),
+  });
 }
 
 /** Shared direct / approved executor for `today_plan`. */

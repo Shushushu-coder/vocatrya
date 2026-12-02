@@ -4,33 +4,29 @@ import { getToolName, type ToolUIPart } from "ai";
 import { AgentStatusRow } from "@/components/agent/AgentStatusRow";
 import { useI18n } from "@/i18n";
 
+const RUNNING_LABEL_KEYS: Record<string, string> = {
+  add_job: "agent.preparingAddJob",
+  list_jobs: "agent.listingJobs",
+  list_questions: "agent.listingQuestions",
+  questions_write: "agent.writingQuestions",
+  list_interviews: "agent.listingInterviews",
+  interview_write: "agent.updatingInterview",
+  get_job: "agent.readingJob",
+  read_webpage: "agent.readingWebpage",
+  get_resume: "agent.readingResume",
+  review_resume: "agent.reviewingResume",
+  match_job: "agent.matchingResume",
+  generate_cover_letter: "agent.writingCoverLetter",
+};
+
 // Confirmation renders null for these states, so this is not redundant with
 // it. On a local 8B, deciding on a tool call is the longest phase of a turn.
 export function AgentToolRunningCard({ part }: { part: ToolUIPart }) {
   const { t } = useI18n();
   const toolName = getToolName(part);
-  const label =
-    toolName === "add_job"
-      ? t("agent.preparingAddJob")
-      : toolName === "list_jobs"
-        ? t("agent.listingJobs")
-        : toolName === "list_interviews"
-          ? t("agent.listingInterviews")
-          : toolName === "interview_write"
-            ? t("agent.updatingInterview")
-        : toolName === "get_job"
-          ? t("agent.readingJob")
-          : toolName === "read_webpage"
-            ? t("agent.readingWebpage")
-            : toolName === "get_resume"
-        ? t("agent.readingResume")
-        : toolName === "review_resume"
-          ? t("agent.reviewingResume")
-          : toolName === "match_job"
-            ? t("agent.matchingResume")
-            : toolName === "generate_cover_letter"
-              ? t("agent.writingCoverLetter")
-              : t("agent.working");
-
-  return <AgentStatusRow label={label} />;
+  return (
+    <AgentStatusRow
+      label={t(RUNNING_LABEL_KEYS[toolName] ?? "agent.working")}
+    />
+  );
 }

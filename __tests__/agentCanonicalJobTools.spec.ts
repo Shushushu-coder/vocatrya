@@ -43,6 +43,7 @@ describe("list_jobs and get_job", () => {
     expect(Object.keys(tools)).toEqual([
       "add_job",
       "list_jobs",
+      "list_questions",
       "get_job",
       "list_interviews",
       "interview_write",
@@ -57,6 +58,29 @@ describe("list_jobs and get_job", () => {
     ]);
     expect(buildListJobsTool("user-1").needsApproval).toBeUndefined();
     expect(buildGetJobTool("user-1").needsApproval).toBeUndefined();
+  });
+
+  it("registers questions_write only for Pilot and never lifts its approval gate", () => {
+    for (const permissionMode of ["ask", "rules", "full"] as const) {
+      const pilotTools = buildAgentTools({
+        ...toolCtx,
+        agentRole: "pilot",
+        permissionMode,
+      });
+      expect(Object.keys(pilotTools)).toContain("questions_write");
+      expect(pilotTools.questions_write.needsApproval).toBeTypeOf("function");
+      expect(
+        (pilotTools.questions_write.needsApproval as () => boolean)(),
+      ).toBe(true);
+
+      const reflectTools = buildAgentTools({
+        ...toolCtx,
+        agentRole: "reflect",
+        permissionMode,
+      });
+      expect(Object.keys(reflectTools)).toContain("list_questions");
+      expect(Object.keys(reflectTools)).not.toContain("questions_write");
+    }
   });
 
   it("lists jobs for the session user and forwards filter/pagination options", async () => {

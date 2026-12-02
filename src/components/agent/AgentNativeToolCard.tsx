@@ -9,6 +9,8 @@ import type { AgentNativeToolPartData } from "@/models/agent.model";
 
 const TOOL_LABEL_KEYS: Record<string, string> = {
   list_jobs: "nativeSession.tool.listJobs",
+  list_questions: "nativeSession.tool.listQuestions",
+  questions_write: "nativeSession.tool.questionsWrite",
   get_job: "nativeSession.tool.getJob",
   get_resume: "nativeSession.tool.getResume",
   today_plan_read: "nativeSession.tool.todayPlanRead",

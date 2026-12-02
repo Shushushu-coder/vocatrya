@@ -222,6 +222,81 @@ function InterviewWriteBody({ input }: { input: Record<string, unknown> }) {
   );
 }
 
+function QuestionsWriteBody({ input }: { input: Record<string, unknown> }) {
+  const { t } = useI18n();
+  const tagsOf = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((tag): tag is string => typeof tag === "string").join(", ")
+      : undefined;
+
+  if (input.action === "update") {
+    const question = text(input.question);
+    // Presence is significant here: an empty string is the explicit
+    // clear-answer operation and must stay visible on the approval card.
+    const answer = typeof input.answer === "string" ? input.answer : undefined;
+    const tags = tagsOf(input.tags);
+    return (
+      <div className="mt-1">
+        <Row label={t("agent.questionWriteTarget")} value={text(input.questionId)} />
+        {question !== undefined ? (
+          <Row label={t("agent.questionWriteQuestion")} value={question} />
+        ) : null}
+        {answer !== undefined ? (
+          <div className="mt-2 rounded-sm border bg-muted/20 p-2">
+            <p className="text-xs text-muted-foreground">
+              {t("agent.questionWriteAnswer")}
+            </p>
+            <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs">
+              {answer || t("agent.questionAnswerCleared")}
+            </p>
+          </div>
+        ) : null}
+        {tags !== undefined ? <Row label={t("common.tags")} value={tags || "—"} /> : null}
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t("agent.questionUpdateApprovalHint")}
+        </p>
+      </div>
+    );
+  }
+
+  const items = Array.isArray(input.items)
+    ? input.items.filter(
+        (item): item is { question?: unknown; answer?: unknown; tags?: unknown } =>
+          Boolean(item) && typeof item === "object",
+      )
+    : [];
+  return (
+    <div className="mt-1">
+      <p className="text-xs text-muted-foreground">
+        {t("agent.questionCreateApprovalHint", { count: items.length })}
+      </p>
+      {items.length > 0 ? (
+        <ul className="mt-2 max-h-64 space-y-2 overflow-auto">
+          {items.map((item, index) => {
+            const answer = text(item.answer);
+            const tags = tagsOf(item.tags);
+            return (
+              <li key={index} className="rounded-sm border bg-muted/20 p-2">
+                <p className="break-words text-sm">{text(item.question) ?? "—"}</p>
+                {tags ? (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t("common.tags")}: {tags}
+                  </p>
+                ) : null}
+                {answer ? (
+                  <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                    {answer.slice(0, 240)}
+                  </p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 function MatchJobBody({ input }: { input: Record<string, unknown> }) {
   const { t } = useI18n();
   const resumeTitle = text(input.resumeTitle);
@@ -391,6 +466,8 @@ export function AgentProposalInputBody({
       );
     case "interview_write":
       return <InterviewWriteBody input={input} />;
+    case "questions_write":
+      return <QuestionsWriteBody input={input} />;
     case "match_job":
       return <MatchJobBody input={input} />;
     case "today_plan":

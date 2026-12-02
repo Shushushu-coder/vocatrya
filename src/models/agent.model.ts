@@ -216,6 +216,71 @@ export type AgentListJobsResult =
     }
   | { status: "unavailable"; reason: string };
 
+// ─── QUESTIONS ──────────────────────────────────────────────────────────
+// What list_questions returns to the model AND to the result card. The full
+// answer never rides here — follow-ups answer from answerPreview, and the
+// card only needs enough to name each question.
+export type AgentQuestionSummary = {
+  id: string;
+  question: string;
+  hasAnswer: boolean;
+  /** Plain-text excerpt of the stored answer, bounded by getDescriptionExcerpt. */
+  answerPreview: string | null;
+  tags: { id: string; label: string }[];
+  category: string | null;
+  createdAt: string | null;
+};
+
+export type AgentListQuestionsResult =
+  | {
+      status: "ok";
+      questions: AgentQuestionSummary[];
+      total: number;
+      truncated: boolean;
+      offset?: number;
+      hasMore?: boolean;
+    }
+  | { status: "tag_not_found"; tag: string; availableTags: string[] }
+  | { status: "unavailable"; reason: string };
+
+export type AgentQuestionsWriteItemResult = {
+  index: number;
+  question: string;
+  status: "created" | "duplicate" | "failed";
+  questionId?: string;
+  /** Present on duplicates: the existing row that already carries the text. */
+  existingQuestionId?: string;
+  detail?: string;
+};
+
+// What questions_write returns to the model AND to the result card. The card
+// composes its own copy from these fields — per-item outcomes stay visible
+// even when the batch partially succeeded.
+export type AgentQuestionsWriteResult =
+  | {
+      action: "create";
+      status: "ok" | "partial" | "failed";
+      saved: boolean;
+      createdCount: number;
+      duplicateCount: number;
+      failedCount: number;
+      items: AgentQuestionsWriteItemResult[];
+      /** Labels of tags created (not matched) while writing. */
+      newTags: string[];
+      validationError?: string;
+      displayError?: string;
+    }
+  | {
+      action: "update";
+      status: "ok" | "failed";
+      saved: boolean;
+      questionId?: string;
+      newTags?: string[];
+      detail?: string;
+      validationError?: string;
+      displayError?: string;
+    };
+
 // What suggest_role returns to the result card: which sibling fits the
 // request and the text to prefill in its composer. The card writes nothing
 // — the user reviews the draft and presses send in the target role.
@@ -466,30 +531,52 @@ export const AGENT_CHAT_TERMINAL_TOOLS = [
   // Every today_plan outcome is a settled card (saved / ambiguous / not
   // found / failed) — a follow-up answer would only re-narrate the card.
   "today_plan",
+  // Same settled-card rule as add_job: create/update receipts render
+  // deterministically, and a validation failure must leave the model its
+  // retry step.
+  "questions_write",
   ...AGENT_NESTED_TOOLS,
 ] as const;
 
-// add_job is terminal once it has SETTLED — written, hit a duplicate, or
+// A write tool is terminal once it has SETTLED — written, hit a duplicate, or
 // asked for approval — not merely once it has been called. A call that cannot
 // write skips approval and so fails inside the same step that made it, and
 // hasToolCall would end the turn on the one step the model needs to retry in,
 // leaving the user a red card and no answer.
-export function addJobSettled(step: {
-  toolCalls?: readonly { toolName: string; invalid?: boolean }[];
-  toolResults?: readonly { toolName: string; output?: unknown }[];
-}): boolean {
-  const call = step.toolCalls?.find((c) => c.toolName === "add_job");
+function writeCallSettled(
+  toolName: string,
+  step: {
+    toolCalls?: readonly { toolName: string; invalid?: boolean }[];
+    toolResults?: readonly { toolName: string; output?: unknown }[];
+  },
+): boolean {
+  const call = step.toolCalls?.find((c) => c.toolName === toolName);
   if (!call) return false;
   // A call whose input failed the tool's own schema never reaches execute:
   // the SDK marks it invalid and emits a tool-error, so it produces no
   // tool-result and would otherwise read as a pending approval below. It is
   // the same retryable failure as a validationError, one layer up.
   if (call.invalid) return false;
-  const result = step.toolResults?.find((r) => r.toolName === "add_job");
+  const result = step.toolResults?.find((r) => r.toolName === toolName);
   // No result yet means the call is waiting on the approval card, and nothing
   // more can happen this turn.
   if (!result) return true;
-  return !(result.output as AgentAddJobResult | undefined)?.validationError;
+  return !(result.output as { validationError?: string } | undefined)
+    ?.validationError;
+}
+
+export function addJobSettled(step: {
+  toolCalls?: readonly { toolName: string; invalid?: boolean }[];
+  toolResults?: readonly { toolName: string; output?: unknown }[];
+}): boolean {
+  return writeCallSettled("add_job", step);
+}
+
+export function questionsWriteSettled(step: {
+  toolCalls?: readonly { toolName: string; invalid?: boolean }[];
+  toolResults?: readonly { toolName: string; output?: unknown }[];
+}): boolean {
+  return writeCallSettled("questions_write", step);
 }
 
 // ─── read_webpage ─────────────────────────────────────────────────────────

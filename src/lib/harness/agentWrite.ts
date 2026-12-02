@@ -48,6 +48,7 @@ import {
   executeAddJobWrite,
   executeCanonicalMatchJobWrite,
   executeLegacyMatchJobWrite,
+  executeQuestionsWriteOperation,
   executeTodayPlanWrite,
   isLocalProposalWriteTool,
   localProposalInputHash,
@@ -734,6 +735,38 @@ async function executeLocalAgentWriteTask(
             status: "failed",
             code,
           },
+          taskStatus: HARNESS_TASK_STATUS.FAILED,
+          failureCode: code,
+        });
+      }
+      return;
+    }
+
+    if (toolName === "questions_write") {
+      const result = await executeQuestionsWriteOperation({
+        userId: task.userId,
+        rawInput: validated.data,
+        db,
+      });
+      if (result.status === "ok") {
+        // Duplicates are a settled correct outcome, not an execution failure:
+        // the batch was evaluated honestly even when no new row was needed.
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.SUCCEEDED,
+          outcome: { ...result, tool: "questions_write" },
+          taskStatus: HARNESS_TASK_STATUS.SUCCEEDED,
+          failureCode: null,
+        });
+      } else {
+        const code =
+          result.status === "partial"
+            ? "PARTIAL_QUESTION_WRITE"
+            : result.validationError
+              ? "VALIDATION_FAILED"
+              : "QUESTION_WRITE_FAILED";
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
+          outcome: { ...result, tool: "questions_write", code },
           taskStatus: HARNESS_TASK_STATUS.FAILED,
           failureCode: code,
         });
