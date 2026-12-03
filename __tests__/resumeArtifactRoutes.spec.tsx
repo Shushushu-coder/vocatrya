@@ -111,7 +111,7 @@ it("does not expose foreign version/artifact data", async () => {
   await expect(print()).rejects.toThrow("NEXT_NOT_FOUND");
 });
 
-it("reports missing bytes and does not render drafts", async () => {
+it("reports missing bytes, renders drafts and refuses to persist draft artifacts", async () => {
   const { id } = await (await post()).json();
   const row = await db.resumeArtifact.findUniqueOrThrow({ where: { id } });
   await fs.unlink(resolveResumeArtifactStorageKey(row.storageKey, ctx.uploadsRoot));
@@ -119,8 +119,10 @@ it("reports missing bytes and does not render drafts", async () => {
   expect(missing.status).toBe(404);
   expect(await missing.json()).toMatchObject({ code: "ARTIFACT_BYTES_MISSING" });
   await db.resumeVariantVersion.update({ where: { id: versionId }, data: { status: "DRAFT" } });
-  await expect(print()).rejects.toThrow("NEXT_NOT_FOUND");
+  const draftPage = await print();
+  expect(draftPage.props.children[1].props.versionId).toBe(versionId);
   expect((await post()).status).toBe(400);
+  expect(await post().then((r) => r.json())).toMatchObject({ code: "VERSION_NOT_IMMUTABLE" });
 });
 
 it("renders an owned immutable graph through the shared preview", async () => {

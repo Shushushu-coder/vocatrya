@@ -17,7 +17,7 @@ export default async function ResumePrintPage({ params }: { params: Promise<{ ve
   try {
     await assertResumeV1Readable(prisma);
     version = await new ResumeVariantService(prisma, session.user.id).getVersion(versionId);
-    if (version.status !== "FROZEN" && version.status !== "SUBMITTED") notFound();
+    if (version.status !== "DRAFT" && version.status !== "FROZEN" && version.status !== "SUBMITTED") notFound();
   } catch { notFound(); }
   return (
     <main>

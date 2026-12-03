@@ -14,9 +14,10 @@ import {
   listResumeVariantVersions,
   listSubmittableResumeVersions,
   cloneResumeVersionAsDraft,
-  freezeResumeVersion,
   moveResumeSectionItem,
-  setResumeVersionStatus,
+  saveResumeVersionCheckpoint,
+  restoreResumeSnapshotToWorkingDraft,
+  ensureResumeWorkingDraft,
   deleteResumeVersion,
 } from "@/actions/resumeVariant.actions";
 import { getApplicationTimeline } from "@/actions/application.actions";
@@ -34,6 +35,10 @@ vi.mock("@/actions/resumeVariant.actions", () => ({
   listResumeTargetJobs: vi.fn(async () => ({ success: true, data: [] })),
   setResumeContentHidden: vi.fn(), attachResumeMaterial: vi.fn(), addResumeEvidence: vi.fn(), syncResumeMaterialTitle: vi.fn(), updateResumeLayout: vi.fn(), updateResumeTargetJob: vi.fn(), compareResumeVersions: vi.fn(), createBlankResumeDraft: vi.fn(),
   archiveResumeVariant: vi.fn(),
+  unarchiveResumeVariant: vi.fn(),
+  duplicateResumeVariant: vi.fn(),
+  setDefaultResumeVariant: vi.fn(),
+  clearDefaultResumeVariant: vi.fn(),
   cloneResumeVersionAsDraft: vi.fn(),
   createResumeExpression: vi.fn(),
   createResumeSection: vi.fn(),
@@ -42,9 +47,10 @@ vi.mock("@/actions/resumeVariant.actions", () => ({
   deleteResumeExpression: vi.fn(),
   deleteResumeSection: vi.fn(),
   deleteResumeSectionItem: vi.fn(),
-  freezeResumeVersion: vi.fn(),
   moveResumeSectionItem: vi.fn(),
-  setResumeVersionStatus: vi.fn(),
+  saveResumeVersionCheckpoint: vi.fn(),
+  restoreResumeSnapshotToWorkingDraft: vi.fn(),
+  ensureResumeWorkingDraft: vi.fn(),
   deleteResumeVersion: vi.fn(),
   getResumeVariant: vi.fn(),
   getResumeVariantVersion: vi.fn(),
@@ -80,7 +86,7 @@ const listVersions = vi.mocked(listResumeVariantVersions);
 const getVersion = vi.mocked(getResumeVariantVersion);
 const listMaterials = vi.mocked(listResumeCareerMaterials);
 const listSubmittable = vi.mocked(listSubmittableResumeVersions);
-const freezeVersion = vi.mocked(freezeResumeVersion);
+const saveCheckpoint = vi.mocked(saveResumeVersionCheckpoint);
 const cloneDraft = vi.mocked(cloneResumeVersionAsDraft);
 const getTimeline = vi.mocked(getApplicationTimeline);
 
@@ -114,7 +120,7 @@ describe("Resume Variant V1 product polish UI", () => {
     expect(empty).toHaveTextContent("Create a resume");
     expect(empty).toHaveTextContent("Add sections and career materials");
     expect(empty).toHaveTextContent("Edit resume wording");
-    expect(empty).toHaveTextContent("Preview and freeze a version");
+    expect(empty).toHaveTextContent("Preview, export, or save a snapshot");
     expect(
       within(empty).getByRole("button", { name: "Create resume" }),
     ).toBeInTheDocument();
@@ -134,7 +140,7 @@ describe("Resume Variant V1 product polish UI", () => {
     expect(screen.getByTestId("resume-variant-name-input")).toHaveFocus();
   });
 
-  it("uses freeze confirmation copy instead of permanent-delete wording", async () => {
+  it("saves a labelled snapshot without a freeze confirmation or permanent-delete wording", async () => {
     getVariant.mockResolvedValue({
       success: true,
       data: { name: "Campus", currentVersionId: "ver-1" },
@@ -146,24 +152,20 @@ describe("Resume Variant V1 product polish UI", () => {
       ],
     });
     getVersion.mockResolvedValue({ success: true, data: draftGraph() });
+    saveCheckpoint.mockResolvedValue({ success: true, data: { workingDraftId: "ver-2" } });
 
     render(<ResumeVariantWorkspace variantId="var-1" />);
-    await userEvent.click(await screen.findByRole("button", { name: "Freeze version" }));
+    const label = await screen.findByLabelText("Snapshot label");
+    await userEvent.type(label, "Compress to one page");
+    await userEvent.click(screen.getByRole("button", { name: "Save snapshot" }));
 
-    const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByText("Freeze this version?")).toBeInTheDocument();
-    expect(dialog.textContent).toMatch(/read-only/i);
-    expect(dialog.textContent).toMatch(/draft/i);
-    expect(dialog.textContent).toMatch(/delete this version/i);
-    expect(dialog.textContent).not.toMatch(/permanently delete/i);
-    expect(dialog.textContent).not.toMatch(/removed from the system/i);
-    const confirm = within(dialog).getByRole("button", { name: "Freeze version" });
-    expect(confirm.className).toContain("bg-primary");
-    expect(confirm.className).not.toContain("bg-destructive");
-    expect(freezeVersion).not.toHaveBeenCalled();
+    await waitFor(() => expect(saveCheckpoint).toHaveBeenCalledWith({ versionId: "ver-1", label: "Compress to one page" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Freeze version" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Version status")).not.toBeInTheDocument();
   });
 
-  it("moves an item to another section, changes a frozen status, and hides the preview", async () => {
+  it("moves an item to another section and hides the preview", async () => {
     getVariant.mockResolvedValue({ success: true, data: { name: "Campus", currentVersionId: "ver-1" } });
     listVersions.mockResolvedValue({ success: true, data: [{ id: "ver-1", versionNumber: 1, status: "DRAFT", currentVersion: true }] });
     getVersion.mockResolvedValue({ success: true, data: draftGraph({
@@ -173,13 +175,10 @@ describe("Resume Variant V1 product polish UI", () => {
       ],
     }) });
     vi.mocked(moveResumeSectionItem).mockResolvedValue({ success: true });
-    vi.mocked(setResumeVersionStatus).mockResolvedValue({ success: true });
     const user = userEvent.setup();
     render(<ResumeVariantWorkspace variantId="var-1" />);
     await user.selectOptions(await screen.findByLabelText("Move to section"), "sec-b");
     await waitFor(() => expect(moveResumeSectionItem).toHaveBeenCalledWith({ itemId: "item-1", targetSectionId: "sec-b", beforeItemId: null }));
-    await user.selectOptions(screen.getByLabelText("Version status"), "FROZEN");
-    await waitFor(() => expect(setResumeVersionStatus).toHaveBeenCalledWith({ versionId: "ver-1", status: "FROZEN" }));
     await user.click(screen.getByRole("button", { name: "Hide preview" }));
     expect(screen.queryByTestId("resume-paged-preview")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show preview" }));
@@ -244,7 +243,7 @@ describe("Resume Variant V1 product polish UI", () => {
     // Fail closed: an explicitly requested but unlisted version must surface
     // the safe not-found state instead of silently opening the current version.
     expect(await screen.findByText("Resume variant not found.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to resume variants" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Back to My Resumes" })).toHaveAttribute(
       "href",
       "/dashboard/profile/resumes",
     );
@@ -271,7 +270,7 @@ describe("Resume Variant V1 product polish UI", () => {
     render(<ResumeVariantWorkspace variantId="var-1" />);
     await waitFor(() => expect(getVersion).toHaveBeenCalledWith("ver-2"));
     expect(getVersion).not.toHaveBeenCalledWith("ver-1");
-    expect(await screen.findByRole("button", { name: "Freeze version" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save snapshot" })).toBeInTheDocument();
   });
 
   it("does not expose literal UNLINKED in the workspace UI", async () => {
@@ -482,5 +481,115 @@ describe("Resume Variant V1 product polish UI", () => {
       "href",
       "/dashboard/profile/resumes/var-archived?version=ver-sub",
     );
+  });
+
+  it("keeps the archived filter visible when active list is empty and hides non-restore actions on archived rows", async () => {
+    listVariants
+      .mockResolvedValueOnce({ success: true, data: [] })
+      .mockResolvedValueOnce({
+        success: true,
+        data: [
+          {
+            id: "var-arch",
+            name: "Archived Resume",
+            targetJobOpportunityId: null,
+            targetJobTitle: null,
+            archivedAt: "2026-12-01T00:00:00.000Z",
+            isDefault: false,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            currentVersion: { id: "ver-1", versionNumber: 1, status: "FROZEN" },
+          },
+        ],
+      });
+
+    const user = userEvent.setup();
+    render(<ResumeVariantList />);
+    const toggle = await screen.findByLabelText(/Show archived/);
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByTestId("resume-variant-empty-state")).toBeInTheDocument();
+
+    await user.click(toggle);
+    await waitFor(() => expect(listVariants).toHaveBeenLastCalledWith({ includeArchived: true }));
+    expect(await screen.findByText("Archived Resume")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Unarchive" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Duplicate resume" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Set as default resume" })).not.toBeInTheDocument();
+  });
+
+  it("offers Continue editing on legacy frozen current versions, shows snapshot return banner, and hides restore when archived", async () => {
+    const user = userEvent.setup();
+
+    getVariant.mockResolvedValue({
+      success: true,
+      data: { name: "Legacy", currentVersionId: "ver-frozen" },
+    });
+    listVersions.mockResolvedValue({
+      success: true,
+      data: [{ id: "ver-frozen", versionNumber: 1, status: "FROZEN", currentVersion: true }],
+    });
+    getVersion.mockResolvedValue({
+      success: true,
+      data: draftGraph({ id: "ver-frozen", status: "FROZEN" }),
+    });
+    vi.mocked(ensureResumeWorkingDraft).mockResolvedValue({ success: true, data: { id: "ver-draft" } });
+
+    const { unmount } = render(<ResumeVariantWorkspace variantId="var-1" />);
+    const continueBtn = await screen.findByRole("button", { name: "Continue editing" });
+    expect(screen.queryByRole("button", { name: "Restore to working draft" })).not.toBeInTheDocument();
+    await user.click(continueBtn);
+    await waitFor(() => expect(ensureResumeWorkingDraft).toHaveBeenCalledWith("var-1"));
+    unmount();
+
+    vi.clearAllMocks();
+    listMaterials.mockResolvedValue({ success: true, data: [] });
+    getVariant.mockResolvedValue({
+      success: true,
+      data: { name: "Campus", currentVersionId: "ver-2" },
+    });
+    listVersions.mockResolvedValue({
+      success: true,
+      data: [
+        { id: "ver-1", versionNumber: 1, status: "FROZEN", currentVersion: false },
+        { id: "ver-2", versionNumber: 2, status: "DRAFT", currentVersion: true },
+      ],
+    });
+    getVersion
+      .mockResolvedValueOnce({ success: true, data: draftGraph({ id: "ver-1", versionNumber: 1, status: "FROZEN" }) })
+      .mockResolvedValueOnce({ success: true, data: draftGraph({ id: "ver-2", versionNumber: 2, status: "DRAFT" }) });
+
+    const second = render(<ResumeVariantWorkspace variantId="var-1" initialVersionId="ver-1" />);
+    const banner = await screen.findByTestId("historical-snapshot-banner");
+    expect(banner).toHaveTextContent("Viewing historical snapshot v1 (read-only)");
+    expect(screen.getByRole("button", { name: "Restore to working draft" })).toBeInTheDocument();
+    await user.click(within(banner).getByRole("button", { name: "Return to working draft" }));
+    await waitFor(() => expect(getVersion).toHaveBeenCalledWith("ver-2"));
+    second.unmount();
+
+    vi.clearAllMocks();
+    listMaterials.mockResolvedValue({ success: true, data: [] });
+    getVariant.mockResolvedValue({
+      success: true,
+      data: { name: "Archived", currentVersionId: "ver-1" },
+    });
+    listVersions.mockResolvedValue({
+      success: true,
+      data: [{ id: "ver-1", versionNumber: 1, status: "FROZEN", currentVersion: true }],
+    });
+    getVersion.mockResolvedValue({
+      success: true,
+      data: draftGraph({
+        id: "ver-1",
+        status: "FROZEN",
+        resumeVariant: { id: "var-1", name: "Archived", archivedAt: "2026-12-01T00:00:00.000Z" },
+      }),
+    });
+
+    render(<ResumeVariantWorkspace variantId="var-1" />);
+    expect(await screen.findByText(/Read-only/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue editing" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore to working draft" })).not.toBeInTheDocument();
   });
 });

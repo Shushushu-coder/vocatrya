@@ -59,11 +59,11 @@ function optionalId(value: unknown): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-export async function listResumeVariants(): Promise<ActionResult> {
+export async function listResumeVariants(input?: { includeArchived?: boolean }): Promise<ActionResult> {
   try {
     const user = await requireUser();
     await assertResumeV1Readable(prisma as never);
-    const data = await variantsFor(user.id).listVariants();
+    const data = await variantsFor(user.id).listVariants({ includeArchived: input?.includeArchived === true });
     return { success: true, data };
   } catch (error) {
     return handleError(error, "Failed to list resume variants.");
@@ -84,6 +84,7 @@ export async function getResumeVariant(variantId: string): Promise<ActionResult>
 export async function createResumeVariant(input: {
   name: string;
   targetJobOpportunityId?: string | null;
+  seedDefaultSections?: boolean;
 }): Promise<ActionResult> {
   try {
     const user = await requireUser();
@@ -96,6 +97,7 @@ export async function createResumeVariant(input: {
     const data = await variantsFor(user.id).createVariant({
       name,
       targetJobOpportunityId: optionalId(input?.targetJobOpportunityId),
+      seedDefaultSections: input?.seedDefaultSections === true,
       headerSnapshot: buildResumeHeaderSnapshot(
         profile
           ? {
@@ -147,6 +149,63 @@ export async function archiveResumeVariant(variantId: string): Promise<ActionRes
     return { success: true, data };
   } catch (error) {
     return handleError(error, "Failed to archive resume variant.");
+  }
+}
+
+export async function unarchiveResumeVariant(variantId: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).unarchiveVariant(requireId(variantId, "VARIANT_NOT_FOUND"));
+    revalidatePath(LIST_PATH);
+    revalidatePath(workspacePath(data.id));
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to restore resume variant.");
+  }
+}
+
+export async function setDefaultResumeVariant(variantId: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).setDefaultVariant(requireId(variantId, "VARIANT_NOT_FOUND"));
+    revalidatePath(LIST_PATH);
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to set default resume.");
+  }
+}
+
+export async function clearDefaultResumeVariant(): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).clearDefaultVariant();
+    revalidatePath(LIST_PATH);
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to clear default resume.");
+  }
+}
+
+export async function duplicateResumeVariant(input: {
+  sourceVariantId: string;
+  name: string;
+  targetJobOpportunityId?: string | null;
+}): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).duplicateVariant({
+      sourceVariantId: requireId(input?.sourceVariantId, "VARIANT_NOT_FOUND"),
+      name: requireId(input?.name, "VARIANT_NAME_REQUIRED"),
+      targetJobOpportunityId: input?.targetJobOpportunityId === undefined ? undefined : optionalId(input.targetJobOpportunityId),
+    });
+    revalidatePath(LIST_PATH);
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to duplicate resume variant.");
   }
 }
 
@@ -236,6 +295,44 @@ export async function cloneResumeVersionAsDraft(
     return { success: true, data };
   } catch (error) {
     return handleError(error, "Failed to clone resume version.");
+  }
+}
+
+export async function ensureResumeWorkingDraft(variantId: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).ensureWorkingDraft(requireId(variantId, "VARIANT_NOT_FOUND"));
+    revalidatePath(workspacePath(requireId(variantId, "VARIANT_NOT_FOUND")));
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to continue the working draft.");
+  }
+}
+
+export async function saveResumeVersionCheckpoint(input: { versionId: string; label?: string | null }): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const versionId = requireId(input?.versionId, "VERSION_NOT_FOUND");
+    const data = await variantsFor(user.id).saveVersionCheckpoint(versionId, input?.label ?? null);
+    const version = await variantsFor(user.id).getVersion(versionId);
+    revalidatePath(workspacePath(version.resumeVariant.id));
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to save resume snapshot.");
+  }
+}
+
+export async function restoreResumeSnapshotToWorkingDraft(versionId: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).restoreSnapshotToWorkingDraft(requireId(versionId, "VERSION_NOT_FOUND"));
+    revalidatePath(workspacePath(data.resumeVariantId));
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to restore resume snapshot.");
   }
 }
 

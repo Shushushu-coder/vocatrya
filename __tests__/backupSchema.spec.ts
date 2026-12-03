@@ -16,7 +16,7 @@ const validManifest = {
 
 describe("manifest schema", () => {
   it("pins new backups at format version 15", () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(15);
+    expect(BACKUP_FORMAT_VERSION).toBe(16);
   });
 
   it("accepts a well-formed v3 manifest", () => {
@@ -58,7 +58,7 @@ describe("data schema", () => {
     expect(parsed._JobToTag).toEqual([]);
     expect(parsed._QuestionToTag).toEqual([]);
     expect(parsed.jobStatuses).toEqual([]);
-    expect(parsed.user).toEqual({ defaultResumeId: null });
+    expect(parsed.user).toEqual({ defaultResumeId: null, defaultResumeVariantId: null });
   });
 
   it("coerces ISO date strings back to Date objects", () => {

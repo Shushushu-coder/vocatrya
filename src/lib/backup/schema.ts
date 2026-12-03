@@ -12,8 +12,8 @@ export class BackupError extends Error {
   }
 }
 
-export const BACKUP_FORMAT_VERSION = 15;
-export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+export const BACKUP_FORMAT_VERSION = 16;
+export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const;
 export type SupportedBackupFormatVersion =
   (typeof SUPPORTED_BACKUP_FORMAT_VERSIONS)[number];
 
@@ -36,6 +36,7 @@ export const ManifestSchema = z.object({
     z.literal(13),
     z.literal(14),
     z.literal(15),
+    z.literal(16),
   ]),
   appVersion: z.string(),
   appName: z.string().optional(),
@@ -1032,6 +1033,7 @@ const ResumeVariantVersion = z.object({
   createdVia: str,
   createdAt: dt,
   frozenAt: optDt,
+  label: optStr.optional().default(null),
   managedAiProvenance: managedAiProvenance.optional(),
   resolvedConnectionId: optId.optional(),
   resolvedModel: optStr.optional(),
@@ -1054,6 +1056,7 @@ const ResumeVariantSectionItem = z.object({
   resumeVariantSectionId: id,
   careerMaterialItemId: optId,
   materialTitleSnapshot: optStr.optional().default(null),
+  itemMetaSnapshot: optStr.optional().default(null),
   itemKind: str,
   sortOrder: int,
 });
@@ -1616,7 +1619,9 @@ export const BackupDataSchema = z.object({
   jobStatuses: group(z.object({ label: str, value: str })),
 
   // The only User field that travels; applied after Resume rows exist.
-  user: z.object({ defaultResumeId: optId }).default({ defaultResumeId: null }),
+  user: z
+    .object({ defaultResumeId: optId, defaultResumeVariantId: optId.optional() })
+    .default({ defaultResumeId: null, defaultResumeVariantId: null }),
 });
 
 export type BackupData = z.infer<typeof BackupDataSchema>;

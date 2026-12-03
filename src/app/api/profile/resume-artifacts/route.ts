@@ -33,7 +33,21 @@ export async function POST(req: NextRequest) {
         } finally { reader.releaseLock(); }
         if (!empty) return NextResponse.json({ error: "DOCX must be generated on the server" }, { status: 400 });
       }
-      const artifact = await new ResumeArtifactService(prisma, session.user.id).createDocxExport(versionId);
+      const service = new ResumeArtifactService(prisma, session.user.id);
+      if (req.nextUrl.searchParams.get("ephemeral") === "1") {
+        const exported = await service.createEphemeralDocxExport(versionId);
+        const fallback = exported.fileName.replace(/[^\x20-\x7e]|["\\]/g, "_");
+        const encoded = encodeURIComponent(exported.fileName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+        return new NextResponse(new Uint8Array(exported.bytes), {
+          headers: {
+            "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "Content-Disposition": `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`,
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      const artifact = await service.createDocxExport(versionId);
       return NextResponse.json(resumeArtifactDTO(artifact), { status: 201 });
     }
     if (format && format !== "PDF") return NextResponse.json({ error: "Unsupported format" }, { status: 400 });
@@ -61,7 +75,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(resumeArtifactDTO(artifact), { status: 201 });
   } catch (error) {
     if (error instanceof CareerRuntimeError) {
-      const status = error.code.includes("NOT_ENABLED") ? 403 : error.code === "VERSION_NOT_FOUND" ? 404 : error.code === "PDF_TOO_LARGE" ? 413 : 400;
+      const status = error.code.includes("NOT_ENABLED")
+        ? 403
+        : error.code === "VERSION_NOT_FOUND"
+          ? 404
+          : error.code === "PDF_TOO_LARGE" || error.code === "DOCX_TOO_LARGE"
+            ? 413
+            : 400;
       return NextResponse.json({ error: error.message, code: error.code }, { status });
     }
     return NextResponse.json({ error: "Failed to save resume PDF" }, { status: 500 });

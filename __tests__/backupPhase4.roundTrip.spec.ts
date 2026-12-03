@@ -232,8 +232,10 @@ async function seedPhase4Graph() {
       layoutConfig: LAYOUT,
       createdVia: "USER",
       frozenAt: new Date("2026-02-01T00:00:00.000Z"),
+      label: "Compress to one page",
     },
   });
+  await prisma.user.update({ where: { id: userId }, data: { defaultResumeVariantId: variant.id } });
   await prisma.resumeVariant.update({
     where: { id: variant.id },
     data: {
@@ -255,6 +257,7 @@ async function seedPhase4Graph() {
       resumeVariantSectionId: section.id,
       careerMaterialItemId: material.id,
       materialTitleSnapshot: "Captured historical title",
+      itemMetaSnapshot: JSON.stringify({ startDate: "2025-06", endDate: "2025-09", location: "Shanghai" }),
       itemKind: "EMPLOYMENT",
       sortOrder: 0,
     },
@@ -566,14 +569,14 @@ describe("Phase 4 v2 backup / restore round-trip", () => {
     expect(variant.currentVersionId).toBe(variant.currentVersion?.id);
     expect(variant.versions).toHaveLength(2);
     const current = variant.currentVersion!;
-    expect(
-      (
-        await prisma.resumeVariantSectionItem.findFirstOrThrow({
-          where: { section: { resumeVariantVersionId: current.id } },
-        })
-      ).materialTitleSnapshot,
-    ).toBe("Captured historical title");
+    const restoredItem = await prisma.resumeVariantSectionItem.findFirstOrThrow({
+      where: { section: { resumeVariantVersionId: current.id } },
+    });
+    expect(restoredItem.materialTitleSnapshot).toBe("Captured historical title");
+    expect(restoredItem.itemMetaSnapshot).toBe(JSON.stringify({ startDate: "2025-06", endDate: "2025-09", location: "Shanghai" }));
     expect(current.status).toBe("FROZEN");
+    expect(current.label).toBe("Compress to one page");
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).defaultResumeVariantId).toBe(variant.id);
     expect(current.layoutConfig).toBe(LAYOUT);
     expect(current.headerSnapshot).toBe(HEADER);
     expect(current.parentVersionId).toBe(variant.versions[0].id);

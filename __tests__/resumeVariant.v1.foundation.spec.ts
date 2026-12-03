@@ -1,6 +1,8 @@
 // @vitest-environment node
 import fs from "node:fs";
+import path from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { resolveResumeArtifactStorageKey } from "@/lib/career/resumeArtifactService";
 import {
   AB_MIGRATION_STATUS,
   AB_RUNTIME_FEATURE_ENV,
@@ -163,7 +165,7 @@ describe("Resume Variant V1 list/rename/archive/versions", () => {
 
     const archived = await service.archiveVariant(variant.id);
     expect(archived.archivedAt).not.toBeNull();
-    expect(await prisma.resumeVariantVersion.count({ where: { resumeVariantId: variant.id } })).toBe(1);
+    expect(await prisma.resumeVariantVersion.count({ where: { resumeVariantId: variant.id } })).toBe(2);
     expect(
       (await prisma.applicationAttempt.findUniqueOrThrow({ where: { id: attempt.id } }))
         .submittedResumeVersionId,
@@ -171,7 +173,9 @@ describe("Resume Variant V1 list/rename/archive/versions", () => {
     expect(await service.listVariants()).toEqual([]);
     const versions = await service.listVariantVersions(variant.id);
     expect(versions[0]?.id).toBe(versionId);
-    expect(versions[0]?.currentVersion).toBe(true);
+    expect(versions[0]?.currentVersion).toBe(false);
+    expect(versions[1]?.status).toBe(RESUME_VERSION_STATUS.DRAFT);
+    expect(versions[1]?.currentVersion).toBe(true);
   });
 
   it("createBlankDraft rejects an editable current draft and allocates after freeze", async () => {
@@ -518,6 +522,182 @@ describe("Resume Variant V1 ownership and immutability", () => {
   });
 });
 
+describe("Resume Workspace V2 lifecycle", () => {
+  it("seeds the four standard sections for a new blank resume", async () => {
+    const service = variants();
+    const variant = await service.createVariant({ name: "Campus", seedDefaultSections: true });
+    const graph = await service.getVersion(variant.currentVersionId!);
+    expect(graph.sections.map((section) => section.systemKind)).toEqual([
+      "EDUCATION",
+      "EXPERIENCE",
+      "PROJECTS",
+      "SKILLS",
+    ]);
+    expect(graph.sections.map((section) => section.title)).toEqual([
+      "教育经历",
+      "实习经历",
+      "项目经历",
+      "专业技能",
+    ]);
+  });
+
+  it("saves a labelled snapshot, continues an editable draft, and rejects an unchanged checkpoint", async () => {
+    const { service, variant, versionId } = await seedGraph();
+    const result = await service.saveVersionCheckpoint(versionId, "压缩到一页");
+
+    const snapshot = await prisma.resumeVariantVersion.findUniqueOrThrow({ where: { id: versionId } });
+    expect(snapshot.status).toBe(RESUME_VERSION_STATUS.FROZEN);
+    expect(snapshot.label).toBe("压缩到一页");
+    expect(snapshot.frozenAt).not.toBeNull();
+    expect(result.workingDraftId).not.toBe(versionId);
+
+    const owner = await prisma.resumeVariant.findUniqueOrThrow({ where: { id: variant.id } });
+    expect(owner.currentVersionId).toBe(result.workingDraftId);
+    const working = await prisma.resumeVariantVersion.findUniqueOrThrow({ where: { id: result.workingDraftId } });
+    expect(working.status).toBe(RESUME_VERSION_STATUS.DRAFT);
+    expect(working.parentVersionId).toBe(versionId);
+    expect(working.versionNumber).toBe(snapshot.versionNumber + 1);
+
+    await expect(service.saveVersionCheckpoint(result.workingDraftId, "无变化")).rejects.toMatchObject({
+      code: "VERSION_SNAPSHOT_EMPTY",
+    });
+    const workingGraph = await service.getVersion(result.workingDraftId);
+    await service.updateSection({ sectionId: workingGraph.sections[0]!.id, title: "Edited working draft" });
+    await expect(service.createSection({ versionId, title: "Snapshot mutation" })).rejects.toMatchObject({
+      code: "VERSION_IMMUTABLE",
+    });
+  });
+
+  it("restores a snapshot into the current working draft without unfreezing the snapshot", async () => {
+    const { service, versionId } = await seedGraph();
+    const checkpoint = await service.saveVersionCheckpoint(versionId, "Baseline");
+    const workingGraph = await service.getVersion(checkpoint.workingDraftId);
+    const workingExpression = workingGraph.sections[0]!.items[0]!.expressions[0]!;
+    await service.updateExpression({ expressionId: workingExpression.id, content: "Changed after snapshot" });
+
+    const restored = await service.restoreSnapshotToWorkingDraft(versionId);
+    expect(restored.workingDraftId).toBe(checkpoint.workingDraftId);
+    const restoredGraph = await service.getVersion(checkpoint.workingDraftId);
+    expect(restoredGraph.sections[0]!.items[0]!.expressions[0]!.content).toBe("Shipped compilers.");
+    const snapshot = await prisma.resumeVariantVersion.findUniqueOrThrow({ where: { id: versionId } });
+    expect(snapshot.status).toBe(RESUME_VERSION_STATUS.FROZEN);
+  });
+
+  it("ensures exactly one current editable draft for legacy frozen current versions", async () => {
+    const service = variants();
+    const variant = await service.createVariant({ name: "General" });
+    const frozen = await service.freeze(variant.currentVersionId!);
+    expect(frozen.status).toBe(RESUME_VERSION_STATUS.FROZEN);
+
+    const draft = await service.ensureWorkingDraft(variant.id);
+    expect(draft.id).not.toBe(frozen.id);
+    expect(draft.status).toBe(RESUME_VERSION_STATUS.DRAFT);
+    expect(draft.parentVersionId).toBe(frozen.id);
+    expect((await service.ensureWorkingDraft(variant.id)).id).toBe(draft.id);
+    await expect(service.updateHeaderSnapshot(frozen.id, { fullName: "Nope" })).rejects.toMatchObject({
+      code: "VERSION_IMMUTABLE",
+    });
+    await service.updateHeaderSnapshot(draft.id, { fullName: "Editable" });
+  });
+
+  it("makes a displaced non-current draft read-only", async () => {
+    const service = variants();
+    const variant = await service.createVariant({ name: "General" });
+    const originalDraftId = variant.currentVersionId!;
+    const clone = await service.cloneAsDraft(originalDraftId);
+    expect((await prisma.resumeVariant.findUniqueOrThrow({ where: { id: variant.id } })).currentVersionId).toBe(clone.id);
+    await expect(service.updateHeaderSnapshot(originalDraftId, { fullName: "Old" })).rejects.toMatchObject({
+      code: "VERSION_IMMUTABLE",
+    });
+    await service.updateHeaderSnapshot(clone.id, { fullName: "Current" });
+  });
+
+  it("duplicates a variant as an independent v1 draft and manages default/archive lifecycle", async () => {
+    const { service, variant } = await seedGraph();
+    await service.setDefaultVariant(variant.id);
+    expect((await service.listVariants()).find((row) => row.id === variant.id)?.isDefault).toBe(true);
+
+    const copy = await service.duplicateVariant({ sourceVariantId: variant.id, name: "Campus copy" });
+    expect(copy.id).not.toBe(variant.id);
+    expect(copy.currentVersion?.status).toBe(RESUME_VERSION_STATUS.DRAFT);
+    expect(copy.currentVersion?.versionNumber).toBe(1);
+    const copyGraph = await service.getVersion(copy.currentVersionId!);
+    expect(copyGraph.sections[0]!.items[0]!.expressions[0]!.content).toBe("Shipped compilers.");
+    expect((await prisma.resumeVariant.findUniqueOrThrow({ where: { id: variant.id } })).currentVersionId).toBe(variant.currentVersionId);
+
+    await service.archiveVariant(variant.id);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).defaultResumeVariantId).toBeNull();
+    expect((await service.listVariants()).some((row) => row.id === variant.id)).toBe(false);
+    expect((await service.listVariants({ includeArchived: true })).find((row) => row.id === variant.id)?.archivedAt).not.toBeNull();
+    await service.unarchiveVariant(variant.id);
+    expect((await service.listVariants()).some((row) => row.id === variant.id)).toBe(true);
+  });
+
+  it("clears unreferenced draft artifacts and bytes on setHidden", async () => {
+    const uploadsRoot = path.join(ctx.dir, "uploads-hidden");
+    const service = new ResumeVariantService(prisma, userId, FEATURE_ON, uploadsRoot);
+    const created = await service.createVariant({ name: "WithArtifact" });
+    const versionId = created.currentVersionId!;
+    const section = await service.createSection({ versionId, title: "Experience" });
+
+    const storageKey = "resume-artifacts/stale-hidden-test/resume.pdf";
+    const diskPath = resolveResumeArtifactStorageKey(storageKey, uploadsRoot);
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    fs.writeFileSync(diskPath, "%PDF-stale");
+    await prisma.resumeArtifact.create({
+      data: {
+        resumeVariantVersionId: versionId,
+        kind: "EXPORT",
+        format: "PDF",
+        fileName: "resume.pdf",
+        storageKey,
+        byteSize: 10,
+        sha256: "stale-sha",
+      },
+    });
+
+    await service.setHidden("section", section.id, true);
+    expect(await prisma.resumeArtifact.count({ where: { resumeVariantVersionId: versionId } })).toBe(0);
+    expect(fs.existsSync(diskPath)).toBe(false);
+  });
+
+  it("preserves existing label, rejects archived variants, and clears stale artifacts on submit auto-snapshot", async () => {
+    const { service, variant, versionId } = await seedGraph();
+    await prisma.resumeVariantVersion.update({
+      where: { id: versionId },
+      data: { label: "Custom label" },
+    });
+    await prisma.resumeArtifact.create({
+      data: {
+        resumeVariantVersionId: versionId,
+        kind: "EXPORT",
+        format: "PDF",
+        fileName: "stale.pdf",
+        storageKey: "resume-artifacts/stale-submit-test/stale.pdf",
+        byteSize: 10,
+        sha256: "stale-submit-sha",
+      },
+    });
+
+    await prisma.$transaction((tx) =>
+      service.markSubmittedWithAutoSnapshotInTransaction(tx, versionId, "投递：Acme · Staff Engineer"),
+    );
+    const submitted = await prisma.resumeVariantVersion.findUniqueOrThrow({ where: { id: versionId } });
+    expect(submitted.status).toBe(RESUME_VERSION_STATUS.SUBMITTED);
+    expect(submitted.label).toBe("Custom label");
+    expect(await prisma.resumeArtifact.count({ where: { resumeVariantVersionId: versionId } })).toBe(0);
+
+    const archivedVariant = await service.createVariant({ name: "ArchivedForSubmit" });
+    await service.archiveVariant(archivedVariant.id);
+    await expect(
+      prisma.$transaction((tx) =>
+        service.markSubmittedWithAutoSnapshotInTransaction(tx, archivedVariant.currentVersionId!, "Should fail"),
+      ),
+    ).rejects.toMatchObject({ code: "VARIANT_ARCHIVED" });
+    expect(variant.id).toBeTruthy();
+  });
+});
+
 describe("Resume Variant V1 header snapshot", () => {
   it("copies only the allowlisted CandidateProfile fields", async () => {
     await prisma.candidateProfile.create({
@@ -635,6 +815,14 @@ describe("Resume Variant V1 submit binding", () => {
       where: { id: versionId },
     });
     expect(version.status).toBe(RESUME_VERSION_STATUS.SUBMITTED);
+    expect(version.label).toBe("投递：Acme · Staff Engineer");
+    const variantAfterSubmit = await prisma.resumeVariant.findUniqueOrThrow({ where: { id: variant.id } });
+    expect(variantAfterSubmit.currentVersionId).not.toBe(versionId);
+    const continuedDraft = await prisma.resumeVariantVersion.findUniqueOrThrow({
+      where: { id: variantAfterSubmit.currentVersionId! },
+    });
+    expect(continuedDraft.status).toBe(RESUME_VERSION_STATUS.DRAFT);
+    expect(continuedDraft.parentVersionId).toBe(versionId);
 
     const next = await service.cloneAsDraft(versionId);
     await expect(

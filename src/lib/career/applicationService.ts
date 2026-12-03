@@ -155,7 +155,7 @@ export class ApplicationService {
     else await assertResumeV1Writable(tx, this.env);
     const attempt = await tx.applicationAttempt.findUniqueOrThrow({
       where: { id: input.attemptId },
-      include: { jobOpportunity: { select: { archivedAt: true } } },
+      include: { jobOpportunity: { select: { archivedAt: true, title: true, company: { select: { label: true } } } } },
     });
     this.assertOpportunityWritable(attempt.jobOpportunity);
     const firstSubmission = initial && attempt.currentStageCategory === ATTEMPT_STAGE.DRAFT &&
@@ -224,7 +224,9 @@ export class ApplicationService {
       // retains its existing state, including archive state and unknown dates.
       const version = await tx.resumeVariantVersion.findUniqueOrThrow({ where: { id: nextVersionId } });
       if (version.status !== "SUBMITTED") {
-        await new ResumeVariantService(this.db, this.userId, this.env).markSubmittedInTransaction(tx, nextVersionId);
+        const company = attempt.jobOpportunity.company?.label ?? "";
+        const label = company ? `投递：${company} · ${attempt.jobOpportunity.title}` : `投递：${attempt.jobOpportunity.title}`;
+        await new ResumeVariantService(this.db, this.userId, this.env).markSubmittedWithAutoSnapshotInTransaction(tx, nextVersionId, label);
       }
     }
     if (!firstSubmission && nextVersionId === attempt.submittedResumeVersionId &&

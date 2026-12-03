@@ -72,7 +72,7 @@ export async function collectBackupData(
     ...reads,
     db.user.findUnique({
       where: { id: userId },
-      select: { defaultResumeId: true },
+      select: { defaultResumeId: true, defaultResumeVariantId: true },
     }),
     db.jobStatus.findMany({
       where: { jobs: { some: { userId } } },
@@ -82,7 +82,7 @@ export async function collectBackupData(
 
   const batchResults = (await db.$transaction(batch as never)) as unknown as unknown[];
   const results = batchResults.slice(0, models.length) as Row[][];
-  const userRow = batchResults[models.length] as { defaultResumeId: string | null } | null;
+  const userRow = batchResults[models.length] as { defaultResumeId: string | null; defaultResumeVariantId?: string | null } | null;
   const statuses = batchResults[models.length + 1] as { label: string; value: string }[];
 
   const raw: Record<string, unknown> = {};
@@ -160,7 +160,10 @@ export async function collectBackupData(
     `${a.questionId}${a.tagId}`.localeCompare(`${b.questionId}${b.tagId}`),
   );
   raw.jobStatuses = statuses;
-  raw.user = { defaultResumeId: userRow?.defaultResumeId ?? null };
+  raw.user = {
+    defaultResumeId: userRow?.defaultResumeId ?? null,
+    defaultResumeVariantId: userRow?.defaultResumeVariantId ?? null,
+  };
 
   return BackupDataSchema.parse(raw);
 }

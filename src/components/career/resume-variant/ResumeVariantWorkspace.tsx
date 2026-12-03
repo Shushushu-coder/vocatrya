@@ -13,7 +13,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  cloneResumeVersionAsDraft,
   createResumeExpression,
   createResumeSection,
   createResumeSectionItem,
@@ -21,7 +20,6 @@ import {
   deleteResumeSection,
   deleteResumeSectionItem,
   deleteResumeVersion,
-  freezeResumeVersion,
   moveResumeSectionItem,
   getResumeVariant,
   getResumeVariantVersion,
@@ -31,7 +29,6 @@ import {
   reorderResumeSectionItems,
   reorderResumeSections,
   replaceResumeExpressionEvidence,
-  setResumeVersionStatus,
   updateResumeExpression,
   updateResumeHeaderSnapshot,
   updateResumeSection,
@@ -49,7 +46,7 @@ import { ResumePreviewPane } from "./ResumePreviewPane";
 import { ResumeBuilderDnd, BuilderSortable, BuilderSortableGroup, ResumeMaterialLibrary, type BuilderDrop, type LibraryDrag } from "./ResumeBuilderDnd";
 import { parseResumeLayoutConfig } from "@/lib/career/resumeLayoutConfig";
 import type { ResumeDiffChange } from "@/lib/career/resumeVersionDiff";
-import { setResumeContentHidden, attachResumeMaterial, addResumeEvidence, syncResumeMaterialTitle, updateResumeLayout, listResumeTargetJobs, updateResumeTargetJob, compareResumeVersions, createBlankResumeDraft } from "@/actions/resumeVariant.actions";
+import { setResumeContentHidden, attachResumeMaterial, addResumeEvidence, syncResumeMaterialTitle, updateResumeLayout, listResumeTargetJobs, updateResumeTargetJob, compareResumeVersions, ensureResumeWorkingDraft, saveResumeVersionCheckpoint, restoreResumeSnapshotToWorkingDraft } from "@/actions/resumeVariant.actions";
 import { ResumeExportControl } from "./ResumeExportControl";
 
 const MATERIAL_TYPE_ORDER = [
@@ -72,6 +69,7 @@ type VersionSummary = {
   versionNumber: number;
   status: string;
   currentVersion: boolean;
+  label?: string | null;
 };
 
 type ExpressionRow = {
@@ -115,6 +113,7 @@ type SectionRow = {
 type VersionGraph = {
   layoutConfig: string | null;
   id: string;
+  versionNumber?: number;
   status: string;
   headerSnapshot: string | null;
   resumeVariant: { id: string; name: string; archivedAt: string | Date | null };
@@ -160,6 +159,7 @@ export function ResumeVariantWorkspace({
   const headerDirty = useRef(false);
   const headerRevision = useRef(0);
   const [exportBusy, setExportBusy] = useState(false);
+  const [snapshotLabel, setSnapshotLabel] = useState("");
   const loadedVersion = useRef<string | null>(null);
   const loadSequence = useRef(0);
   const [liveExpressions, setLiveExpressions] = useState<Record<string, string>>({});
@@ -186,11 +186,12 @@ export function ResumeVariantWorkspace({
   const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<string[]>([]);
   const [expressionDrafts, setExpressionDrafts] = useState<Record<string, string>>({});
   const [confirm, setConfirm] = useState<{
-    kind: "section" | "item" | "freeze" | "version";
+    kind: "section" | "item" | "restore" | "version";
     id: string;
   } | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
+  const pendingSaves = useRef(new Set<Promise<boolean>>());
 
   const load = useCallback(
     async (preferredVersionId?: string) => {
@@ -299,21 +300,32 @@ export function ResumeVariantWorkspace({
   // announce="status" routes success to the quiet shell indicator instead of a
   // toast — used by implicit saves (blur edits, reorders). Create/delete/
   // freeze and explicit Save buttons keep announcing via toast.
-  const run = async (
+  const waitForPendingSaves = async () => {
+    while (pendingSaves.current.size > 0) {
+      await Promise.allSettled([...pendingSaves.current]);
+    }
+  };
+
+  const run = (
     result: Promise<{ success: boolean; message?: string }>,
     ok: string,
     announce: "toast" | "status" = "status",
-  ) => {
-    const seq = saveStatus.begin();
-    const resolved = await result;
-    if (!resolved.success) {
-      saveStatus.finish(seq, false);
-      toastError(resolved.message || t("resumeVariants.saveFailed"), undefined, { sticky: true });
-      return false;
-    }
-    saveStatus.finish(seq, true);
-    if (announce === "toast") toastSuccess(ok);
-    return true;
+  ): Promise<boolean> => {
+    const task = (async () => {
+      const seq = saveStatus.begin();
+      const resolved = await result;
+      if (!resolved.success) {
+        saveStatus.finish(seq, false);
+        toastError(resolved.message || t("resumeVariants.saveFailed"), undefined, { sticky: true });
+        return false;
+      }
+      saveStatus.finish(seq, true);
+      if (announce === "toast") toastSuccess(ok);
+      return true;
+    })();
+    pendingSaves.current.add(task);
+    void task.finally(() => pendingSaves.current.delete(task));
+    return task;
   };
 
   const reloadSelected = async (versionId = selectedVersionId) => {
@@ -341,6 +353,7 @@ export function ResumeVariantWorkspace({
 
   const flushDraft = async (): Promise<boolean> => {
     if (!version || !editable) return true;
+    await waitForPendingSaves();
     if (headerDirty.current) {
       if (!(await run(updateResumeHeaderSnapshot({ versionId: version.id, ...headerForm, links: headerForm.links.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) }), t("resumeVariants.saveSuccess")))) return false;
       headerDirty.current = false;
@@ -361,6 +374,7 @@ export function ResumeVariantWorkspace({
         }
       }
     }
+    await waitForPendingSaves();
     await reloadSelected(version.id);
     return true;
   };
@@ -422,12 +436,42 @@ export function ResumeVariantWorkspace({
     } else if (confirm.kind === "version") {
       const ok = await run(deleteResumeVersion(confirm.id), t("resumeVariants.deleteVersionSuccess"), "toast");
       if (ok) await load();
-    } else {
-      if (!(await flushDraft())) return;
-      const ok = await run(freezeResumeVersion(confirm.id), t("resumeVariants.freezeSuccess"), "toast");
-      if (ok) await reloadSelected(confirm.id);
+    } else if (confirm.kind === "restore") {
+      const ok = await run(restoreResumeSnapshotToWorkingDraft(confirm.id), t("resumeVariants.restoreSnapshotSuccess"), "toast");
+      if (ok) await load();
     }
     setConfirm(null);
+  };
+
+  const saveSnapshot = async () => {
+    if (!version || !editable) return;
+    if (!(await flushDraft())) return;
+    const seq = saveStatus.begin();
+    const result = await saveResumeVersionCheckpoint({ versionId: version.id, label: snapshotLabel || null });
+    if (!result.success) {
+      saveStatus.finish(seq, false);
+      toastError(result.message || t("resumeVariants.saveFailed"), undefined, { sticky: true });
+      return;
+    }
+    saveStatus.finish(seq, true);
+    toastSuccess(t("resumeVariants.snapshotSaved"));
+    setSnapshotLabel("");
+    const data = result.data as { workingDraftId?: string } | undefined;
+    await load(data?.workingDraftId);
+  };
+
+  const continueEditing = async () => {
+    const seq = saveStatus.begin();
+    const result = await ensureResumeWorkingDraft(variantId);
+    if (!result.success) {
+      saveStatus.finish(seq, false);
+      toastError(result.message || t("resumeVariants.saveFailed"), undefined, { sticky: true });
+      return;
+    }
+    saveStatus.finish(seq, true);
+    toastSuccess(t("resumeVariants.continueEditingSuccess"));
+    const data = result.data as { id?: string } | undefined;
+    await load(data?.id);
   };
 
   if (loadError) {
@@ -447,12 +491,15 @@ export function ResumeVariantWorkspace({
       <div className="space-y-3">
         <Link className="text-sm text-primary underline" href="/dashboard/profile/resumes">{t("resumeVariants.backToList")}</Link>
         <p className="text-sm text-muted-foreground">{t("resumeVariants.noVersions")}</p>
-        <Button onClick={() => { void run(createBlankResumeDraft(variantId), t("resumeVariants.saveSuccess"), "toast").then((ok) => { if (ok) void load(); }); }}>{t("resumeBuilder.blankDraft")}</Button>
+        <Button onClick={() => { void continueEditing(); }}>{t("resumeBuilder.blankDraft")}</Button>
       </div>
     );
   }
-  const statusLocked = Boolean(version.resumeVariant.archivedAt) || version.submittedAttempts.length > 0 || version.status === "ARCHIVED";
-  const canChangeStatus = !statusLocked;
+  const isArchived = Boolean(version.resumeVariant.archivedAt);
+  const statusLocked = isArchived || version.submittedAttempts.length > 0 || version.status === "ARCHIVED";
+  const workingDraftVersion = versions.find((row) => row.currentVersion && row.status === "DRAFT") ?? null;
+  const isLegacyFrozenCurrent = !isArchived && !workingDraftVersion && (version.status === "FROZEN" || version.status === "SUBMITTED");
+  const isViewingHistoricalSnapshot = !editable && Boolean(workingDraftVersion) && version.id !== workingDraftVersion?.id && (version.status === "FROZEN" || version.status === "SUBMITTED");
 
   const evidenceMaterial = evidenceExpression?.materialId
     ? materials.find((row) => row.id === evidenceExpression.materialId) ??
@@ -471,27 +518,7 @@ export function ResumeVariantWorkspace({
             {t(statusKey(version.status))}
             {editable ? "" : ` · ${t("resumeVariants.readOnly")}`}
           </p>
-          {canChangeStatus ? (
-            <label className="mt-2 block text-sm">{t("resumeVariants.versionStatus")}
-              <select
-                aria-label={t("resumeVariants.versionStatus")}
-                className="ml-2 rounded border bg-background p-2"
-                value={version.status}
-                onChange={(event) => {
-                  const status = event.target.value;
-                  if (status === version.status) return;
-                  void (async () => {
-                    if (!(await flushDraft())) return;
-                    if (await run(setResumeVersionStatus({ versionId: version.id, status }), t("resumeVariants.statusChanged"), "toast")) await reloadSelected(version.id);
-                  })();
-                }}
-              >
-                <option value="DRAFT">{t("resumeVariants.statusDraft")}</option>
-                <option value="FROZEN">{t("resumeVariants.statusFrozen")}</option>
-                <option value="SUBMITTED">{t("resumeVariants.statusSubmitted")}</option>
-              </select>
-            </label>
-          ) : version.submittedAttempts.length > 0 ? (
+          {version.submittedAttempts.length > 0 ? (
             <p className="mt-1 text-xs text-muted-foreground">{t("resumeVariants.statusLockedHint")}</p>
           ) : null}
         </div>
@@ -500,31 +527,44 @@ export function ResumeVariantWorkspace({
               than a window-wide status bar. */}
           <SaveStatusIndicator />
           <ResumeExportControl key={version.id} versionId={version.id} status={version.status} beforeExport={flushDraft} onBusyChange={setExportBusy}
-            archived={Boolean(version.resumeVariant.archivedAt)} onFrozen={(id) => {
-              setVersion((current) => current?.id === id ? { ...current, status: "FROZEN" } : current);
-              setVersions((current) => current.map((row) => row.id === id ? { ...row, status: "FROZEN" } : row));
-            }} />
+            archived={isArchived} fileBaseName={variantName} />
           {editable ? (
-            <Button variant="outline" onClick={() => setConfirm({ kind: "freeze", id: version.id })}>
-              {t("resumeVariants.freeze")}
+            <>
+              <Input
+                aria-label={t("resumeVariants.snapshotLabel")}
+                className="h-9 w-44"
+                value={snapshotLabel}
+                maxLength={120}
+                placeholder={t("resumeVariants.snapshotLabelPlaceholder")}
+                onChange={(event) => setSnapshotLabel(event.target.value)}
+              />
+              <Button variant="outline" onClick={() => void saveSnapshot()}>
+                {t("resumeVariants.saveSnapshot")}
+              </Button>
+            </>
+          ) : isLegacyFrozenCurrent ? (
+            <Button variant="outline" onClick={() => void continueEditing()}>
+              {t("resumeVariants.continueEditing")}
             </Button>
-          ) : version.status === "FROZEN" || version.status === "SUBMITTED" ? (
-            <Button
-              onClick={async () => {
-                if (!(await flushDraft())) return;
-                const ok = await run(
-                  cloneResumeVersionAsDraft(version.id),
-                  t("resumeVariants.cloneSuccess"),
-                  "toast",
-                );
-                if (ok) await load();
-              }}
-            >
-              {t("resumeVariants.createNewDraft")}
+          ) : !isArchived && (version.status === "FROZEN" || version.status === "SUBMITTED") ? (
+            <Button variant="outline" onClick={() => setConfirm({ kind: "restore", id: version.id })}>
+              {t("resumeVariants.restoreToWorkingDraft")}
             </Button>
           ) : null}
         </div>
       </div>
+
+      {isViewingHistoricalSnapshot && workingDraftVersion ? (
+        <div
+          data-testid="historical-snapshot-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-sm"
+        >
+          <span>{t("resumeVariants.viewingSnapshotBanner", { number: version.versionNumber ?? versions.find((row) => row.id === version.id)?.versionNumber ?? 0 })}</span>
+          <Button size="sm" variant="outline" onClick={() => void load(workingDraftVersion.id)}>
+            {t("resumeVariants.returnToWorkingDraft")}
+          </Button>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap gap-2" data-testid="resume-version-switcher">
         {versions.map((row) => (
@@ -537,6 +577,7 @@ export function ResumeVariantWorkspace({
             {t("resumeVariants.versionNumber", { number: row.versionNumber })}
             {" · "}
             {t(statusKey(row.status))}
+            {row.label ? ` · ${row.label}` : ""}
             {row.currentVersion ? ` · ${t("resumeVariants.currentVersion")}` : ""}
           </Button>
         ))}
@@ -552,8 +593,6 @@ export function ResumeVariantWorkspace({
         <label className="text-sm">{t("resumeBuilder.pageTarget")}<select className="ml-2 rounded border bg-background p-2" value={parseResumeLayoutConfig(version.layoutConfig).pageTarget ?? ""} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, pageTarget: e.target.value === "1" ? 1 : e.target.value === "2" ? 2 : null }))}>
           <option value="">{t("resumeBuilder.unlimitedPages")}</option><option value="1">1</option><option value="2">2</option>
         </select></label>
-        <Button variant="outline" disabled={Boolean(version.resumeVariant.archivedAt)} onClick={async () => { if (!(await flushDraft())) return; if (await run(createBlankResumeDraft(variantId), t("resumeVariants.saveSuccess"))) await load(); }}>{t("resumeBuilder.blankDraft")}</Button>
-        <Button variant="outline" disabled={Boolean(version.resumeVariant.archivedAt)} onClick={async () => { if (!(await flushDraft())) return; if (await run(cloneResumeVersionAsDraft(version.id), t("resumeVariants.cloneSuccess"))) await load(); }}>{t("resumeBuilder.cloneVersion")}</Button>
         <Button variant="outline" disabled={statusLocked} onClick={() => setConfirm({ kind: "version", id: version.id })}>{t("resumeVariants.deleteVersion")}</Button>
         <label className="text-sm">{t("resumeBuilder.compare")}<select aria-label={t("resumeBuilder.compare")} className="ml-2 rounded border bg-background p-2" value={compareId} onChange={(e) => { setCompareId(e.target.value); setComparison(null); }}><option value="">—</option>{versions.filter((v) => v.id !== version.id).map((v) => <option key={v.id} value={v.id}>v{v.versionNumber}</option>)}</select></label>
         <Button variant="outline" disabled={!compareId} onClick={async () => { const result = await compareResumeVersions({ beforeId: compareId, afterId: version.id }); if (result.success) setComparison(result.data as typeof comparison); else toastError(result.message); }}>{t("resumeBuilder.compare")}</Button>
@@ -1150,8 +1189,8 @@ export function ResumeVariantWorkspace({
         }}
         onDelete={() => void confirmAction()}
         alertTitle={
-          confirm?.kind === "freeze"
-            ? t("resumeVariants.freezeConfirmTitle")
+          confirm?.kind === "restore"
+            ? t("resumeVariants.restoreSnapshotConfirmTitle")
             : confirm?.kind === "section"
               ? t("resumeVariants.deleteSectionConfirm")
               : confirm?.kind === "version"
@@ -1159,16 +1198,16 @@ export function ResumeVariantWorkspace({
                 : t("resumeVariants.deleteItemConfirm")
         }
         alertDescription={
-          confirm?.kind === "freeze"
-            ? t("resumeVariants.freezeConfirmDescription")
+          confirm?.kind === "restore"
+            ? t("resumeVariants.restoreSnapshotConfirmDescription")
             : confirm?.kind === "version"
               ? t("resumeVariants.deleteVersionDescription")
               : t("resumeBuilder.deleteWarning")
         }
         actionLabel={
-          confirm?.kind === "freeze" ? t("resumeVariants.freeze") : t("common.delete")
+          confirm?.kind === "restore" ? t("resumeVariants.restoreToWorkingDraft") : t("common.delete")
         }
-        actionVariant={confirm?.kind === "freeze" ? "default" : "destructive"}
+        actionVariant={confirm?.kind === "restore" ? "default" : "destructive"}
       />
     </div>
   );
