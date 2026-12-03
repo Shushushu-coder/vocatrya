@@ -130,6 +130,11 @@ function snapshotOf(row: ChatConversationRow): ChatConversationSnapshot {
     chatMode: row.chatMode,
     activeRole: normalizeAgentRole(row.activeRole) ?? normalizeAgentRole(row.agentRole),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
+    hasActiveRequest: Boolean(
+      row.activeRequestId &&
+        row.activeRequestExpiresAt &&
+        row.activeRequestExpiresAt > new Date(),
+    ),
     ...(row.agentTaskId ? { agentTaskId: row.agentTaskId } : {}),
   };
 }

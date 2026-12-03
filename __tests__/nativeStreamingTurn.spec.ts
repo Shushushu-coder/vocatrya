@@ -212,6 +212,16 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
       tool: "list_interviews",
       error: "DB locked momentarily",
     });
+    // Concurrent outputs cross the ordering buffer; timing must be stamped at
+    // arrival, not at flush, or the wait for earlier siblings inflates it.
+    for (const output of toolOutputs) {
+      const meta = (output.toolMetadata as { vocatrya?: Record<string, number> } | undefined)?.vocatrya;
+      expect(typeof meta?.inputAvailableAtMs).toBe("number");
+      expect(typeof meta?.outputAtMs).toBe("number");
+      expect(typeof meta?.durationMs).toBe("number");
+      expect(meta!.durationMs!).toBeGreaterThanOrEqual(0);
+      expect(meta!.durationMs!).toBeLessThan(5000);
+    }
   });
 
   it("preserves reasoning blocks across multi-step tool calls (deepseek-reasoner)", async () => {
@@ -291,6 +301,15 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
     expect(chunks.some((c) => c.type === "reasoning-delta")).toBe(true);
     expect(seenPrompts).toHaveLength(2);
     expect(JSON.stringify(seenPrompts[1])).toContain("First I should list saved jobs.");
+    // Reasoning blocks carry the capsule's elapsed-time metadata end to end.
+    const reasoningEnds = chunks.filter((c) => c.type === "reasoning-end");
+    expect(reasoningEnds).toHaveLength(2);
+    for (const end of reasoningEnds) {
+      const meta = (end.providerMetadata as { vocatrya?: Record<string, number> } | undefined)?.vocatrya;
+      expect(typeof meta?.startedAtMs).toBe("number");
+      expect(typeof meta?.endedAtMs).toBe("number");
+      expect(typeof meta?.durationMs).toBe("number");
+    }
   });
 
   it("fails fast with TOOLS_NOT_SUPPORTED when upstream rejects tools (no JSON fallback)", async () => {

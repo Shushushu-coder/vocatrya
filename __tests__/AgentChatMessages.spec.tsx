@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AGENT_NATIVE_SEARCH_PART_TYPE, AGENT_NATIVE_TOOL_PART_TYPE, AGENT_PASTE_PART_TYPE } from "@/models/agent.model";
 
@@ -42,8 +42,17 @@ const toolPart = (state: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-const assistant = (parts: any[]) => ({ id: "a1", role: "assistant", parts });
+const assistant = (parts: any[], extra: Record<string, unknown> = {}) => ({
+  id: "a1",
+  role: "assistant",
+  parts,
+  ...extra,
+});
 const user = (parts: any[]) => ({ id: "u1", role: "user", parts });
+const expandTrace = async () => {
+  const trace = await screen.findByTestId("agent-tool-trace");
+  await userEvent.click(within(trace).getByRole("button"));
+};
 
 const posting = "Senior Platform Engineer at Acme. We run payments reliability.";
 
@@ -71,7 +80,7 @@ describe("AgentChatMessages", () => {
     expect(screen.getByRole("button", { name: "Confirm" })).toBeInTheDocument();
   });
 
-  it("renders the result card for output-available", () => {
+  it("collapses a finished tool into a trace and expands its result card", async () => {
     chat.messages = [
       assistant([
         toolPart("output-available", {
@@ -80,13 +89,15 @@ describe("AgentChatMessages", () => {
       ]),
     ];
     render(<AgentChatMessages />);
-    expect(screen.getAllByText(/added/i).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", "completed");
     expect(screen.queryByText("Needs approval")).not.toBeInTheDocument();
+    await expandTrace();
+    expect(screen.getAllByText(/added/i).length).toBeGreaterThan(0);
   });
 
   // AWU-APPROVAL: an approval-gated tool's settled states stay on the
   // approval card — executed/denied/failed — beside the outcome card.
-  it("settles an approved call into Executed beside the result card", () => {
+  it("settles an approved call into Executed beside the result card", async () => {
     chat.messages = [
       assistant([
         toolPart("output-available", {
@@ -96,11 +107,12 @@ describe("AgentChatMessages", () => {
       ]),
     ];
     render(<AgentChatMessages />);
+    await expandTrace();
     expect(screen.getByText("Executed")).toBeInTheDocument();
     expect(screen.getAllByText(/added/i).length).toBeGreaterThan(0);
   });
 
-  it("shows a denied call as Declined without a result card", () => {
+  it("shows a denied call as Declined without a result card", async () => {
     chat.messages = [
       assistant([
         toolPart("output-denied", {
@@ -109,11 +121,12 @@ describe("AgentChatMessages", () => {
       ]),
     ];
     render(<AgentChatMessages />);
+    await expandTrace();
     expect(screen.getByText("Declined")).toBeInTheDocument();
     expect(screen.getByText(/wrong company/)).toBeInTheDocument();
   });
 
-  it("shows a failed call as Failed beside the retry card", () => {
+  it("shows a failed call as Failed beside the retry card", async () => {
     chat.messages = [
       assistant([
         toolPart("output-error", {
@@ -123,7 +136,8 @@ describe("AgentChatMessages", () => {
       ]),
     ];
     render(<AgentChatMessages />);
-    expect(screen.getByText("Failed")).toBeInTheDocument();
+    await expandTrace();
+    expect(screen.getAllByText("Failed").length).toBeGreaterThan(0);
     expect(screen.getByText(/not added/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
   });
@@ -309,17 +323,27 @@ describe("AgentChatMessages", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
-  // think:true means reasoning parts now reach the client. They are the
-  // model's scratchpad, not its answer, and must never render as prose.
-  it("renders nothing for a reasoning part", () => {
+  // Reasoning parts produce only a controlled activity capsule. Their raw
+  // scratchpad text must never render as prose, even when the capsule expands.
+  it("renders reasoning as a privacy-preserving capsule in ordered position", async () => {
     chat.messages = [
       assistant([
-        { type: "reasoning", text: "The user pasted a posting, so I omit jobDescription." },
+        {
+          type: "reasoning",
+          text: "The user pasted a posting, so I omit jobDescription.",
+          state: "done",
+          providerMetadata: { vocatrya: { durationMs: 2300 } },
+        },
         { type: "text", text: "Added." },
       ]),
     ];
     render(<AgentChatMessages />);
-    expect(screen.getByText("Added.")).toBeInTheDocument();
+    const reasoning = screen.getByTestId("agent-reasoning-card");
+    expect(reasoning).toHaveTextContent(/thought for 2\.3 seconds/i);
+    expect(reasoning.compareDocumentPosition(screen.getByText("Added.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(/omit jobDescription/)).not.toBeInTheDocument();
+    await userEvent.click(within(reasoning).getByRole("button"));
+    expect(screen.getByText(/internal reasoning is hidden/i)).toBeInTheDocument();
     expect(screen.queryByText(/omit jobDescription/)).not.toBeInTheDocument();
   });
 
@@ -518,7 +542,7 @@ describe("AgentChatMessages", () => {
     expect(screen.queryByText(/thinking/i)).not.toBeInTheDocument();
   });
 
-  it("renders a completed native business tool card with its bounded summaries", () => {
+  it("renders a completed native business tool card with its bounded summaries", async () => {
     chat.messages = [
       assistant([
         {
@@ -538,13 +562,14 @@ describe("AgentChatMessages", () => {
       ]),
     ];
     render(<AgentChatMessages />);
+    await expandTrace();
     const card = screen.getByTestId("agent-native-tool-card");
     expect(card).toHaveAttribute("data-status", "completed");
     expect(card).toHaveTextContent("Platform Engineer at Acme");
     expect(screen.getByText("Done.")).toBeInTheDocument();
   });
 
-  it("renders a failed native business tool card", () => {
+  it("renders a failed native business tool card", async () => {
     chat.messages = [
       assistant([
         {
@@ -562,6 +587,7 @@ describe("AgentChatMessages", () => {
       ]),
     ];
     render(<AgentChatMessages />);
+    await expandTrace();
     const card = screen.getByTestId("agent-native-tool-card");
     expect(card).toHaveAttribute("data-status", "failed");
     expect(card).toHaveTextContent("denied");
@@ -719,5 +745,138 @@ describe("AgentChatMessages", () => {
     expect(await screen.findByText("Queued for background execution")).toBeInTheDocument();
     expect(screen.queryByText("Written to Notion")).not.toBeInTheDocument();
     expect(screen.queryByText("Completed")).not.toBeInTheDocument();
+  });
+
+  it("aggregates adjacent concurrent tools into one ordered compact trace without raw JSON", async () => {
+    chat.status = "streaming";
+    chat.messages = [
+      assistant([
+        {
+          type: "tool-list_jobs",
+          toolCallId: "jobs-1",
+          state: "input-available",
+          input: { status: "APPLIED" },
+        },
+        {
+          type: "tool-list_questions",
+          toolCallId: "questions-1",
+          state: "input-available",
+          input: { query: "system design" },
+        },
+        { type: "text", text: "I am gathering both lists." },
+      ]),
+    ];
+    render(<AgentChatMessages />);
+    expect(screen.getAllByTestId("agent-tool-trace")).toHaveLength(1);
+    const rows = screen.getByTestId("agent-tool-trace-items");
+    expect(rows).toHaveTextContent("List jobs");
+    expect(rows).toHaveTextContent("List questions");
+    expect(rows).toHaveTextContent("system design");
+    expect(rows.textContent).not.toContain('{"');
+    expect(screen.getByText("I am gathering both lists.")).toBeInTheDocument();
+  });
+
+  it("collapses completed concurrent tools to one trace line and restores details on demand", async () => {
+    chat.messages = [
+      assistant([
+        {
+          type: "tool-list_jobs",
+          toolCallId: "jobs-1",
+          state: "output-available",
+          input: {},
+          output: { status: "ok", jobs: [], total: 0, truncated: false },
+        },
+        {
+          type: "tool-list_questions",
+          toolCallId: "questions-1",
+          state: "output-available",
+          input: {},
+          output: { status: "ok", questions: [], total: 0, truncated: false },
+        },
+      ]),
+    ];
+    render(<AgentChatMessages />);
+    const trace = screen.getByTestId("agent-tool-trace");
+    expect(trace).toHaveAttribute("data-state", "completed");
+    expect(trace).toHaveTextContent(/2 actions/i);
+    expect(screen.queryByTestId("agent-tool-trace-items")).not.toBeInTheDocument();
+    await expandTrace();
+    expect(screen.getByTestId("agent-tool-trace-items")).toBeInTheDocument();
+  });
+
+  it("does not render an execution trace for a pure conversation turn", () => {
+    chat.messages = [
+      user([{ type: "text", text: "hello" }]),
+      assistant([{ type: "text", text: "Hi." }]),
+    ];
+    render(<AgentChatMessages />);
+    expect(screen.queryByTestId("agent-tool-trace")).not.toBeInTheDocument();
+  });
+
+  it("marks a persisted stopped partial generation at the end of the answer", () => {
+    chat.messages = [
+      assistant([{ type: "text", text: "Partial answer" }], {
+        metadata: { stopped: true, stoppedAt: "2026-01-01T00:00:00.000Z" },
+      }),
+    ];
+    render(<AgentChatMessages />);
+    expect(screen.getByText("Partial answer")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-generation-stopped")).toHaveTextContent(
+      /generation stopped/i,
+    );
+  });
+
+  it("keeps primary deliverable and interactive result cards visible outside collapsed traces without duplicating on expand", async () => {
+    chat.messages = [
+      assistant([
+        {
+          type: "tool-review_resume",
+          toolCallId: "rv-1",
+          state: "output-available",
+          input: {},
+          output: {
+            status: "ok",
+            title: "My Resume",
+            scores: { overall: 82, impact: 80, clarity: 85, ats: 78 },
+            body: "## Review Heading\n\nStrong bullet metrics.",
+            saved: true,
+          },
+        },
+        {
+          type: "tool-suggest_role",
+          toolCallId: "sr-1",
+          state: "output-available",
+          input: {},
+          output: {
+            role: "reflect",
+            question: "Reflect on the interview?",
+          },
+        },
+      ]),
+    ];
+    render(<AgentChatMessages />);
+    const trace = screen.getByTestId("agent-tool-trace");
+    expect(trace).toHaveAttribute("data-state", "completed");
+    expect(screen.getAllByText("Strong bullet metrics.")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /take this to/i })).toHaveLength(1);
+    await expandTrace();
+    expect(screen.getAllByText("Strong bullet metrics.")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /take this to/i })).toHaveLength(1);
+  });
+
+  it("keeps the failed add_job retry card visible without expanding the trace", async () => {
+    chat.messages = [
+      assistant([
+        toolPart("output-error", {
+          approval: { id: "ap1", approved: true },
+          errorText: "provider unreachable",
+        }),
+      ]),
+    ];
+    render(<AgentChatMessages />);
+    expect(screen.getByText(/not added/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /retry/i })).toHaveLength(1);
+    await expandTrace();
+    expect(screen.getAllByRole("button", { name: /retry/i })).toHaveLength(1);
   });
 });

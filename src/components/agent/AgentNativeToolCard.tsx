@@ -5,9 +5,13 @@ import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { AgentProposalInputBody } from "@/components/agent/AgentApprovalCard";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
+import {
+  safeActionInputSummary,
+  safeActionResultSummary,
+} from "@/lib/agent/actionSummaries";
 import type { AgentNativeToolPartData } from "@/models/agent.model";
 
-const TOOL_LABEL_KEYS: Record<string, string> = {
+export const NATIVE_TOOL_LABEL_KEYS: Record<string, string> = {
   list_jobs: "nativeSession.tool.listJobs",
   list_questions: "nativeSession.tool.listQuestions",
   questions_write: "nativeSession.tool.questionsWrite",
@@ -43,8 +47,10 @@ export function AgentNativeToolCard({
   data: AgentNativeToolPartData;
 }) {
   const { t } = useI18n();
-  const labelKey = TOOL_LABEL_KEYS[data.tool];
+  const labelKey = NATIVE_TOOL_LABEL_KEYS[data.tool];
   const label = labelKey ? t(labelKey) : data.tool;
+  const argumentsSummary = safeActionInputSummary(data.argumentsSummary);
+  const resultSummary = safeActionResultSummary(data.resultSummary);
 
   // Non-blocking approval proposal or queued external write: NEVER render as
   // "Completed" / "Saved". Hydrate authoritative state from AgentProposalStatus
@@ -87,10 +93,10 @@ export function AgentNativeToolCard({
               />
             )}
           />
-        ) : data.argumentsSummary ? (
+        ) : argumentsSummary ? (
           <p className="mt-1.5 break-words text-xs text-muted-foreground">
             {t("nativeSession.tool.arguments", {
-              arguments: data.argumentsSummary,
+              arguments: argumentsSummary,
             })}
           </p>
         ) : null}
@@ -124,17 +130,17 @@ export function AgentNativeToolCard({
         </span>
       </div>
 
-      {data.argumentsSummary ? (
+      {argumentsSummary ? (
         <p className="mt-1 break-words text-xs text-muted-foreground">
           {t("nativeSession.tool.arguments", {
-            arguments: data.argumentsSummary,
+            arguments: argumentsSummary,
           })}
         </p>
       ) : null}
 
-      {data.resultSummary ? (
+      {resultSummary ? (
         <p className="mt-1 break-words whitespace-pre-wrap text-xs text-muted-foreground">
-          {data.resultSummary}
+          {resultSummary}
         </p>
       ) : null}
     </div>

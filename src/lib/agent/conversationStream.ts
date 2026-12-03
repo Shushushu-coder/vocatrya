@@ -67,26 +67,27 @@ export function conversationCommitStream(stream: ReadableStream<UIMessageChunk>,
     },
     async cancel(reason) {
       cancelled = true;
+      // Stop the model first and give the upstream finish hook the chance to
+      // persist the partial transcript. Releasing the conversation lock before
+      // that hook races it and makes the half-finished answer unrecoverable.
+      request.abort?.();
       let releaseFailed = false;
       let releaseError: unknown;
-      try {
-        await release();
-      } catch (error) {
-        releaseFailed = true;
-        releaseError = error;
-      }
       try {
         try {
           await reader.cancel(reason);
         } finally {
-          try {
-            reader.releaseLock();
-          } finally {
-            request.abort?.();
-          }
+          reader.releaseLock();
         }
       } finally {
-        // A secondary upstream failure must not hide the DB release failure.
+        if (!request.released) {
+          try {
+            await release();
+          } catch (error) {
+            releaseFailed = true;
+            releaseError = error;
+          }
+        }
         if (releaseFailed) throw releaseError;
       }
     },

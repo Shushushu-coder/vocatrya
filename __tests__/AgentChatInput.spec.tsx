@@ -13,6 +13,7 @@ const chat = {
   sendMessage: vi.fn(),
   stop: vi.fn(),
   status: "ready" as string,
+  isOpen: true,
   approvalPending: false,
   queued: undefined as any,
   clearQueued: vi.fn(),
@@ -455,5 +456,37 @@ describe("AgentChatInput", () => {
     expect(
       screen.getAllByRole("button", { name: /context usage/i }).length,
     ).toBeGreaterThan(0);
+  });
+
+  it("stops generation when Escape is pressed", async () => {
+    chat.status = "streaming";
+    renderComposer();
+    await userEvent.keyboard("{Escape}");
+    expect(chat.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores Escape during IME composition", () => {
+    chat.status = "streaming";
+    renderComposer();
+    const event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(event, "isComposing", { value: true });
+    window.dispatchEvent(event);
+    expect(chat.stop).not.toHaveBeenCalled();
+  });
+
+  it("ignores Escape when an alertdialog is open", async () => {
+    chat.status = "streaming";
+    render(
+      <>
+        <div role="alertdialog">Confirm delete</div>
+        {harness()}
+      </>,
+    );
+    await userEvent.keyboard("{Escape}");
+    expect(chat.stop).not.toHaveBeenCalled();
   });
 });

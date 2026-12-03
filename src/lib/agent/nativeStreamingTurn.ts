@@ -477,6 +477,80 @@ export async function runNativeStreamingTurn(
   let stepToolOrder: string[] = [];
   let nextFlushIdx = 0;
   const bufferedToolOutputs = new Map<string, UIMessageChunk>();
+  const reasoningStartedAt = new Map<string, number>();
+  const toolInputStartedAt = new Map<string, number>();
+
+  const withReasoningTiming = (
+    chunk: Extract<UIMessageChunk, { type: "reasoning-start" | "reasoning-end" }>,
+    values: Record<string, number>,
+  ): UIMessageChunk => {
+    const providerMetadata = (chunk.providerMetadata ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    return {
+      ...chunk,
+      providerMetadata: {
+        ...providerMetadata,
+        vocatrya: {
+          ...(providerMetadata.vocatrya ?? {}),
+          ...values,
+        },
+      },
+    } as UIMessageChunk;
+  };
+
+  const withToolTiming = (
+    chunk: Extract<
+      UIMessageChunk,
+      { type: "tool-input-available" | "tool-output-available" | "tool-output-error" }
+    >,
+    values: Record<string, number>,
+  ): UIMessageChunk => {
+    const toolMetadata = (chunk.toolMetadata ?? {}) as Record<string, unknown>;
+    const prior =
+      typeof toolMetadata.vocatrya === "object" && toolMetadata.vocatrya !== null
+        ? (toolMetadata.vocatrya as Record<string, unknown>)
+        : {};
+    return {
+      ...chunk,
+      toolMetadata: {
+        ...toolMetadata,
+        vocatrya: { ...prior, ...values },
+      },
+    } as UIMessageChunk;
+  };
+
+  const timedChunk = (chunk: UIMessageChunk): UIMessageChunk => {
+    const now = Date.now();
+    if (chunk.type === "reasoning-start") {
+      reasoningStartedAt.set(chunk.id, now);
+      return withReasoningTiming(chunk, { startedAtMs: now });
+    }
+    if (chunk.type === "reasoning-end") {
+      const startedAt = reasoningStartedAt.get(chunk.id);
+      reasoningStartedAt.delete(chunk.id);
+      return withReasoningTiming(chunk, {
+        ...(startedAt ? { startedAtMs: startedAt } : {}),
+        endedAtMs: now,
+        ...(startedAt ? { durationMs: Math.max(0, now - startedAt) } : {}),
+      });
+    }
+    if (chunk.type === "tool-input-available") {
+      toolInputStartedAt.set(chunk.toolCallId, now);
+      return withToolTiming(chunk, { inputAvailableAtMs: now });
+    }
+    if (chunk.type === "tool-output-available" || chunk.type === "tool-output-error") {
+      const startedAt = toolInputStartedAt.get(chunk.toolCallId);
+      toolInputStartedAt.delete(chunk.toolCallId);
+      return withToolTiming(chunk, {
+        ...(startedAt ? { inputAvailableAtMs: startedAt } : {}),
+        outputAtMs: now,
+        ...(startedAt ? { durationMs: Math.max(0, now - startedAt) } : {}),
+      });
+    }
+    return chunk;
+  };
 
   const flushOrderedToolOutputs = (flushAll = false) => {
     while (nextFlushIdx < stepToolOrder.length) {
@@ -516,7 +590,10 @@ export async function runNativeStreamingTurn(
         chunk.type === "tool-output-denied"
       ) {
         if (stepToolOrder.includes(chunk.toolCallId)) {
-          bufferedToolOutputs.set(chunk.toolCallId, chunk);
+          // Stamp timing at arrival: the ordering buffer may hold a finished
+          // concurrent tool while an earlier sibling still runs, and flush-time
+          // stamping would inflate its duration by that wait.
+          bufferedToolOutputs.set(chunk.toolCallId, timedChunk(chunk));
           flushOrderedToolOutputs(false);
           continue;
         }
@@ -527,7 +604,7 @@ export async function runNativeStreamingTurn(
       } else if (chunk.type === "tool-approval-request") {
         paused = true;
       }
-      writer.write(chunk);
+      writer.write(timedChunk(chunk));
     }
   } catch (error) {
     if (!hasCapturedError) {

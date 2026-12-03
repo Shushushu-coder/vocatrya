@@ -130,6 +130,7 @@ import {
 } from "@/lib/agent/longTermMemoryExtractor.server";
 import { unifiedChatResponse } from "@/lib/agent/unifiedTurnOrchestrator.server";
 import { userHasUnifiedModelConfig } from "@/lib/agent/unifiedModelResolver.server";
+import { markStoppedAssistantMessages } from "@/lib/agent/unifiedChatTypes";
 
 // The write tools whose stop condition is not "was it called" — see
 // addJobSettled/questionsWriteSettled. A validation failure must leave the
@@ -392,7 +393,9 @@ async function accountChatResponse({
   const alreadyMapped = new Set<string>();
   const mapTurnError = (error: unknown): string =>
     runInSpan(turnSpan, () => {
-      turnFailed = true;
+      if (!turnSignal.aborted && !(error instanceof Error && error.name === "AbortError")) {
+        turnFailed = true;
+      }
       const message = error instanceof Error ? error.message : "";
       if (alreadyMapped.has(message)) return message;
       const mapped = formatAgentStreamError(error, errorContext);
@@ -559,9 +562,20 @@ async function accountChatResponse({
             }
           : {}),
       });
-      // Same write-on-finish contract as the legacy path: a cancelled turn
-      // never writes back (Clear would otherwise resurrect).
-      if (isAborted || turnFailed) {
+      // A user stop is a completed user-facing outcome, not a transient
+      // transport cancellation: persist every completed tool result and the
+      // partial text, then mark the last new assistant message as stopped.
+      const stopped = isAborted || turnSignal.aborted;
+      if (stopped && !turnFailed) {
+        await finishConversationRequest(
+          request,
+          stubConsumedPastes(markStoppedAssistantMessages(finalMessages, messages, {
+            responseMessageIds: request.responseMessageId ? [request.responseMessageId] : [],
+          })),
+        );
+        return;
+      }
+      if (stopped || turnFailed) {
         await cancelConversationRequest(userId, conversationId, request.requestId);
         return;
       }
@@ -1102,7 +1116,9 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
   const alreadyMapped = new Set<string>();
   const mapTurnError = (error: unknown): string =>
     runInSpan(turnSpan, () => {
-      turnFailed = true;
+      if (!turnSignal.aborted && !(error instanceof Error && error.name === "AbortError")) {
+        turnFailed = true;
+      }
       const message = error instanceof Error ? error.message : "";
       if (alreadyMapped.has(message)) return message;
       const mapped = formatAgentStreamError(error, errorContext);
@@ -1232,12 +1248,20 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
         "jobsync.message_chars": fields.messageChars,
         "jobsync.prefix_changed": fields.prefixChanged,
       });
-      // A cancelled turn never writes back. Clear deletes the conversation and
-      // this fires afterwards on the stream's cancel path, so saving here would
-      // restore exactly what the user just deleted. The write-on-receipt above
-      // already made their message durable, and an incomplete review is not
-      // worth persisting.
-      if (isAborted || turnFailed) {
+      // Explicit stops keep their partial transcript. Clear/delete still wins
+      // because finishConversationRequest is owner-scoped: once the row is
+      // gone the write cannot resurrect it.
+      const stopped = isAborted || turnSignal.aborted;
+      if (stopped && !turnFailed) {
+        await finishConversationRequest(
+          request,
+          stubConsumedPastes(markStoppedAssistantMessages(finalMessages, messages, {
+            responseMessageIds: request.responseMessageId ? [request.responseMessageId] : [],
+          })),
+        );
+        return;
+      }
+      if (stopped || turnFailed) {
         await cancelConversationRequest(userId, conversationId, request.requestId);
         return;
       }
@@ -1275,7 +1299,7 @@ export const POST = async (req: NextRequest) => {
   try {
     const response = await executePost(req, owned => {
       request = owned;
-      const cancel = () => { void cancelConversationRequest(owned.userId, owned.conversationId, owned.requestId).catch(() => { owned.failure = new ConversationRequestError("CONVERSATION_PERSISTENCE_FAILED"); owned.abort?.(); }); };
+      const cancel = () => { owned.abort?.(); };
       req.signal.addEventListener("abort", cancel, { once: true });
       if (req.signal.aborted) cancel();
     });
