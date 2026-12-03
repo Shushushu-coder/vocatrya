@@ -1,0 +1,562 @@
+import "server-only";
+
+import {
+  asSchema,
+  generateId,
+  InvalidToolInputError,
+  NoSuchToolError,
+  stepCountIs,
+  streamText,
+  type LanguageModel,
+  type LanguageModelUsage,
+  type ModelMessage,
+  type StopCondition,
+  type ToolCallRepairFunction,
+  type ToolSet,
+  type UIMessageChunk,
+} from "ai";
+import { APP_CONSTANTS } from "@/lib/constants";
+import {
+  AI_BUSINESS_ERROR_CODES,
+  AIBusinessError,
+  BYOK_BACKEND_KIND,
+} from "@/lib/ai/connections";
+import { resolveByokLanguageModel } from "@/lib/ai/byok-execution";
+import { TEMPERATURES } from "@/lib/ai/config";
+import { log } from "@/lib/telemetry";
+import {
+  addJobSettled,
+  AGENT_CHAT_TERMINAL_TOOLS,
+  questionsWriteSettled,
+} from "@/models/agent.model";
+import { createAccountRuntimeLanguageModel } from "./accountLanguageModel";
+import { ConversationRequestError } from "./conversationRequest";
+import { isToolsUnsupportedError } from "./errors";
+import {
+  AGENT_PROTOCOL_ERROR_CODES,
+  type NativeAgentTurnInput,
+  type NativeAgentTurnResult,
+} from "./managedTurnTypes";
+import {
+  applyAnthropicCacheBreakpoints,
+  buildNativeModelMessages,
+  buildNativeSystemPrompt,
+  isAnthropicRoutedModel,
+  sortToolsDeterministically,
+} from "./nativeContextBuilder";
+import { buildAgentTools } from "./tools";
+import { measureTurnPrefix } from "./turnMetrics";
+
+const MAX_TOOL_REPAIR_ATTEMPTS = 2;
+
+const lastPagePointerByConversation = new Map<string, string>();
+const MAX_TRACKED_CONVERSATIONS = 500;
+
+function rememberPagePointer(conversationId: string | undefined, pointerKey: string): void {
+  if (!conversationId) return;
+  if (lastPagePointerByConversation.size >= MAX_TRACKED_CONVERSATIONS) {
+    const oldest = lastPagePointerByConversation.keys().next().value;
+    if (oldest) lastPagePointerByConversation.delete(oldest);
+  }
+  lastPagePointerByConversation.set(conversationId, pointerKey);
+}
+
+export function resetPagePointerCacheForTests(): void {
+  lastPagePointerByConversation.clear();
+}
+
+const addJobSettledStop: StopCondition<ToolSet> = ({ steps }) =>
+  addJobSettled(steps[steps.length - 1] ?? {});
+
+const questionsWriteSettledStop: StopCondition<ToolSet> = ({ steps }) =>
+  questionsWriteSettled(steps[steps.length - 1] ?? {});
+
+function terminalStopConditions(): StopCondition<ToolSet>[] {
+  return [
+    stepCountIs(APP_CONSTANTS.AGENT_CHAT_MAX_STEPS),
+    ...AGENT_CHAT_TERMINAL_TOOLS.map((name) => {
+      if (name === "add_job") return addJobSettledStop;
+      if (name === "questions_write") return questionsWriteSettledStop;
+      return (({ steps }) =>
+        steps[steps.length - 1]?.toolCalls.some((tc) => tc.toolName === name) ??
+        false) as StopCondition<ToolSet>;
+    }),
+  ];
+}
+
+/**
+ * Wraps each tool's execute handler so concurrent tool calls in the same step
+ * isolate non-abort runtime errors (returning structured error payloads rather
+ * than aborting sibling parallel tool calls).
+ */
+function wrapToolsForConcurrentIsolation(tools: ToolSet): ToolSet {
+  const wrapped: ToolSet = {};
+  for (const [name, definition] of Object.entries(tools)) {
+    const originalExecute = definition.execute;
+    if (!originalExecute) {
+      wrapped[name] = definition;
+      continue;
+    }
+    wrapped[name] = {
+      ...definition,
+      execute: async (args: unknown, execOptions: Parameters<typeof originalExecute>[1]) => {
+        if (execOptions.abortSignal?.aborted) {
+          throw Object.assign(new Error("Execution aborted"), { name: "AbortError" });
+        }
+        try {
+          return await originalExecute(args as never, execOptions);
+        } catch (error) {
+          if (
+            execOptions.abortSignal?.aborted ||
+            (error instanceof Error && error.name === "AbortError") ||
+            error instanceof ConversationRequestError
+          ) {
+            throw error;
+          }
+          const message =
+            error instanceof Error ? error.message : "Tool execution failed";
+          log.info("[agent-chat] tool execution error isolated", {
+            tool: name,
+            error: message,
+          });
+          return {
+            status: "tool_error",
+            tool: name,
+            error: message,
+          };
+        }
+      },
+    };
+  }
+  return wrapped;
+}
+
+function tryCleanMalformedJsonInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "{}";
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .replace(/,\s*([}\]])/g, "$1")
+    .trim();
+  try {
+    JSON.parse(unfenced);
+    return unfenced;
+  } catch {
+    return null;
+  }
+}
+
+function createToolRepairHandler(
+  maxAttempts = MAX_TOOL_REPAIR_ATTEMPTS,
+): {
+  repairToolCall: ToolCallRepairFunction<ToolSet>;
+  getAttempts: () => number;
+} {
+  let attempts = 0;
+  const repairToolCall: ToolCallRepairFunction<ToolSet> = async ({
+    toolCall,
+    tools,
+    error,
+  }) => {
+    attempts += 1;
+    if (attempts > maxAttempts) {
+      throw new AIBusinessError(
+        NoSuchToolError.isInstance(error)
+          ? AGENT_PROTOCOL_ERROR_CODES.TOOL_NOT_ALLOWED
+          : AGENT_PROTOCOL_ERROR_CODES.TOOL_ARGUMENT_INVALID,
+        `Tool call repair budget (${maxAttempts}) exceeded for ${toolCall.toolName}`,
+      );
+    }
+
+    // Attempt deterministic cleanup of malformed JSON syntax (fences / trailing commas).
+    if (InvalidToolInputError.isInstance(error) && typeof toolCall.input === "string") {
+      const cleaned = tryCleanMalformedJsonInput(toolCall.input);
+      if (cleaned !== null && tools[toolCall.toolName]) {
+        try {
+          const parsed = JSON.parse(cleaned);
+          const validated = await asSchema(tools[toolCall.toolName].inputSchema).validate?.(
+            parsed,
+          );
+          if (validated?.success) {
+            return {
+              ...toolCall,
+              input: cleaned,
+            };
+          }
+        } catch {
+          // Fall through to in-loop model self-repair via tool-error feedback.
+        }
+      }
+    }
+
+    // Returning null causes ai@6 streamText to mark the call invalid and feed
+    // a readable `tool-error` result back to the model in the next step.
+    return null;
+  };
+
+  return {
+    repairToolCall,
+    getAttempts: () => attempts,
+  };
+}
+
+export async function runNativeStreamingTurn(
+  input: NativeAgentTurnInput,
+): Promise<NativeAgentTurnResult> {
+  const {
+    userId,
+    conversationId,
+    connectionId,
+    provider,
+    backendKind,
+    modelName,
+    messages,
+    writer,
+    signal,
+  } = input;
+
+  if (signal.aborted) {
+    throw Object.assign(new Error("Execution aborted"), { name: "AbortError" });
+  }
+
+  let resolvedModel: LanguageModel;
+  let toolsEnabled: boolean;
+  let resolvedProvider = provider;
+
+  if (input.deps?.languageModel) {
+    resolvedModel = input.deps.languageModel;
+    toolsEnabled = true;
+  } else if (backendKind === BYOK_BACKEND_KIND) {
+    const byok = await resolveByokLanguageModel({
+      userId,
+      connectionId,
+      model: modelName,
+    });
+    resolvedModel = byok.model;
+    resolvedProvider = byok.provider;
+    toolsEnabled = true;
+  } else {
+    // Non-MCP ACCOUNT_LOGIN / current MANAGED_GATEWAY text-only bridge:
+    // stream directly via streamText without JSON simulation and without
+    // claiming tool capabilities that the runtime does not expose.
+    resolvedModel = createAccountRuntimeLanguageModel({
+      userId,
+      connectionId,
+      modelName,
+      timeoutMs: APP_CONSTANTS.AGENT_CHAT_TIMEOUT_MS,
+      managed: input.managed,
+      deps: input.deps,
+    });
+    toolsEnabled = false;
+  }
+
+  const rawTools: ToolSet = toolsEnabled
+    ? wrapToolsForConcurrentIsolation(
+        sortToolsDeterministically(
+          buildAgentTools({
+            userId,
+            pastedText: input.pastedText,
+            pageContext: input.pageContext,
+            messages,
+            model: resolvedModel,
+            provider: resolvedProvider,
+            modelName,
+            writer,
+            freshNativeFull: input.freshNativeFull,
+            canonicalJobs:
+              input.canonicalJobs === true || input.freshNativeFull === true,
+            request: input.request,
+            agentRole: input.agentRole,
+            notionTools: input.notionTools,
+            feishuTools: input.feishuTools,
+            taskExtraTools: input.taskExtraTools,
+            permissionMode: input.permissionMode,
+            unified: input.unified,
+            forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
+            pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
+          }),
+        ),
+      )
+    : {};
+
+  const system = buildNativeSystemPrompt({
+    baseSystemPrompt: input.systemPrompt,
+    longTermMemoryLine: input.longTermMemoryLine,
+    toolsEnabled,
+  });
+
+  const previousPagePointerKey =
+    input.previousPagePointerKey !== undefined
+      ? input.previousPagePointerKey
+      : conversationId
+        ? lastPagePointerByConversation.get(conversationId) ?? null
+        : null;
+
+  const built = await buildNativeModelMessages({
+    systemPrompt: system,
+    messages,
+    pageContext: input.pageContext,
+    conversationContext: input.conversationContext,
+    previousPagePointerKey,
+    pastedText: input.pastedText,
+    fileTexts: input.fileTexts,
+    mediaAttachments: input.mediaAttachments,
+    summary: input.summary,
+    businessAnchorLine: input.businessAnchorLine,
+    longTermMemoryLine: input.longTermMemoryLine,
+    handoffLine: input.handoffLine,
+    agentTaskId: input.agentTaskId,
+    budgets: input.budgets,
+    autoCompactTriggerTokens: input.autoCompactTriggerTokens,
+    lastAssistantTimestampMs: input.lastAssistantTimestampMs,
+    nowMs: input.nowMs,
+    freshNativeFull: input.freshNativeFull,
+    agentRole: input.agentRole,
+    request: input.request,
+  });
+
+  const anthropicRouted = isAnthropicRoutedModel({
+    provider: resolvedProvider,
+    modelName,
+    upstreamModelId: input.managed?.provenance.upstreamModelId,
+  });
+  const finalMessages = anthropicRouted
+    ? applyAnthropicCacheBreakpoints(built.modelMessages)
+    : built.modelMessages;
+
+  const prefixMetrics = measureTurnPrefix({
+    userId,
+    conversationId,
+    system,
+    tools: rawTools,
+    modelMessages: finalMessages,
+    nowMs: input.nowMs,
+  });
+  if (prefixMetrics.prefixChanged || prefixMetrics.cacheBreakWarning) {
+    log.info("[agent-chat] prefix_cache_diagnostic", {
+      conversationId,
+      systemHash: prefixMetrics.systemHash,
+      toolsHash: prefixMetrics.toolsHash,
+      systemChanged: prefixMetrics.systemChanged,
+      toolsChanged: prefixMetrics.toolsChanged,
+      cacheBreakWarning: prefixMetrics.cacheBreakWarning,
+    });
+  }
+
+  const lastMessage = messages[messages.length - 1];
+  const messageId =
+    input.request?.responseMessageId ??
+    (lastMessage?.role === "assistant" ? lastMessage.id : generateId());
+
+  const systemParam = anthropicRouted
+    ? {
+        role: "system" as const,
+        content: system,
+        providerOptions: {
+          anthropic: { cacheControl: { type: "ephemeral" } },
+        },
+      }
+    : system;
+
+  const { repairToolCall } = createToolRepairHandler(MAX_TOOL_REPAIR_ATTEMPTS);
+  const runStreamText = input.deps?.streamTextImpl ?? streamText;
+
+  let turnUsage: LanguageModelUsage | undefined;
+  let capturedError: unknown;
+  let hasCapturedError = false;
+
+  const reorderToolResultsInStep = ({
+    messages: stepMessages,
+  }: {
+    messages: ModelMessage[];
+  }): { messages: ModelMessage[] } | undefined => {
+    if (stepMessages.length < 2) return undefined;
+    const last = stepMessages[stepMessages.length - 1];
+    const prev = stepMessages[stepMessages.length - 2];
+    if (
+      last?.role !== "tool" ||
+      prev?.role !== "assistant" ||
+      !Array.isArray(last.content) ||
+      !Array.isArray(prev.content)
+    ) {
+      return undefined;
+    }
+    const callOrder = prev.content
+      .filter(
+        (p) =>
+          typeof p === "object" &&
+          p !== null &&
+          p.type === "tool-call" &&
+          "toolCallId" in p &&
+          typeof p.toolCallId === "string",
+      )
+      .map((p) => (p as { toolCallId: string }).toolCallId);
+    if (callOrder.length <= 1) return undefined;
+    const orderIndex = new Map(callOrder.map((id, idx) => [id, idx]));
+    const sorted = [...last.content].sort((a, b) => {
+      const aId = "toolCallId" in a && typeof a.toolCallId === "string" ? orderIndex.get(a.toolCallId) : undefined;
+      const bId = "toolCallId" in b && typeof b.toolCallId === "string" ? orderIndex.get(b.toolCallId) : undefined;
+      return (aId ?? Number.MAX_SAFE_INTEGER) - (bId ?? Number.MAX_SAFE_INTEGER);
+    });
+    const updated = [...stepMessages];
+    updated[updated.length - 1] = { ...last, content: sorted } as ModelMessage;
+    return { messages: updated };
+  };
+
+  const providerOptions: Record<string, Record<string, unknown>> = {};
+  if (!toolsEnabled && input.managed) {
+    // A text-only managed turn has no tool call; the response message id is
+    // the durable turn identity minted with the conversation request row,
+    // billed under a `:turn:` key (nested generations use `:nested:`).
+    providerOptions.vocatrya = { turnMessageId: messageId };
+  }
+  if (resolvedProvider.toUpperCase() === "OLLAMA") {
+    providerOptions.ollama = {
+      think: true,
+      options: { num_ctx: APP_CONSTANTS.AGENT_CHAT_NUM_CTX },
+    };
+  }
+
+  const streamResult = runStreamText({
+    model: resolvedModel,
+    system: systemParam,
+    messages: finalMessages,
+    ...(toolsEnabled ? { tools: rawTools } : {}),
+    ...(toolsEnabled ? { stopWhen: terminalStopConditions() } : {}),
+    ...(toolsEnabled ? { experimental_repairToolCall: repairToolCall } : {}),
+    ...(toolsEnabled ? { prepareStep: reorderToolResultsInStep } : {}),
+    temperature: TEMPERATURES.ANALYSIS,
+    abortSignal: signal,
+    ...(Object.keys(providerOptions).length > 0 ? { providerOptions: providerOptions as never } : {}),
+    onError: ({ error }) => {
+      if (!hasCapturedError) {
+        hasCapturedError = true;
+        capturedError = error;
+      }
+    },
+    onFinish: ({ totalUsage }) => {
+      turnUsage = totalUsage;
+      if (totalUsage?.inputTokens !== undefined) {
+        const cachedTokens = totalUsage.inputTokenDetails?.cacheReadTokens;
+        if (typeof cachedTokens === "number") {
+          const postMetrics = measureTurnPrefix({
+            userId,
+            conversationId,
+            system,
+            tools: rawTools,
+            modelMessages: finalMessages,
+            cacheReadInputTokens: cachedTokens,
+            nowMs: input.nowMs,
+          });
+          if (postMetrics.cacheBreakWarning) {
+            log.info("[agent-chat] cache_read_drop_detected", {
+              conversationId,
+              cachedTokens,
+              systemHash: postMetrics.systemHash,
+              toolsHash: postMetrics.toolsHash,
+            });
+          }
+        }
+      }
+    },
+  });
+
+  const uiStream = streamResult.toUIMessageStream({
+    sendReasoning: true,
+    generateMessageId: () => messageId,
+    ...(input.messageMetadata
+      ? { messageMetadata: () => input.messageMetadata }
+      : {}),
+    onError: (error) => (error instanceof Error ? error.message : String(error ?? "")),
+  });
+
+  let paused = false;
+  let answerChars = 0;
+  let steps = 0;
+  let stepToolOrder: string[] = [];
+  let nextFlushIdx = 0;
+  const bufferedToolOutputs = new Map<string, UIMessageChunk>();
+
+  const flushOrderedToolOutputs = (flushAll = false) => {
+    while (nextFlushIdx < stepToolOrder.length) {
+      const id = stepToolOrder[nextFlushIdx]!;
+      const queued = bufferedToolOutputs.get(id);
+      if (!queued) break;
+      bufferedToolOutputs.delete(id);
+      writer.write(queued);
+      nextFlushIdx += 1;
+    }
+    if (flushAll && bufferedToolOutputs.size > 0) {
+      for (const queued of bufferedToolOutputs.values()) {
+        writer.write(queued);
+      }
+      bufferedToolOutputs.clear();
+    }
+  };
+
+  try {
+    for await (const chunk of uiStream) {
+      if (signal.aborted) {
+        throw Object.assign(new Error("Execution aborted"), { name: "AbortError" });
+      }
+      if (chunk.type === "error" && hasCapturedError) {
+        continue;
+      }
+      if (chunk.type === "start-step") {
+        steps += 1;
+        stepToolOrder = [];
+        nextFlushIdx = 0;
+        bufferedToolOutputs.clear();
+      } else if (chunk.type === "tool-input-available") {
+        stepToolOrder.push(chunk.toolCallId);
+      } else if (
+        chunk.type === "tool-output-available" ||
+        chunk.type === "tool-output-error" ||
+        chunk.type === "tool-output-denied"
+      ) {
+        if (stepToolOrder.includes(chunk.toolCallId)) {
+          bufferedToolOutputs.set(chunk.toolCallId, chunk);
+          flushOrderedToolOutputs(false);
+          continue;
+        }
+      } else if (chunk.type === "finish-step") {
+        flushOrderedToolOutputs(true);
+      } else if (chunk.type === "text-delta") {
+        answerChars += chunk.delta.length;
+      } else if (chunk.type === "tool-approval-request") {
+        paused = true;
+      }
+      writer.write(chunk);
+    }
+  } catch (error) {
+    if (!hasCapturedError) {
+      hasCapturedError = true;
+      capturedError = error;
+    }
+  }
+
+  if (hasCapturedError) {
+    if (isToolsUnsupportedError(capturedError)) {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.TOOLS_NOT_SUPPORTED,
+        "The selected model does not support native tool calling",
+      );
+    }
+    throw capturedError;
+  }
+
+  if (!paused && built.pointerKey) {
+    rememberPagePointer(conversationId, built.pointerKey);
+  }
+
+  return {
+    paused,
+    answerChars,
+    steps,
+    contextSize: built.contextSize,
+    pagePointerKey: built.pointerKey,
+    prefixMetrics,
+    usage: turnUsage,
+  };
+}

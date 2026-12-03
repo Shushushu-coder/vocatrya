@@ -213,6 +213,7 @@ async function accountChatResponse({
   taskSession,
   managed,
   pastConversationsSearchEnabled,
+  lastAssistantTimestampMs,
 }: {
   permissionMode: import("@/lib/agent/preferences").PermissionMode;
   personalInstructions: string;
@@ -248,9 +249,11 @@ async function accountChatResponse({
    */
   taskSession?: TaskSessionContext | null;
   /** Managed-locked turn — provenance + operation identity (M4). */
-  managed?: import("@/lib/agent/accountTurn").ManagedTurnContext;
+  managed?: import("@/lib/agent/managedTurnTypes").ManagedTurnContext;
   /** M3 settings switch (3C) — routed from the persisted agent preferences. */
   pastConversationsSearchEnabled?: boolean;
+  /** Timestamp of latest assistant activity before this turn (for TTL cold-start MC). */
+  lastAssistantTimestampMs?: number | null;
 }) {
   // The lock is a provenance pointer — the connection's CURRENT state is
   // re-checked every turn (disconnect/reauth/archive degrade it), and it is
@@ -433,6 +436,7 @@ async function accountChatResponse({
           (await managedMemoryBlockForConversation(userId, conversationId).catch(() => "")) || undefined;
         const result = await runCareerDialogueTurn({
           userId,
+          conversationId,
           connectionId: connection.id,
           provider: connection.provider,
           backendKind: connection.backendKind,
@@ -444,6 +448,8 @@ async function accountChatResponse({
           fileTexts,
           mediaAttachments: request.mediaAttachments,
           pageContext,
+          conversationContext,
+          lastAssistantTimestampMs,
           summary: summaryStatus.freshSummary,
           budgets: resolvedBudgets.budgets,
           autoCompactTriggerTokens: resolvedBudgets.autoCompactTriggerTokens,
@@ -624,6 +630,18 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
 
   const { conversationId } = parsed.data;
   const nativeCandidate = await getOwnedChatConversation(userId, conversationId);
+  const lastAssistantTimestampMs =
+    nativeCandidate?.updatedAt &&
+    (await (async () => {
+      try {
+        const prev = JSON.parse(nativeCandidate.messages) as Array<{ role?: string }>;
+        return Array.isArray(prev) && prev.some((m) => m?.role === "assistant");
+      } catch {
+        return false;
+      }
+    })())
+      ? nativeCandidate.updatedAt.getTime()
+      : null;
   if (
     nativeCandidate?.executionPath === "NATIVE_CODEX_V1" &&
     nativeCandidate.chatMode !== "UNIFIED" &&
@@ -699,10 +717,11 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       feishuTools: unifiedFeishuTools,
       taskSession: unifiedTaskSession,
       pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
+      lastAssistantTimestampMs,
     });
   }
   let lock: ReturnType<typeof chatLockFromRow>;
-  let managedTurn: import("@/lib/agent/accountTurn").ManagedTurnContext | undefined;
+  let managedTurn: import("@/lib/agent/managedTurnTypes").ManagedTurnContext | undefined;
   try {
     lock = chatLockFromRow(conversation);
     if (lock.kind === "managed") {
@@ -838,6 +857,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       taskSession,
       managed: managedTurn,
       pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
+      lastAssistantTimestampMs,
     });
   }
 

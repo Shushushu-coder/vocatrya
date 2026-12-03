@@ -20,6 +20,12 @@ export interface ProviderRegistryEntry {
   };
 }
 
+export function openRouterModelSupportsTools(model: unknown): boolean {
+  if (!model || typeof model !== "object") return false;
+  const params = (model as { supported_parameters?: unknown }).supported_parameters;
+  return Array.isArray(params) && params.includes("tools");
+}
+
 export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
   ollama: {
     id: "ollama",
@@ -86,7 +92,10 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
     envVar: "OPENROUTER_API_KEY",
     modelsEndpoint: "openrouter/models",
     parseModelsResponse: (data) =>
-      (data.data?.map((m: any) => m.id) ?? []).sort(),
+      ((data.data ?? []) as Array<{ id?: string; supported_parameters?: unknown }>)
+        .filter((m) => openRouterModelSupportsTools(m) && typeof m.id === "string")
+        .map((m) => m.id as string)
+        .sort(),
     requiresRunningCheck: false,
     supportsKeepAlive: false,
     keyConfig: {

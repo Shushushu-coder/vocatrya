@@ -1,0 +1,455 @@
+import { simulateReadableStream, tool, type ToolSet, type UIMessage } from "ai";
+import { z } from "zod";
+import { AIBusinessError } from "@/lib/ai/connections";
+import { executeAIConnectionTextStream } from "@/lib/ai/streaming-execution";
+import { buildAgentTools } from "@/lib/agent/tools";
+import {
+  resetPagePointerCacheForTests,
+  runNativeStreamingTurn,
+} from "@/lib/agent/nativeStreamingTurn";
+
+vi.mock("@/lib/agent/tools", () => ({
+  buildAgentTools: vi.fn(),
+}));
+
+vi.mock("@/lib/ai/streaming-execution", () => ({
+  executeAIConnectionTextStream: vi.fn(),
+}));
+
+const userMsg = (text: string, id = "u-1"): UIMessage =>
+  ({
+    id,
+    role: "user",
+    parts: [{ type: "text", text }],
+  }) as UIMessage;
+
+function captureWriter() {
+  const chunks: Array<{ type: string; [k: string]: unknown }> = [];
+  return {
+    chunks,
+    writer: {
+      write: (part: { type: string }) => {
+        chunks.push(part as { type: string });
+      },
+      merge: () => {},
+      onError: undefined,
+    } as never,
+  };
+}
+
+const usage = {
+  inputTokens: { total: 20, noCache: 10, cacheRead: 10, cacheWrite: 0 },
+  outputTokens: { total: 10, text: 8, reasoning: 2 },
+};
+
+describe("runNativeStreamingTurn (MHNL-S1)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetPagePointerCacheForTests();
+    (buildAgentTools as any).mockReturnValue({} satisfies Partial<ToolSet>);
+  });
+
+  it("handles plain chat in a single streamText call without JSON decision round-trips", async () => {
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start" as const, warnings: [] },
+            { type: "text-start" as const, id: "t-1" },
+            { type: "text-delta" as const, id: "t-1", delta: "Direct " },
+            { type: "text-delta" as const, id: "t-1", delta: "answer." },
+            { type: "text-end" as const, id: "t-1" },
+            {
+              type: "finish" as const,
+              finishReason: { unified: "stop" as const, raw: "stop" },
+              usage,
+            },
+          ],
+        }),
+      })),
+    };
+
+    const { writer, chunks } = captureWriter();
+    const result = await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-plain",
+      connectionId: "conn-1",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-chat",
+      systemPrompt: "You are helpful.",
+      messages: [userMsg("hello")],
+      writer,
+      signal: new AbortController().signal,
+      deps: { languageModel: lm as never },
+    });
+
+    expect(result.paused).toBe(false);
+    expect(result.steps).toBe(1);
+    expect(result.answerChars).toBe("Direct answer.".length);
+    expect(lm.doStream).toHaveBeenCalledTimes(1);
+    expect(chunks.filter((c) => c.type === "text-delta").map((c) => c.delta)).toEqual([
+      "Direct ",
+      "answer.",
+    ]);
+  });
+
+  it("executes multiple read-only tools concurrently in one step, isolates errors, and preserves toolCallId order", async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    (buildAgentTools as any).mockReturnValue({
+      get_resume: tool({
+        description: "read resume",
+        inputSchema: z.object({}),
+        execute: async () => {
+          events.push("start:get_resume");
+          await firstGate;
+          events.push("end:get_resume");
+          return { status: "ok", resumeId: "res-1", title: "Main" };
+        },
+      }),
+      list_jobs: tool({
+        description: "list jobs",
+        inputSchema: z.object({}),
+        execute: async () => {
+          events.push("start:list_jobs");
+          // Verify get_resume already started before list_jobs resolves, proving concurrency.
+          releaseFirst();
+          events.push("end:list_jobs");
+          return { status: "ok", jobs: [{ id: "job-1", title: "SWE" }] };
+        },
+      }),
+      list_interviews: tool({
+        description: "list interviews",
+        inputSchema: z.object({}),
+        execute: async (): Promise<{ status: string }> => {
+          events.push("start:list_interviews");
+          throw new Error("DB locked momentarily");
+        },
+      }),
+    } satisfies Partial<ToolSet>);
+
+    let stepNum = 0;
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => {
+        stepNum += 1;
+        if (stepNum === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                { type: "tool-call" as const, toolCallId: "tc-1", toolName: "get_resume", input: "{}" },
+                { type: "tool-call" as const, toolCallId: "tc-2", toolName: "list_jobs", input: "{}" },
+                { type: "tool-call" as const, toolCallId: "tc-3", toolName: "list_interviews", input: "{}" },
+                {
+                  type: "finish" as const,
+                  finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                  usage,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              { type: "text-start" as const, id: "t-final" },
+              { type: "text-delta" as const, id: "t-final", delta: "Summary ready." },
+              { type: "text-end" as const, id: "t-final" },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "stop" as const, raw: "stop" },
+                usage,
+              },
+            ],
+          }),
+        };
+      }),
+    };
+
+    const { writer, chunks } = captureWriter();
+    const result = await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-parallel",
+      connectionId: "conn-1",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-chat",
+      systemPrompt: "You are Insight.",
+      messages: [userMsg("Summarize my resume, jobs, and interviews")],
+      writer,
+      signal: new AbortController().signal,
+      deps: { languageModel: lm as never },
+    });
+
+    expect(result.steps).toBe(2);
+    expect(result.paused).toBe(false);
+    expect(events.slice(0, 3)).toEqual([
+      "start:get_resume",
+      "start:list_jobs",
+      "end:list_jobs",
+    ]);
+
+    const toolOutputs = chunks.filter((c) => c.type === "tool-output-available");
+    expect(toolOutputs.map((c) => c.toolCallId)).toEqual(["tc-1", "tc-2", "tc-3"]);
+    expect(toolOutputs[2]?.output).toMatchObject({
+      status: "tool_error",
+      tool: "list_interviews",
+      error: "DB locked momentarily",
+    });
+  });
+
+  it("preserves reasoning blocks across multi-step tool calls (deepseek-reasoner)", async () => {
+    (buildAgentTools as any).mockReturnValue({
+      list_jobs: tool({
+        description: "list jobs",
+        inputSchema: z.object({}),
+        execute: async () => ({ jobs: [{ id: "j1", title: "Backend" }] }),
+      }),
+    } satisfies Partial<ToolSet>);
+
+    const seenPrompts: unknown[] = [];
+    let step = 0;
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-reasoner",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async (opts: { prompt: unknown }) => {
+        seenPrompts.push(opts.prompt);
+        step += 1;
+        if (step === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                { type: "reasoning-start" as const, id: "r-1" },
+                { type: "reasoning-delta" as const, id: "r-1", delta: "First I should list saved jobs." },
+                { type: "reasoning-end" as const, id: "r-1" },
+                { type: "tool-call" as const, toolCallId: "tc-r1", toolName: "list_jobs", input: "{}" },
+                {
+                  type: "finish" as const,
+                  finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                  usage,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              { type: "reasoning-start" as const, id: "r-2" },
+              { type: "reasoning-delta" as const, id: "r-2", delta: "Now summarize." },
+              { type: "reasoning-end" as const, id: "r-2" },
+              { type: "text-start" as const, id: "t-1" },
+              { type: "text-delta" as const, id: "t-1", delta: "You have 1 job." },
+              { type: "text-end" as const, id: "t-1" },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "stop" as const, raw: "stop" },
+                usage,
+              },
+            ],
+          }),
+        };
+      }),
+    };
+
+    const { writer, chunks } = captureWriter();
+    await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-reasoner",
+      connectionId: "conn-1",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-reasoner",
+      systemPrompt: "System",
+      messages: [userMsg("check my jobs")],
+      writer,
+      signal: new AbortController().signal,
+      deps: { languageModel: lm as never },
+    });
+
+    expect(chunks.some((c) => c.type === "reasoning-delta")).toBe(true);
+    expect(seenPrompts).toHaveLength(2);
+    expect(JSON.stringify(seenPrompts[1])).toContain("First I should list saved jobs.");
+  });
+
+  it("fails fast with TOOLS_NOT_SUPPORTED when upstream rejects tools (no JSON fallback)", async () => {
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "openrouter",
+      modelId: "some/no-tools-model",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => {
+        throw new Error("No endpoints found that support tool use");
+      }),
+    };
+
+    const { writer } = captureWriter();
+    await expect(
+      runNativeStreamingTurn({
+        userId: "u1",
+        conversationId: "conv-no-tools",
+        connectionId: "conn-1",
+        provider: "OPENROUTER",
+        backendKind: "LOCAL_BYOK",
+        modelName: "some/no-tools-model",
+        systemPrompt: "System",
+        messages: [userMsg("hi")],
+        writer,
+        signal: new AbortController().signal,
+        deps: { languageModel: lm as never },
+      }),
+    ).rejects.toMatchObject({
+      name: "AIBusinessError",
+      code: "TOOLS_NOT_SUPPORTED",
+    });
+    expect(lm.doStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("repairs malformed tool JSON / feeds validation error back in-loop for self-healing", async () => {
+    const executedInputs: unknown[] = [];
+    (buildAgentTools as any).mockReturnValue({
+      get_job: tool({
+        description: "get job",
+        inputSchema: z.object({ jobId: z.string().min(1) }),
+        execute: async (inp) => {
+          executedInputs.push(inp);
+          return { status: "ok", job: { id: inp.jobId, title: "Backend" } };
+        },
+      }),
+    } satisfies Partial<ToolSet>);
+
+    let step = 0;
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                // Missing required jobId -> triggers repairToolCall + tool-error feedback to step 2
+                { type: "tool-call" as const, toolCallId: "tc-bad", toolName: "get_job", input: "{}" },
+                {
+                  type: "finish" as const,
+                  finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                  usage,
+                },
+              ],
+            }),
+          };
+        }
+        if (step === 2) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                // Self-healed with fenced JSON that deterministic cleaner also repairs
+                {
+                  type: "tool-call" as const,
+                  toolCallId: "tc-good",
+                  toolName: "get_job",
+                  input: '```json\n{"jobId":"job-42",}\n```',
+                },
+                {
+                  type: "finish" as const,
+                  finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                  usage,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              { type: "text-start" as const, id: "t-done" },
+              { type: "text-delta" as const, id: "t-done", delta: "Found Backend job." },
+              { type: "text-end" as const, id: "t-done" },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "stop" as const, raw: "stop" },
+                usage,
+              },
+            ],
+          }),
+        };
+      }),
+    };
+
+    const { writer } = captureWriter();
+    const result = await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-repair",
+      connectionId: "conn-1",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-chat",
+      systemPrompt: "System",
+      messages: [userMsg("read job 42")],
+      writer,
+      signal: new AbortController().signal,
+      deps: { languageModel: lm as never },
+    });
+
+    expect(result.steps).toBe(3);
+    expect(executedInputs).toEqual([{ jobId: "job-42" }]);
+  });
+
+  it("runs non-MCP ACCOUNT_LOGIN runtimes as honest text-only stream without pretending tool capabilities", async () => {
+    (executeAIConnectionTextStream as any).mockImplementation(async function* () {
+      yield { type: "text-delta", delta: "Text-only reply." };
+      yield { type: "completed", text: "Text-only reply." };
+    });
+
+    const { writer, chunks } = captureWriter();
+    const result = await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-text-only",
+      connectionId: "conn-devin",
+      provider: "DEVIN",
+      backendKind: "DEVIN_RUNTIME",
+      modelName: "swe-2",
+      systemPrompt: "System",
+      messages: [userMsg("hello")],
+      writer,
+      signal: new AbortController().signal,
+    });
+
+    expect(result.paused).toBe(false);
+    expect(result.answerChars).toBe("Text-only reply.".length);
+    expect(buildAgentTools).not.toHaveBeenCalled();
+    expect(chunks.some((c) => c.type === "text-delta")).toBe(true);
+    const callArg = (executeAIConnectionTextStream as any).mock.calls[0][0] as {
+      prompt: string;
+    };
+    expect(callArg.prompt).toContain("text-only mode with no Vocatrya business tools");
+  });
+});

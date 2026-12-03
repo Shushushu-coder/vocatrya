@@ -26,6 +26,13 @@ function nameOf(error: unknown): string {
   return error instanceof Error ? error.name : "";
 }
 
+export function isToolsUnsupportedError(error: unknown): boolean {
+  const message = messageOf(error);
+  return /does not support tools|tool (use|calling) (is )?not supported|no tools support|no endpoints found that support tool use|function calling (is )?not supported|tools are not supported/i.test(
+    message,
+  );
+}
+
 /**
  * One mapping shared by the route's pre-stream catch and by
  * toUIMessageStreamResponse's onError, so the same failure reads the same on
@@ -105,6 +112,8 @@ export function mapAgentError(
         return "This Managed AI model is not enabled for this account. Pick another model in Settings.";
       case "CAPABILITY_UNSUPPORTED":
         return "This Managed AI model lacks a capability Career Dialogue needs. Pick another model in Settings.";
+      case "TOOLS_NOT_SUPPORTED":
+        return "This model does not support native tool calling. Switch to a tool-capable model (such as DeepSeek, Claude, GPT, or Gemini) in Settings.";
       case "INVOCATION_ID_REQUIRED":
       case "INVOCATION_CONFLICT":
       case "INVOCATION_STATUS_UNKNOWN":
@@ -153,12 +162,8 @@ export function mapAgentError(
     return `Cannot reach ${provider}. Make sure the service is running, or switch provider in Settings.`;
   }
 
-  if (
-    /does not support tools|tool (use|calling) (is )?not supported|no tools support/i.test(
-      message,
-    )
-  ) {
-    return `${provider}${model ? ` / ${model}` : ""} cannot use tools, so it cannot add a job. Pick a tool-capable model in Settings.`;
+  if (isToolsUnsupportedError(error)) {
+    return `${provider}${model ? ` / ${model}` : ""} does not support native tool calling. Switch to a tool-capable model (such as DeepSeek, Claude, GPT, or Gemini) in Settings.`;
   }
 
   if (NoSuchToolError.isInstance?.(error) || /NoSuchTool/i.test(name)) {
@@ -202,12 +207,8 @@ export function agentErrorCode(error: unknown): string {
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|ECONNRESET/i.test(message)) {
     return "BACKEND_UNAVAILABLE";
   }
-  if (
-    /does not support tools|tool (use|calling) (is )?not supported|no tools support/i.test(
-      message,
-    )
-  ) {
-    return "AGENT_TOOL_NOT_ALLOWED";
+  if (isToolsUnsupportedError(error)) {
+    return "TOOLS_NOT_SUPPORTED";
   }
   if (
     InvalidToolApprovalError.isInstance?.(error) ||

@@ -15,7 +15,7 @@ import {
   getAgentTask,
   transitionAgentTaskStatus,
 } from "@/lib/agent/task/agentTaskStore";
-import { renderCareerDialoguePrompt } from "@/lib/agent/accountTurn";
+import { buildCareerDialogueContext } from "@/lib/agent/contextBudget";
 import { buildAgentChatSystemPrompt } from "@/lib/agent/prompt";
 import { resetDisposableDb } from "./helpers/backupTestDb";
 import { seedSprint, type Sprint } from "./helpers/agentTaskHandoffFixtures";
@@ -114,22 +114,23 @@ describe("create task -> write note -> new session sees the verified status line
     const messages = [
       { id: "u1", role: "user", parts: [{ type: "text", text: "继续推进这个任务。" }] },
     ] as never;
-    for (const profile of ["FAST_CHAT", "AGENT_DECISION", "AGENT_RESPONSE"] as const) {
-      const { prompt } = renderCareerDialoguePrompt({
+    for (const profile of ["NATIVE_STREAM", "FAST_CHAT", "AGENT_RESPONSE"] as const) {
+      const systemPrompt = buildAgentChatSystemPrompt("zh-CN", {
+        agentRole: "pilot",
+        taskExtraTools: session!.extraTools,
+      });
+      const res = buildCareerDialogueContext({
         profile,
-        systemPrompt: buildAgentChatSystemPrompt("zh-CN", {
-          agentRole: "pilot",
-          taskExtraTools: session!.extraTools,
-        }),
+        systemText: systemPrompt,
         messages,
         agentRole: "pilot",
         agentTaskId: session!.taskId,
         handoffLine: session!.handoffLine,
-        toolsBlock: "",
       });
-      expect(prompt).toContain("Active task state (system-maintained, verified");
-      expect(prompt).toContain("已失效");
-      expect(prompt).toContain("long-running job-search task");
+      if (!res.ok) throw new Error(res.code);
+      expect(res.transcript).toContain("Active task state (system-maintained, verified");
+      expect(res.transcript).toContain("已失效");
+      expect(systemPrompt).toContain("long-running job-search task");
     }
   });
 

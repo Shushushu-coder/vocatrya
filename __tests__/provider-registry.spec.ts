@@ -78,12 +78,13 @@ describe("PROVIDER_REGISTRY – openrouter entry", () => {
   });
 
   describe("parseModelsResponse", () => {
-    it("maps model ids and sorts alphabetically", () => {
+    it("filters to models supporting tools and sorts alphabetically", () => {
       const data = {
         data: [
-          { id: "mistral/mistral-7b" },
-          { id: "anthropic/claude-2" },
-          { id: "openai/gpt-4" },
+          { id: "mistral/mistral-7b", supported_parameters: ["tools"] },
+          { id: "anthropic/claude-2", supported_parameters: ["tools"] },
+          { id: "openai/gpt-4", supported_parameters: ["tools"] },
+          { id: "no-tools/model", supported_parameters: ["temperature"] },
         ],
       };
       expect(entry.parseModelsResponse!(data)).toEqual([
@@ -101,14 +102,20 @@ describe("PROVIDER_REGISTRY – openrouter entry", () => {
       expect(entry.parseModelsResponse!({ data: [] })).toEqual([]);
     });
 
-    it("returns a single model correctly", () => {
-      const data = { data: [{ id: "openai/gpt-4o" }] };
+    it("returns a single tool-capable model correctly", () => {
+      const data = {
+        data: [{ id: "openai/gpt-4o", supported_parameters: ["tools"] }],
+      };
       expect(entry.parseModelsResponse!(data)).toEqual(["openai/gpt-4o"]);
     });
 
-    it("sorts multiple models alphabetically", () => {
+    it("sorts multiple tool-capable models alphabetically", () => {
       const data = {
-        data: [{ id: "z-model" }, { id: "a-model" }, { id: "m-model" }],
+        data: [
+          { id: "z-model", supported_parameters: ["tools"] },
+          { id: "a-model", supported_parameters: ["tools"] },
+          { id: "m-model", supported_parameters: ["tools"] },
+        ],
       };
       expect(entry.parseModelsResponse!(data)).toEqual([
         "a-model",
@@ -120,9 +127,9 @@ describe("PROVIDER_REGISTRY – openrouter entry", () => {
     it("handles models with slash-separated provider/name format", () => {
       const data = {
         data: [
-          { id: "google/gemini-pro" },
-          { id: "anthropic/claude-3-opus" },
-          { id: "meta-llama/llama-3-8b" },
+          { id: "google/gemini-pro", supported_parameters: ["tools"] },
+          { id: "anthropic/claude-3-opus", supported_parameters: ["tools"] },
+          { id: "meta-llama/llama-3-8b", supported_parameters: ["tools"] },
         ],
       };
       const result = entry.parseModelsResponse!(data);

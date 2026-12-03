@@ -10,11 +10,12 @@
  */
 import "server-only";
 
-import { generateText, streamText, type ModelMessage } from "ai";
+import { generateText, streamText, type LanguageModel, type ModelMessage } from "ai";
 import {
   AI_BUSINESS_ERROR_CODES,
   AIBusinessError,
   byokApiKeyProviderFor,
+  classifyAIConnection,
   type AIBusinessErrorCode,
 } from "@/lib/ai/connections";
 import {
@@ -25,6 +26,7 @@ import { decodeBase64Bytes, AI_MEDIA_DATA_URL_RE, type AIMediaAttachment } from 
 import { PROVIDER_FACTORIES } from "@/lib/ai/provider-registry.server";
 import { resolveByokCredential } from "@/lib/ai/byok";
 import type { CredentialStoreDeps } from "@/lib/ai/credential-store";
+import prisma from "@/lib/db";
 import type { PrismaClient } from "@prisma/client";
 
 interface ByokConnectionRow {
@@ -125,6 +127,73 @@ async function byokLanguageModel(
     deps.credentialStore,
   );
   return factory(credential, input.model.trim());
+}
+
+/**
+ * Resolves an AI SDK `LanguageModel` directly from an ownership-scoped BYOK
+ * `AIConnection` row so the native Streaming Tool Loop can invoke `streamText`
+ * with native `tools` and `ModelMessage[]` without flattening prompts.
+ */
+export async function resolveByokLanguageModel(
+  input: { userId: string; connectionId: string; model: string },
+  deps: ByokExecutionDeps & {
+    dbClient?: Pick<PrismaClient, "aIConnection" | "apiKey">;
+  } = {},
+): Promise<{ model: LanguageModel; provider: string }> {
+  if (typeof input.model !== "string" || input.model.trim().length === 0) {
+    fail(AI_BUSINESS_ERROR_CODES.MODEL_UNAVAILABLE, "Model is required");
+  }
+  const db = deps.dbClient ?? prisma;
+  const connection = await db.aIConnection.findFirst({
+    where: { id: input.connectionId, userId: input.userId },
+    select: {
+      id: true,
+      status: true,
+      archivedAt: true,
+      backendKind: true,
+      provider: true,
+      authType: true,
+      credentialRef: true,
+      runtimeProfileRef: true,
+      accountIdentity: true,
+    },
+  });
+  if (!connection || connection.archivedAt !== null) {
+    fail(
+      AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
+      "The assigned AI connection is not available",
+    );
+  }
+  if (classifyAIConnection(connection) !== "BYOK") {
+    fail(
+      AI_BUSINESS_ERROR_CODES.UNSUPPORTED_PROVIDER_RUNTIME_COMBINATION,
+      "Connection is not a BYOK API-key connection",
+    );
+  }
+  switch (connection.status) {
+    case "CONNECTED":
+      break;
+    case "REAUTH_REQUIRED":
+      fail(
+        AI_BUSINESS_ERROR_CODES.REAUTH_REQUIRED,
+        "The assigned AI connection needs re-authentication",
+      );
+    case "DISCONNECTED":
+      fail(
+        AI_BUSINESS_ERROR_CODES.CONNECTION_DISCONNECTED,
+        "The assigned AI connection is disconnected",
+      );
+    default:
+      fail(
+        AI_BUSINESS_ERROR_CODES.CONNECTION_ERROR,
+        "The assigned AI connection is in an error state",
+      );
+  }
+  const lm = (await byokLanguageModel(
+    { userId: input.userId, connection, model: input.model },
+    deps,
+  )) as LanguageModel;
+  return { model: lm, provider: connection.provider };
 }
 
 function mapByokError(error: unknown, signal: AbortSignal): AIBusinessError {

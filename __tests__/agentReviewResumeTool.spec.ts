@@ -82,7 +82,9 @@ describe("review_resume agent tool", () => {
     expect(buildReviewResumeTool(ctx()).needsApproval).toBeUndefined();
   });
 
-  it("is registered in the tool registry", async () => {
+  // The dynamic tools import pulls the whole registry graph in — under a
+  // parallel sweep this can exceed the default 5s test timeout.
+  it("is registered in the tool registry", { timeout: 15000 }, async () => {
     const { buildAgentTools } = await import("@/lib/agent/tools");
     const tools = buildAgentTools(ctx());
     expect(Object.keys(tools)).toContain("review_resume");

@@ -41,7 +41,10 @@ describe("GET /api/ai/openrouter/models", () => {
     (resolveApiKey as any).mockResolvedValue("sk-or-valid");
 
     const mockModels = {
-      data: [{ id: "openai/gpt-4o" }, { id: "google/gemini-flash" }],
+      data: [
+        { id: "openai/gpt-4o", supported_parameters: ["tools", "temperature"] },
+        { id: "google/gemini-flash", supported_parameters: ["tools"] },
+      ],
     };
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,
@@ -60,6 +63,29 @@ describe("GET /api/ai/openrouter/models", () => {
         signal: expect.any(AbortSignal),
       }),
     );
+  });
+
+  it("filters out OpenRouter models that do not support tools by default", async () => {
+    (auth as any).mockResolvedValue({ user: { id: "user-1" } });
+    (resolveApiKey as any).mockResolvedValue("sk-or-valid");
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: [
+          { id: "openai/gpt-4o", supported_parameters: ["tools"] },
+          { id: "legacy/no-tools-model", supported_parameters: ["temperature"] },
+          { id: "legacy/missing-params" },
+        ],
+      }),
+    });
+
+    const response = await GET();
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.data).toEqual([
+      { id: "openai/gpt-4o", supported_parameters: ["tools"] },
+    ]);
   });
 
   it("passes the resolved API key as a Bearer token", async () => {

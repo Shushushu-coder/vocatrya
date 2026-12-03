@@ -304,6 +304,8 @@ export async function unifiedChatResponse(input: {
   taskSession: TaskSessionContext | null;
   /** M3 settings switch (3C) — routed from the persisted agent preferences. */
   pastConversationsSearchEnabled?: boolean;
+  /** Timestamp of the latest assistant activity before this turn (for TTL cold-start MC). */
+  lastAssistantTimestampMs?: number | null;
 }) {
   const {
     req,
@@ -1013,6 +1015,7 @@ export async function unifiedChatResponse(input: {
             let stepContextSize: CareerDialogueContextSize | undefined;
             const result = await runCareerDialogueTurn({
               userId,
+              conversationId,
               connectionId: step.connectionId,
               provider: step.provider,
               backendKind: step.backendKind,
@@ -1024,6 +1027,8 @@ export async function unifiedChatResponse(input: {
               fileTexts: i === 0 ? fileTexts : undefined,
               mediaAttachments: i === 0 ? request.mediaAttachments : undefined,
               pageContext,
+              conversationContext,
+              lastAssistantTimestampMs: input.lastAssistantTimestampMs,
               summary: summaryStatus.freshSummary,
               budgets: resolvedBudgets.budgets,
               // D04: never auto-insert L2 compaction between Step 1 and Step 2.

@@ -1,7 +1,6 @@
-import { runAccountAgentTurn } from "@/lib/agent/accountTurn";
+import { runNativeStreamingTurn } from "@/lib/agent/nativeStreamingTurn";
 import { createAccountRuntimeLanguageModel } from "@/lib/agent/accountLanguageModel";
 import { runNestedGeneration } from "@/lib/agent/nestedGeneration";
-import { executeAIConnectionText } from "@/lib/ai/execution";
 import { executeAIConnectionTextStream } from "@/lib/ai/streaming-execution";
 import { AI_BUSINESS_ERROR_CODES, AIBusinessError } from "@/lib/ai/connections";
 import { generateCoverLetterForJob } from "@/actions/coverLetter.actions";
@@ -12,11 +11,8 @@ import { preprocessJob } from "@/lib/ai/tools/preprocessing-job";
 import { preprocessResume, preprocessText } from "@/lib/ai/tools/preprocessing";
 import { APP_CONSTANTS } from "@/lib/constants";
 import type { UIMessage } from "ai";
-import { streamText } from "ai";
+import { simulateReadableStream, streamText } from "ai";
 
-vi.mock("@/lib/ai/execution", () => ({
-  executeAIConnectionText: vi.fn(),
-}));
 vi.mock("@/lib/ai/streaming-execution", () => ({
   executeAIConnectionTextStream: vi.fn(),
   checkStreamingTurnReadiness: vi.fn(),
@@ -35,7 +31,6 @@ vi.mock("@/actions/profile.actions", () => ({ saveResumeReviewResult: vi.fn() })
 vi.mock("@/actions/coverLetter.actions", () => ({ generateCoverLetterForJob: vi.fn() }));
 
 const streamEvents = executeAIConnectionTextStream as unknown as ReturnType<typeof vi.fn>;
-const decisionText = executeAIConnectionText as unknown as ReturnType<typeof vi.fn>;
 const findCanonicalResume = resolveCanonicalResumeForAgent as unknown as ReturnType<typeof vi.fn>;
 const findResume = resolveResumeForAgent as unknown as ReturnType<typeof vi.fn>;
 const findJob = resolveJobForAgent as unknown as ReturnType<typeof vi.fn>;
@@ -391,6 +386,67 @@ describe("account nested-generation settlement", () => {
     expect(JSON.stringify(line?.[1])).not.toContain("PROMPT-SECRET");
   });
 
+  function singleToolModel(toolName: string, inputObj: Record<string, unknown> = {}) {
+    let outerCall = 0;
+    return {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async (opts: { tools?: unknown[]; abortSignal?: AbortSignal }) => {
+        // Nested tool calls (review_resume / generate_cover_letter) invoke
+        // streamText without tools; delegate to executeAIConnectionTextStream
+        // via model().doStream so existing streamEvents mocks drive them!
+        if (!opts.tools || opts.tools.length === 0) {
+          return (model() as unknown as { doStream: (o: unknown) => Promise<unknown> }).doStream(opts);
+        }
+        outerCall += 1;
+        if (outerCall === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                {
+                  type: "tool-call" as const,
+                  toolCallId: `tc-${toolName}`,
+                  toolName,
+                  input: JSON.stringify(inputObj),
+                },
+                {
+                  type: "finish" as const,
+                  finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                  usage: {
+                    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 10, text: 10, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              { type: "text-start" as const, id: "t-done" },
+              { type: "text-delta" as const, id: "t-done", delta: "Done." },
+              { type: "text-end" as const, id: "t-done" },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "stop" as const, raw: "stop" },
+                usage: {
+                  inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+              },
+            ],
+          }),
+        };
+      }),
+    };
+  }
+
   it("review_resume reaches one successful tool result and persists the review once", async () => {
     streamEvents.mockReturnValue(
       streamOf([
@@ -399,21 +455,19 @@ describe("account nested-generation settlement", () => {
         { type: "completed", text: REVIEW },
       ]),
     );
-    decisionText.mockResolvedValue({
-      text: '{"type":"tool_call","tool":"review_resume","arguments":"{}"}',
-    });
     const { writer: turnWriter, chunks } = captureWriter();
     const result = await settle(
-      runAccountAgentTurn({
+      runNativeStreamingTurn({
         userId: "user-1",
         connectionId: "conn-1",
-        provider: "OPENAI",
-        backendKind: "CODEX_RUNTIME",
-        modelName: "gpt-test",
+        provider: "DEEPSEEK",
+        backendKind: "LOCAL_BYOK",
+        modelName: "deepseek-chat",
         systemPrompt: "system",
         messages: [userMsg("review my resume")],
         writer: turnWriter as never,
         signal: new AbortController().signal,
+        deps: { languageModel: singleToolModel("review_resume") as never },
       }),
     );
     expect(result.paused).toBe(false);
@@ -433,23 +487,21 @@ describe("account nested-generation settlement", () => {
         { type: "completed" },
       ]),
     );
-    decisionText.mockResolvedValue({
-      text: '{"type":"tool_call","tool":"generate_cover_letter","arguments":"{}"}',
-    });
     const { writer: turnWriter, chunks } = captureWriter();
     await settle(
-      runAccountAgentTurn({
+      runNativeStreamingTurn({
         userId: "user-1",
         connectionId: "conn-1",
-        provider: "OPENAI",
-        backendKind: "CODEX_RUNTIME",
-        modelName: "gpt-test",
+        provider: "DEEPSEEK",
+        backendKind: "LOCAL_BYOK",
+        modelName: "deepseek-chat",
         systemPrompt: "system",
         messages: [userMsg("write a cover letter")],
         pageContext: { jobId: "job-1" },
         writer: turnWriter as never,
         signal: new AbortController().signal,
         freshNativeFull: false,
+        deps: { languageModel: singleToolModel("generate_cover_letter") as never },
       }),
     );
     const outputs = chunks.filter((chunk) => chunk.type === "tool-output-available");
@@ -472,9 +524,6 @@ describe("account nested-generation settlement", () => {
       });
       yield { type: "completed", text: REVIEW };
     });
-    decisionText.mockResolvedValue({
-      text: '{"type":"tool_call","tool":"review_resume","arguments":"{}"}',
-    });
     const { writer: turnWriter, chunks } = captureWriter();
     const sink = {
       ...turnWriter,
@@ -483,23 +532,22 @@ describe("account nested-generation settlement", () => {
         if (part.type === "data-nested-stream") ac.abort();
       },
     };
-    await settle(
-      runAccountAgentTurn({
-        userId: "user-1",
-        connectionId: "conn-1",
-        provider: "OPENAI",
-        backendKind: "CODEX_RUNTIME",
-        modelName: "gpt-test",
-        systemPrompt: "system",
-        messages: [userMsg("review my resume")],
-        writer: sink as never,
-        signal: ac.signal,
-      }),
-    );
-    const outputs = chunks.filter((chunk) => chunk.type === "tool-output-available");
-    expect(outputs).toHaveLength(1);
-    expect(outputs[0].output).toMatchObject({ status: "generation_failed" });
-    expect(JSON.stringify(outputs[0].output)).not.toContain("## Summary");
+    await expect(
+      settle(
+        runNativeStreamingTurn({
+          userId: "user-1",
+          connectionId: "conn-1",
+          provider: "DEEPSEEK",
+          backendKind: "LOCAL_BYOK",
+          modelName: "deepseek-chat",
+          systemPrompt: "system",
+          messages: [userMsg("review my resume")],
+          writer: sink as never,
+          signal: ac.signal,
+          deps: { languageModel: singleToolModel("review_resume") as never },
+        }),
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
     expect(saveReview).not.toHaveBeenCalled();
     expect(chunks.filter((chunk) => chunk.type === "text-delta")).toHaveLength(0);
   });

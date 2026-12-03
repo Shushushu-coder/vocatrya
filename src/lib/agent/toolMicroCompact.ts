@@ -1,12 +1,19 @@
 /**
- * L1 zero-cost tool output micro-compaction.
+ * L1 zero-cost tool output micro-compaction (TTL-aware cold-start).
  *
- * Folds bulky historical tool results into concise, ID-free entity headlines
- * before sending transcripts to the model. Operates strictly on the in-memory
- * prompt projection; stored conversation rows and audit records are untouched.
+ * §4.3 / D7:
+ * - Never rewrite historical tool outputs during the KV cache warm window
+ *   (`idleGap < gapThresholdMinutes`, default 60 min).
+ * - On cold-start (`idleGap >= gapThresholdMinutes`), preserve the most recent
+ *   `keepRecent` (default 5) tool outputs verbatim and fold older bulky outputs
+ *   into concise summaries that preserve entity primary keys (`id`, `jobId`,
+ *   `resumeId`, `stepId`, `questionId`) for subsequent tool calls.
+ * - Operates strictly on the in-memory prompt projection; stored conversation
+ *   rows and audit records are untouched.
  */
 
-export const MICRO_COMPACT_KEEP_RECENT_TOOLS = 2;
+export const MICRO_COMPACT_TTL_MINUTES = 60;
+export const MICRO_COMPACT_KEEP_RECENT_TOOLS = 5;
 export const MICRO_COMPACT_MIN_TOKENS = 200;
 export const MICRO_COMPACT_LARGE_TEXT_CHARS = 400;
 export const MICRO_COMPACT_LARGE_LIST_ITEMS = 5;
@@ -31,6 +38,20 @@ const SAFE_SCALAR_KEYS = [
   "verdict",
   "url",
   "finalUrl",
+] as const;
+
+const PRESERVED_ENTITY_KEY_NAMES = [
+  "id",
+  "jobId",
+  "resumeId",
+  "stepId",
+  "questionId",
+  "coverLetterId",
+  "title",
+  "name",
+  "jobTitle",
+  "company",
+  "status",
 ] as const;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -68,6 +89,45 @@ function topTitles(
 function truncateHeadline(text: string, max = 220): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, Math.max(1, max - 1)).trimEnd()}…` : flat;
+}
+
+export function isCacheCold(
+  lastAssistantTimestampMs: number | null | undefined,
+  nowMs = Date.now(),
+  gapThresholdMinutes = MICRO_COMPACT_TTL_MINUTES,
+): boolean {
+  if (
+    typeof lastAssistantTimestampMs !== "number" ||
+    !Number.isFinite(lastAssistantTimestampMs)
+  ) {
+    return false;
+  }
+  const thresholdMs = Math.max(0, gapThresholdMinutes) * 60_000;
+  return nowMs - lastAssistantTimestampMs >= thresholdMs;
+}
+
+export function extractPreservedEntityKeys(
+  projectedOutput: unknown,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const obj = asRecord(projectedOutput);
+  if (!obj) return out;
+
+  const collect = (record: Record<string, unknown> | null) => {
+    if (!record) return;
+    for (const key of PRESERVED_ENTITY_KEY_NAMES) {
+      if (out[key] !== undefined) continue;
+      const val = record[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        out[key] = val.trim();
+      }
+    }
+  };
+
+  collect(obj);
+  collect(asRecord(obj.job));
+  collect(asRecord(obj.resume));
+  return out;
 }
 
 export function shouldMicroCompactToolOutput(
@@ -256,17 +316,25 @@ export function microCompactToolOutputLine(
   projectedOutput: unknown,
 ): string {
   const headline = summarizeToolOutputHeadline(toolName, projectedOutput);
-  return `Tool ${toolName} returned [compacted earlier output]: ${headline}. Re-call ${toolName} if full details are needed.`;
+  const preserved = extractPreservedEntityKeys(projectedOutput);
+  const idParts = (["id", "jobId", "resumeId", "stepId", "questionId"] as const)
+    .filter((k) => Boolean(preserved[k]))
+    .map((k) => `${k}=${preserved[k]}`);
+  const idSuffix = idParts.length > 0 ? ` [${idParts.join(", ")}]` : "";
+  return `Tool ${toolName} returned [compacted earlier output]: ${headline}${idSuffix}. Re-call ${toolName} if full details are needed.`;
 }
 
 export function microCompactToolOutputValue(
   toolName: string,
   projectedOutput: unknown,
 ): Record<string, unknown> {
+  const preserved = extractPreservedEntityKeys(projectedOutput);
   return {
+    ...preserved,
+    _cleared: true,
     _compacted: true,
     tool: toolName,
     summary: summarizeToolOutputHeadline(toolName, projectedOutput),
-    hint: "Earlier tool output omitted to save context; re-call the tool if full details are needed.",
+    hint: "Earlier tool output cleared after cache TTL; re-call the tool with the preserved ID if full details are needed.",
   };
 }
