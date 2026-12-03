@@ -167,7 +167,7 @@ const MAX_SEARCH_TITLE_CHARS = 200;
 // ~/.codex or injected — still fails the config/read self-check.
 const NATIVE_MCP_SERVER_KEY = "vocatrya_business";
 const NATIVE_MCP_TOKEN_ENV = "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN";
-const NATIVE_MCP_MAX_TOOLS = 24;
+const NATIVE_MCP_MAX_TOOLS = 48;
 
 // Validates the backend's per-turn bridge descriptor before it can reach the
 // spawn or the config. Returns {url, envVar, token, allowedTools} or null —

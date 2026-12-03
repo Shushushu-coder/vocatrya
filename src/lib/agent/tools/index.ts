@@ -23,6 +23,7 @@ import { buildTodayPlanReadTool, buildTodayPlanTool } from "./todayPlan";
 import { buildSearchPastConversationsTool } from "./searchPastConversations";
 import { buildListInterviewsTool } from "./listInterviews";
 import { buildInterviewWriteTool } from "./interviewWrite";
+import { buildP1P2AgentTools } from "./p1p2Tools";
 import type { PermissionMode } from "../preferences";
 
 // The three nested tools deliberately break the "a tool touches neither the
@@ -170,6 +171,11 @@ export function buildAgentTools(ctx: {
     search_past_conversations: buildSearchPastConversationsTool({
       userId: ctx.userId,
       conversationId: ctx.request?.conversationId,
+    }),
+    ...buildP1P2AgentTools({
+      userId: ctx.userId,
+      pageJobId: ctx.pageContext?.jobId,
+      request: ctx.request,
     }),
   };
 

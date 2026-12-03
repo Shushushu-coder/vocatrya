@@ -20,6 +20,7 @@ export type ReminderStatus =
 export const REMINDER_SOURCE_TYPE = {
   PROCESS_STEP: "PROCESS_STEP",
   JOB_DUE: "JOB_DUE",
+  USER_DEFINED: "USER_DEFINED",
 } as const;
 export type ReminderSourceType =
   (typeof REMINDER_SOURCE_TYPE)[keyof typeof REMINDER_SOURCE_TYPE];

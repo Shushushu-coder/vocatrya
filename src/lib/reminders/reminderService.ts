@@ -272,6 +272,10 @@ export async function reconcileReminders(
   }
   for (const reminder of reminders) {
     const sourceType = reminder.sourceType as ReminderSourceType;
+    // USER_DEFINED rows are standalone facts: there is no source row for the
+    // derived sync to rediscover, so the missing-target cleanup must not
+    // cancel them immediately after creation.
+    if (sourceType === REMINDER_SOURCE_TYPE.USER_DEFINED) continue;
     if (liveTargets.has(`${sourceType}:${reminder.targetId}`)) continue;
     await cancelPendingReminder(db, userId, sourceType, reminder.targetId);
   }

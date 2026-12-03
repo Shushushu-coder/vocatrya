@@ -6,6 +6,14 @@ const NOTION_CONFIRM_WRITES = ["notion_create_page", "notion_append_content", "n
 // All three Feishu writes are detached (proposal-gated) — no mode lifts the
 // card, same contract as the Notion detached writes.
 const FEISHU_CONFIRM_WRITES = ["feishu_create_doc", "feishu_append_content", "feishu_update_content"];
+const P1P2_READ_TOOLS = [
+  "list_tasks", "list_job_notes", "list_reminders", "list_contacts",
+  "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations",
+];
+const P1P2_WRITE_TOOLS = [
+  "task_write", "job_note_write", "reminder_write", "save_contact",
+  "update_application_profile", "resume_variant_write", "automation_write",
+];
 
 /**
  * `taskExtraTools` is the output of resolveTaskSessionTools (task/agentTaskTools.ts):
@@ -24,6 +32,11 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
     ...(role === "pilot" ? ["questions_write"] : []),
     "get_job", "list_interviews", "interview_write", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
+    ...P1P2_READ_TOOLS,
+    // P1/P2 business writes are Pilot-only, matching questions_write: the
+    // NULL legacy general-assistant surface must not inherit them merely
+    // because it historically skips role filtering.
+    ...(role === "pilot" ? P1P2_WRITE_TOOLS : []),
     // M3 cross-session scenario search: independent settings switch, default
     // on — explicit off keeps the tool out of every surface (3C).
     ...(input.pastConversationsSearchEnabled === false ? [] : ["search_past_conversations"]),
@@ -47,6 +60,9 @@ export function agentToolApproval(name: string, freshNativeFull: boolean, mode: 
   // Question-bank writes are user-curated long-lived data. The card stays in
   // every permission mode — including rules/full — on both execution paths.
   if (name === "questions_write") return "always";
+  // P1/P2 business writes are user-curated durable data or automation state;
+  // every permission mode keeps the approval card on both execution paths.
+  if (P1P2_WRITE_TOOLS.includes(name)) return "always";
   // Body edits apply immediately. Page deletion keeps a card in every mode, including full.
   if (name === "notion_update_content") return "none";
   // Job/progress writes are user-visible business mutations and keep their

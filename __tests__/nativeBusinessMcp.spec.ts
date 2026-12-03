@@ -221,6 +221,14 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       'match_job',
       'today_plan_read',
       'today_plan',
+      'list_tasks',
+      'list_job_notes',
+      'list_reminders',
+      'list_contacts',
+      'get_application_profile',
+      'list_resume_variants',
+      'get_job_search_metrics',
+      'list_automations',
       'search_past_conversations',
     ]);
     const withIntegrations = nativeBusinessAllowedTools({
@@ -268,6 +276,32 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.content[0].text).toContain('status');
+  });
+
+  it('creates a non-blocking durable proposal for task_write without writing the task', async () => {
+    const { conversation, requestId } = await createOwnedConversation({ agentRole: 'pilot' });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      allowedTools: ['task_write'],
+      agentRole: 'pilot',
+    });
+    const before = await db.task.count({ where: { userId } });
+    const result = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'task_write',
+      args: { action: 'create', title: 'Native follow-up', priority: 7 },
+      db: db as never,
+    });
+    if (!result.ok) throw new Error(result.error);
+    expect(result).toMatchObject({ ok: true });
+    const payload = JSON.parse(result.content[0].text) as { status?: string; proposalId?: string; tool?: string };
+    expect(payload).toMatchObject({ status: 'approval_required', tool: 'task_write' });
+    expect(await db.task.count({ where: { userId } })).toBe(before);
+    const proposal = await getOperationProposal(db, { userId, proposalId: payload.proposalId! });
+    expect(proposal).toMatchObject({ conversationId: conversation.id, toolName: 'task_write', status: 'PROPOSED' });
+    expect(proposal?.input).toMatchObject({ action: 'create', title: 'Native follow-up', priority: 7 });
   });
 
   it('passes list_jobs filters and pagination through the native bridge without exposing unsafe statuses', async () => {
