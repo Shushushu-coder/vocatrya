@@ -416,6 +416,14 @@ describe("POST /api/ai/chat", () => {
       "today_plan_read",
       "today_plan",
       "search_past_conversations",
+      "list_tasks",
+      "list_job_notes",
+      "list_reminders",
+      "list_contacts",
+      "get_application_profile",
+      "list_resume_variants",
+      "get_job_search_metrics",
+      "list_automations",
 
     ]);
   });
@@ -588,6 +596,14 @@ describe("POST /api/ai/chat", () => {
       "today_plan_read",
       "today_plan",
       "search_past_conversations",
+      "list_tasks",
+      "list_job_notes",
+      "list_reminders",
+      "list_contacts",
+      "get_application_profile",
+      "list_resume_variants",
+      "get_job_search_metrics",
+      "list_automations",
 
     ]);
     expect(streamArgs().system).toContain("add_job");
