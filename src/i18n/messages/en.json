@@ -3253,7 +3253,19 @@
     "paginationHint": "Preview pagination is approximate. The exported PDF is authoritative.",
     "pageCount": "{count} pages",
     "overflow": "{count} pages exceeds the {target}-page target. Shorten or hide content, or continue exporting.",
-    "deleteWarning": "Removal affects this version only. Manual content exists only in this version and cannot be added again from the material library. Linked source materials remain intact."
+    "deleteWarning": "Removal affects this version only. Manual content exists only in this version and cannot be added again from the material library. Linked source materials remain intact.",
+    "compactCnTemplate": "Compact Chinese one-page",
+    "density": "Density",
+    "densityCompact": "Compact",
+    "densityNormal": "Normal",
+    "densityComfortable": "Comfortable",
+    "marginMm": "Margins",
+    "exportFileNamePattern": "Export file name pattern",
+    "exportFileNamePatternHint": "{fullName}-{targetRoleOrVariant}-{phone}",
+    "compactLayoutAction": "Switch to compact layout",
+    "syncEducation": "Sync from career profile",
+    "setBody": "Make body text",
+    "setBullet": "Make bullet"
   },
   "resumeVariants": {
     "exportPDF": "Export PDF",
@@ -3405,7 +3417,20 @@
     "continueEditing": "Continue editing",
     "continueEditingSuccess": "Working draft ready",
     "viewingSnapshotBanner": "Viewing historical snapshot v{number} (read-only)",
-    "returnToWorkingDraft": "Return to working draft"
+    "returnToWorkingDraft": "Return to working draft",
+    "fieldTargetRole": "Target role",
+    "fieldWechatId": "WeChat ID",
+    "fieldCurrentCity": "Current city",
+    "fieldGraduationCohort": "Graduation cohort",
+    "targetRolePrefix": "Target role",
+    "syncHeaderFromProfile": "Sync header from application profile",
+    "headerAutosaveHint": "Changes save automatically",
+    "metaPrimaryTitle": "Primary title (school/company/project)",
+    "metaSecondaryTitle": "Secondary title (degree/role)",
+    "metaDateRange": "Date range",
+    "metaLocation": "Location",
+    "metaSummaryLine": "Summary line (GPA/rank/stack)",
+    "addEducationItem": "Add education"
   },
   "notFound": {
     "title": "Not found",

@@ -4,6 +4,7 @@ import { managedLockFromRow } from "@/lib/ai/managed-provenance";
 import { assertResumeV1Writable } from "./capabilities";
 import { hashEvidenceContent } from "./resumeProvenanceService";
 import { buildResumeHeaderSnapshot } from "./resumeHeaderSnapshot";
+import { buildResumeItemMetaFromImport, resumeItemMetaMirrorTitle, serializeResumeItemMetaSnapshot } from "./resumeItemMeta";
 import { resolveCompany } from "@/lib/jobs/resolve";
 import { ResumeVariantService } from "./resumeVariantService";
 import { importDate, importProfileFields, validateResumeImport, type ParsedResumeImport, type ResumeImportItem } from "./resumeImportContract";
@@ -29,6 +30,19 @@ const detailKeys = {
 function structuredData(item: ResumeImportItem) {
   // Preserve date precision and source even when the typed DateTime is null.
   return JSON.stringify({ source: "RESUME_IMPORT", sourceText: item.sourceText, fields: item.structuredFields, uncertainty: item.uncertainty });
+}
+
+function importSectionSystemKind(section: { title: string; items: Pick<ResumeImportItem, "type">[] }): string {
+  const types = new Set(section.items.map((item) => item.type));
+  if (types.size === 1 && types.has("EDUCATION")) return "EDUCATION";
+  if ([...types].every((type) => type === "INTERNSHIP" || type === "EMPLOYMENT")) return "EXPERIENCE";
+  if (types.size === 1 && types.has("PROJECT")) return "PROJECTS";
+  if (types.size === 1 && types.has("SKILL")) return "SKILLS";
+  if (/教育|education/i.test(section.title)) return "EDUCATION";
+  if (/实习|工作|经历|experience|employment|internship/i.test(section.title)) return "EXPERIENCE";
+  if (/项目|project/i.test(section.title)) return "PROJECTS";
+  if (/技能|skill/i.test(section.title)) return "SKILLS";
+  return "CUSTOM";
 }
 
 async function existingMaterial(db: ImportDb, userId: string, item: ResumeImportItem) {
@@ -143,18 +157,21 @@ export async function persistResumeImport(db: PrismaClient, userId: string, inpu
       for (const [sectionOrder, section] of kept.sections.entries()) {
         const createdSection = await tx.resumeVariantSection.create({ data: {
           resumeVariantVersionId: versionId, title: section.title, sortOrder: sectionOrder,
-          systemKind: "CUSTOM",
+          systemKind: importSectionSystemKind(section),
         } });
         for (const [itemOrder, item] of section.items.entries()) {
           const material = await existingMaterial(tx, userId, item) ?? await createMaterial(tx, userId, item);
+          const meta = buildResumeItemMetaFromImport(item);
           const sectionItem = await tx.resumeVariantSectionItem.create({ data: {
-            resumeVariantSectionId: createdSection.id, careerMaterialItemId: material.id, materialTitleSnapshot: material.title,
+            resumeVariantSectionId: createdSection.id, careerMaterialItemId: material.id,
+            materialTitleSnapshot: resumeItemMetaMirrorTitle(meta) ?? material.title,
+            itemMetaSnapshot: serializeResumeItemMetaSnapshot(meta),
             itemKind: item.type, sortOrder: itemOrder,
           } });
           for (const [expressionOrder, content] of item.expressions.entries()) {
             const candidates = item.evidenceCandidates.filter((candidate) => candidate.expressionIndex === expressionOrder);
             const expression = await tx.resumeExpression.create({ data: {
-              resumeVariantSectionItemId: sectionItem.id, content, kind: "BODY", sortOrder: expressionOrder,
+              resumeVariantSectionItemId: sectionItem.id, content, kind: expressionOrder === 0 ? "BODY" : "BULLET", sortOrder: expressionOrder,
               evidenceStatus: candidates.length ? "LINKED" : "UNLINKED",
             } });
             for (const candidate of candidates) {

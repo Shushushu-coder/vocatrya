@@ -19,6 +19,10 @@ import {
   restoreResumeSnapshotToWorkingDraft,
   ensureResumeWorkingDraft,
   deleteResumeVersion,
+  updateResumeHeaderSnapshot,
+  updateResumeSectionItemMeta,
+  syncResumeEducationSection,
+  syncResumeHeaderFromProfile,
 } from "@/actions/resumeVariant.actions";
 import { getApplicationTimeline } from "@/actions/application.actions";
 
@@ -66,6 +70,9 @@ vi.mock("@/actions/resumeVariant.actions", () => ({
   updateResumeExpression: vi.fn(),
   updateResumeHeaderSnapshot: vi.fn(),
   updateResumeSection: vi.fn(),
+  updateResumeSectionItemMeta: vi.fn(),
+  syncResumeEducationSection: vi.fn(),
+  syncResumeHeaderFromProfile: vi.fn(),
 }));
 
 vi.mock("@/actions/application.actions", () => ({
@@ -163,6 +170,79 @@ describe("Resume Variant V1 product polish UI", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Freeze version" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Version status")).not.toBeInTheDocument();
+  });
+
+  it("edits education five-tuples inline, exposes manual sync and hides the education library group", async () => {
+    getVariant.mockResolvedValue({ success: true, data: { name: "Campus", currentVersionId: "ver-1" } });
+    listVersions.mockResolvedValue({ success: true, data: [{ id: "ver-1", versionNumber: 1, status: "DRAFT", currentVersion: true }] });
+    const item = {
+      id: "edu-item", itemKind: "EDUCATION", careerMaterialItemId: "mat-edu", materialTitleSnapshot: "University · BSc Computer Science",
+      itemMetaSnapshot: JSON.stringify({ primaryTitle: "University", secondaryTitle: "BSc Computer Science", dateRangeText: "2022 – 2026", locationText: "Shanghai", summaryLine: "GPA 3.9/4.0" }),
+      sortOrder: 0, careerMaterialItem: { id: "mat-edu", title: "University", type: "EDUCATION", archivedAt: null }, expressions: [],
+    };
+    getVersion.mockResolvedValue({ success: true, data: draftGraph({
+      sections: [{ id: "sec-edu", title: "Education", systemKind: "EDUCATION", sortOrder: 0, items: [item] }],
+    }) });
+    listMaterials.mockResolvedValue({ success: true, data: [
+      { id: "mat-edu", title: "Education library entry", type: "EDUCATION", evidence: [] },
+      { id: "mat-project", title: "Project library entry", type: "PROJECT", evidence: [] },
+    ] });
+    vi.mocked(updateResumeSectionItemMeta).mockResolvedValue({ success: true, data: item });
+    const user = userEvent.setup();
+    render(<ResumeVariantWorkspace variantId="var-1" />);
+
+    expect(await screen.findByRole("button", { name: "Sync from career profile" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add education" })).toBeInTheDocument();
+    expect(screen.queryByText("Education library entry")).not.toBeInTheDocument();
+    expect(screen.getByText("Project library entry")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Move to section")).not.toBeInTheDocument();
+    expect(screen.queryAllByLabelText("Drag handle")).toHaveLength(0);
+
+    const primary = screen.getByLabelText("Primary title (school/company/project)");
+    await user.clear(primary);
+    await user.type(primary, "Version-local school");
+    await user.tab();
+    await waitFor(() => expect(updateResumeSectionItemMeta).toHaveBeenCalledWith({
+      itemId: "edu-item",
+      meta: {
+        primaryTitle: "Version-local school",
+        secondaryTitle: "BSc Computer Science",
+        dateRangeText: "2022 – 2026",
+        locationText: "Shanghai",
+        summaryLine: "GPA 3.9/4.0",
+      },
+    }));
+  });
+
+  it("autosaves the extended header on blur without a manual save button", async () => {
+    getVariant.mockResolvedValue({ success: true, data: { name: "Campus", currentVersionId: "ver-1" } });
+    listVersions.mockResolvedValue({ success: true, data: [{ id: "ver-1", versionNumber: 1, status: "DRAFT", currentVersion: true }] });
+    getVersion.mockResolvedValue({ success: true, data: draftGraph({
+      headerSnapshot: JSON.stringify({ fullName: "Chen", targetRole: "Backend Engineer", wechatId: "chen-wx", currentCity: "Shanghai", graduationCohort: "2026" }),
+    }) });
+    vi.mocked(updateResumeHeaderSnapshot).mockResolvedValue({ success: true, data: {} });
+    const user = userEvent.setup();
+    render(<ResumeVariantWorkspace variantId="var-1" />);
+
+    expect(await screen.findByLabelText("Target role")).toHaveValue("Backend Engineer");
+    expect(screen.getByLabelText("WeChat ID")).toHaveValue("chen-wx");
+    expect(screen.getByLabelText("Current city")).toHaveValue("Shanghai");
+    expect(screen.getByLabelText("Graduation cohort")).toHaveValue("2026");
+    expect(screen.getByRole("button", { name: "Sync header from application profile" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+
+    const name = screen.getByLabelText("Full name");
+    await user.clear(name);
+    await user.type(name, "Chen Qiming");
+    await user.tab();
+    await waitFor(() => expect(updateResumeHeaderSnapshot).toHaveBeenCalledWith(expect.objectContaining({
+      versionId: "ver-1",
+      fullName: "Chen Qiming",
+      targetRole: "Backend Engineer",
+      wechatId: "chen-wx",
+      currentCity: "Shanghai",
+      graduationCohort: "2026",
+    })));
   });
 
   it("moves an item to another section and hides the preview", async () => {
@@ -591,5 +671,85 @@ describe("Resume Variant V1 product polish UI", () => {
     expect(await screen.findByText(/Read-only/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue editing" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Restore to working draft" })).not.toBeInTheDocument();
+  });
+
+  it("preserves focus and typed characters in secondaryTitle when saving primaryTitle on blur", async () => {
+    const user = userEvent.setup();
+    getVariant.mockResolvedValue({ success: true, data: { name: "Campus", currentVersionId: "ver-1" } });
+    listVersions.mockResolvedValue({ success: true, data: [{ id: "ver-1", versionNumber: 1, status: "DRAFT", currentVersion: true }] });
+    const item = {
+      id: "proj-item",
+      itemKind: "PROJECT",
+      careerMaterialItemId: null,
+      materialTitleSnapshot: "Project Alpha",
+      itemMetaSnapshot: JSON.stringify({
+        primaryTitle: "Project Alpha",
+        secondaryTitle: null,
+        dateRangeText: null,
+        locationText: null,
+        summaryLine: null,
+      }),
+      sortOrder: 0,
+      careerMaterialItem: null,
+      expressions: [],
+    };
+    getVersion.mockResolvedValue({
+      success: true,
+      data: draftGraph({
+        sections: [{ id: "sec-1", title: "Projects", systemKind: "PROJECTS", sortOrder: 0, items: [item] }],
+      }),
+    });
+    let resolveSave!: (value: { success: true; data: Record<string, unknown> }) => void;
+    vi.mocked(updateResumeSectionItemMeta).mockImplementationOnce(
+      () => new Promise((done) => { resolveSave = done; }),
+    );
+
+    render(<ResumeVariantWorkspace variantId="var-1" />);
+    const primaryInput = await screen.findByLabelText("Primary title (school/company/project)");
+    const secondaryInput = screen.getByLabelText("Secondary title (degree/role)");
+
+    await user.clear(primaryInput);
+    await user.type(primaryInput, "Project Beta");
+    await user.tab();
+    expect(secondaryInput).toHaveFocus();
+    await user.type(secondaryInput, "Lead");
+
+    resolveSave({
+      success: true,
+      data: {
+        ...item,
+        materialTitleSnapshot: "Project Beta",
+        itemMetaSnapshot: JSON.stringify({
+          primaryTitle: "Project Beta",
+          secondaryTitle: null,
+          dateRangeText: null,
+          locationText: null,
+          summaryLine: null,
+        }),
+      },
+    });
+
+    await waitFor(() => expect(updateResumeSectionItemMeta).toHaveBeenCalledTimes(1));
+    expect(secondaryInput).toHaveFocus();
+    expect(secondaryInput).toHaveValue("Lead");
+  });
+
+  it("does not save header on focus-blur without edits", async () => {
+    const user = userEvent.setup();
+    getVariant.mockResolvedValue({ success: true, data: { name: "Campus", currentVersionId: "ver-1" } });
+    listVersions.mockResolvedValue({ success: true, data: [{ id: "ver-1", versionNumber: 1, status: "DRAFT", currentVersion: true }] });
+    getVersion.mockResolvedValue({
+      success: true,
+      data: draftGraph({
+        headerSnapshot: JSON.stringify({ fullName: "Ada Lovelace", headline: null, email: null, phone: null, address: null, links: [] }),
+      }),
+    });
+
+    render(<ResumeVariantWorkspace variantId="var-1" />);
+    const fullNameInput = await screen.findByLabelText("Full name");
+    await user.click(fullNameInput);
+    await user.tab();
+
+    expect(updateResumeHeaderSnapshot).not.toHaveBeenCalled();
   });
 });

@@ -38,7 +38,7 @@ afterAll(async () => {
 
 it("stores bytes, hash, size and the backup-compatible logical key; download exposes identical bytes", async () => {
   const artifact = await artifacts().createExport(versionId, bytes);
-  expect(artifact).toMatchObject({ kind: "EXPORT", format: "PDF", byteSize: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), fileName: "张三_校园_简历.pdf" });
+  expect(artifact).toMatchObject({ kind: "EXPORT", format: "PDF", byteSize: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), fileName: "张三-校园_简历.pdf" });
   expect(artifact.storageKey).toBe(logicalResumeArtifactStorageKey(artifact.id, artifact.fileName));
   expect((await artifacts().openForDownload(artifact.id)).bytes).toEqual(bytes);
   expect(await fs.readFile(path.join(ctx.uploadsRoot, artifact.storageKey))).toEqual(bytes);
@@ -86,7 +86,7 @@ it("generates draft DOCX ephemerally without creating an artifact row", async ()
   const service = new ResumeVariantService(db, owner, env);
   const draft = await service.createVariant({ name: "Draft", headerSnapshot: JSON.stringify({ fullName: "张三" }) });
   const exported = await artifacts().createEphemeralDocxExport(draft.currentVersionId!);
-  expect(exported.fileName).toBe("张三_Draft.docx");
+  expect(exported.fileName).toBe("张三-Draft.docx");
   expect(exported.bytes.byteLength).toBeGreaterThan(100);
   expect(await db.resumeArtifact.count({ where: { resumeVariantVersionId: draft.currentVersionId! } })).toBe(0);
   await expect(artifacts().createEphemeralDocxExport(versionId)).rejects.toMatchObject({ code: "VERSION_NOT_DRAFT" });
@@ -129,9 +129,14 @@ it.each(["../x", "resume-artifacts/id/..", "resume-artifacts/../x.pdf", "C:/outs
   expect(() => resolveResumeArtifactStorageKey(key, ctx.uploadsRoot)).toThrow("Invalid artifact storage key");
 });
 
-it("sanitizes Windows names and falls back for an empty header", () => {
-  expect(resumeExportFileName(null, "General")).toBe("resume.pdf");
-  expect(resumeExportFileName('{"fullName":"A:B?"}', "C<D>\"|\\/*")).toBe("A_B__C_D______.pdf");
+it("sanitizes Windows names, uses the variant fallback and honors a custom safe pattern", () => {
+  expect(resumeExportFileName(null, "General")).toBe("General.pdf");
+  expect(resumeExportFileName('{"fullName":"A:B?"}', "C<D>\"|\\/*")).toBe("A_B-C_D.pdf");
+  expect(resumeExportFileName(
+    '{"fullName":"张三","targetRole":"后端工程师","phone":"13900000000"}',
+    "校园简历",
+    JSON.stringify({ builder: { exportFileNamePattern: "{fullName}_{targetRoleOrVariant}" } }),
+  )).toBe("张三_后端工程师.pdf");
 });
 
 it("checks write and read gates before domain queries and file writes", async () => {

@@ -1,4 +1,4 @@
-@page { size: A4 portrait; margin: 15mm; }
+@page { size: A4 portrait; }
 .resume-print { color: #000; background: #fff; color-scheme: light; }
 .resume-print .text-muted-foreground { color: #555; }
 .resume-print-item { break-inside: avoid; page-break-inside: avoid; }

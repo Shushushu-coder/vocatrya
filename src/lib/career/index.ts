@@ -188,6 +188,28 @@ export type {
 } from "./candidateProfileService";
 export { ResumeVariantService } from "./resumeVariantService";
 export {
+  buildResumeItemMetaFromImport,
+  buildResumeItemMetaFromMaterial,
+  emptyResumeItemMeta,
+  formatResumeItemDateRange,
+  parseResumeItemMetaSnapshot,
+  resolveResumeItemMeta,
+  resumeItemMetaMirrorTitle,
+  serializeResumeItemMetaSnapshot,
+  splitMaterialNotesIntoBullets,
+} from "./resumeItemMeta";
+export type { ResumeItemMetaSnapshot } from "./resumeItemMeta";
+export {
+  defaultResumeLayoutConfig,
+  mergeResumeLayoutConfig,
+  parseResumeLayoutConfig,
+  resolveResumeExportFileBaseName,
+  serializeResumeLayoutConfig,
+  resumeLayoutTypography,
+  DEFAULT_EXPORT_FILE_NAME_PATTERN,
+} from "./resumeLayoutConfig";
+export type { ResumeLayoutConfig, ResumeLayoutDensity, ResumeLayoutMarginMm, ResumeLayoutTemplate, ResumeLayoutTypography } from "./resumeLayoutConfig";
+export {
   RESUME_SECTION_SYSTEM_KIND,
   RESUME_SECTION_SYSTEM_KINDS,
   RESUME_SECTION_ITEM_KIND,

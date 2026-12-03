@@ -99,7 +99,8 @@ export function ResumeMaterialLibrary({ materials, sections, disabled, onAdd }: 
 }) {
   const { t } = useI18n(); const [search, setSearch] = useState(""); const [target, setTarget] = useState("");
   const selected = sections.some((s) => s.id === target) ? target : sections[0]?.id ?? "";
-  const matches = materials.filter((m) => `${m.title} ${m.evidence.map((e) => e.content).join(" ")}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
+  const libraryMaterials = materials.filter((material) => material.type !== "EDUCATION");
+  const matches = libraryMaterials.filter((m) => `${m.title} ${m.evidence.map((e) => e.content).join(" ")}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   const groups = [...new Set(matches.map((m) => m.type))];
   return <aside className="min-w-0 space-y-3 rounded-lg border p-3 xl:sticky xl:top-4 xl:max-h-[85vh] xl:overflow-y-auto" aria-label={t("resumeBuilder.library")}>
     <h2 className="font-medium">{t("resumeBuilder.library")}</h2>

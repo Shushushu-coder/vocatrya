@@ -44,13 +44,13 @@ import { ResumeVersionDiffView } from "./ResumeVersionDiffView";
 import { ResumePagedPreview } from "./ResumePagedPreview";
 import { ResumePreviewPane } from "./ResumePreviewPane";
 import { ResumeBuilderDnd, BuilderSortable, BuilderSortableGroup, ResumeMaterialLibrary, type BuilderDrop, type LibraryDrag } from "./ResumeBuilderDnd";
-import { parseResumeLayoutConfig } from "@/lib/career/resumeLayoutConfig";
+import { parseResumeLayoutConfig, resolveResumeExportFileBaseName } from "@/lib/career/resumeLayoutConfig";
+import { resolveResumeItemMeta, serializeResumeItemMetaSnapshot, type ResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
 import type { ResumeDiffChange } from "@/lib/career/resumeVersionDiff";
-import { setResumeContentHidden, attachResumeMaterial, addResumeEvidence, syncResumeMaterialTitle, updateResumeLayout, listResumeTargetJobs, updateResumeTargetJob, compareResumeVersions, ensureResumeWorkingDraft, saveResumeVersionCheckpoint, restoreResumeSnapshotToWorkingDraft } from "@/actions/resumeVariant.actions";
+import { setResumeContentHidden, attachResumeMaterial, addResumeEvidence, syncResumeMaterialTitle, updateResumeLayout, listResumeTargetJobs, updateResumeTargetJob, compareResumeVersions, ensureResumeWorkingDraft, saveResumeVersionCheckpoint, restoreResumeSnapshotToWorkingDraft, updateResumeSectionItemMeta, syncResumeEducationSection, syncResumeHeaderFromProfile } from "@/actions/resumeVariant.actions";
 import { ResumeExportControl } from "./ResumeExportControl";
 
 const MATERIAL_TYPE_ORDER = [
-  CAREER_MATERIAL_TYPE.EDUCATION,
   CAREER_MATERIAL_TYPE.INTERNSHIP,
   CAREER_MATERIAL_TYPE.PROJECT,
   CAREER_MATERIAL_TYPE.RESEARCH,
@@ -87,6 +87,7 @@ type ItemRow = {
   hiddenAt?: string | Date | null;
   originRefId?: string | null;
   materialTitleSnapshot: string | null;
+  itemMetaSnapshot?: string | null;
   id: string;
   itemKind: string;
   careerMaterialItemId: string | null;
@@ -144,6 +145,75 @@ function moveIds(ids: string[], index: number, direction: -1 | 1): string[] | nu
   return copy;
 }
 
+
+const ITEM_META_FIELDS = [
+  ["primaryTitle", "resumeVariants.metaPrimaryTitle"],
+  ["secondaryTitle", "resumeVariants.metaSecondaryTitle"],
+  ["dateRangeText", "resumeVariants.metaDateRange"],
+  ["locationText", "resumeVariants.metaLocation"],
+] as const;
+
+function normalizeResumeItemMeta(meta: Partial<ResumeItemMetaSnapshot>): ResumeItemMetaSnapshot {
+  return {
+    primaryTitle: meta.primaryTitle?.trim() || null,
+    secondaryTitle: meta.secondaryTitle?.trim() || null,
+    dateRangeText: meta.dateRangeText?.trim() || null,
+    locationText: meta.locationText?.trim() || null,
+    summaryLine: meta.summaryLine?.trim() || null,
+  };
+}
+
+function sameResumeItemMeta(a: ResumeItemMetaSnapshot, b: ResumeItemMetaSnapshot): boolean {
+  return (
+    (a.primaryTitle ?? null) === (b.primaryTitle ?? null) &&
+    (a.secondaryTitle ?? null) === (b.secondaryTitle ?? null) &&
+    (a.dateRangeText ?? null) === (b.dateRangeText ?? null) &&
+    (a.locationText ?? null) === (b.locationText ?? null) &&
+    (a.summaryLine ?? null) === (b.summaryLine ?? null)
+  );
+}
+
+/** Shared inline five-field editor for linked and handwritten items. Writes stay version-local. */
+function ResumeItemMetaEditor({ value, savedMeta, itemId, editable, onChange, onSave }: {
+  value: ResumeItemMetaSnapshot;
+  savedMeta: ResumeItemMetaSnapshot;
+  itemId: string;
+  editable: boolean;
+  onChange: (meta: ResumeItemMetaSnapshot) => void;
+  onSave: (meta: ResumeItemMetaSnapshot) => Promise<boolean>;
+}) {
+  const { t } = useI18n();
+  const save = () => {
+    const normalized = normalizeResumeItemMeta(value);
+    if (sameResumeItemMeta(normalized, savedMeta)) return;
+    void onSave(normalized);
+  };
+  return (
+    <div className="mt-3 grid gap-2 rounded-md bg-muted/30 p-2 sm:grid-cols-2" data-testid={`item-meta-editor-${itemId}`}>
+      {ITEM_META_FIELDS.map(([key, label]) => (
+        <Input
+          key={key}
+          aria-label={t(label)}
+          placeholder={t(label)}
+          value={value[key] ?? ""}
+          disabled={!editable}
+          onChange={(event) => onChange({ ...value, [key]: event.target.value })}
+          onBlur={save}
+        />
+      ))}
+      <Input
+        aria-label={t("resumeVariants.metaSummaryLine")}
+        placeholder={t("resumeVariants.metaSummaryLine")}
+        className="sm:col-span-2"
+        value={value.summaryLine ?? ""}
+        disabled={!editable}
+        onChange={(event) => onChange({ ...value, summaryLine: event.target.value })}
+        onBlur={save}
+      />
+    </div>
+  );
+}
+
 export function ResumeVariantWorkspace({
   variantId,
   initialVersionId,
@@ -175,6 +245,10 @@ export function ResumeVariantWorkspace({
     phone: "",
     address: "",
     links: "",
+    targetRole: "",
+    wechatId: "",
+    currentCity: "",
+    graduationCohort: "",
   });
   const [sectionTitle, setSectionTitle] = useState("");
   const [materials, setMaterials] = useState<MaterialOption[]>([]);
@@ -184,6 +258,7 @@ export function ResumeVariantWorkspace({
     materialId: string | null;
   } | null>(null);
   const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<string[]>([]);
+  const [liveItemMeta, setLiveItemMeta] = useState<Record<string, ResumeItemMetaSnapshot>>({});
   const [expressionDrafts, setExpressionDrafts] = useState<Record<string, string>>({});
   const [confirm, setConfirm] = useState<{
     kind: "section" | "item" | "restore" | "version";
@@ -192,6 +267,12 @@ export function ResumeVariantWorkspace({
   const [loadError, setLoadError] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const pendingSaves = useRef(new Set<Promise<boolean>>());
+  const headerFormRef = useRef(headerForm);
+  const headerSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  headerFormRef.current = headerForm;
+  useEffect(() => () => {
+    if (headerSaveTimer.current) clearTimeout(headerSaveTimer.current);
+  }, []);
 
   const load = useCallback(
     async (preferredVersionId?: string) => {
@@ -250,7 +331,7 @@ export function ResumeVariantWorkspace({
       const loaded = graph.data as VersionGraph;
       setVersion(loaded);
       const changedVersion = loadedVersion.current !== loaded.id;
-      if (changedVersion) { setLiveExpressions({}); setLiveTitles({}); setComparison(null); headerDirty.current = false; }
+      if (changedVersion) { setLiveExpressions({}); setLiveTitles({}); setLiveItemMeta({}); setComparison(null); headerDirty.current = false; }
       loadedVersion.current = loaded.id;
       const header = parseResumeHeaderSnapshot(loaded.headerSnapshot);
       if (!headerDirty.current) setHeaderForm({
@@ -260,6 +341,10 @@ export function ResumeVariantWorkspace({
         phone: header.phone ?? "",
         address: header.address ?? "",
         links: header.links.map((link) => link.url).join("\n"),
+        targetRole: header.targetRole ?? "",
+        wechatId: header.wechatId ?? "",
+        currentCity: header.currentCity ?? "",
+        graduationCohort: header.graduationCohort ?? "",
       });
     },
     [t, variantId],
@@ -287,6 +372,7 @@ export function ResumeVariantWorkspace({
     const groups = new Map<string, MaterialOption[]>();
     for (const type of MATERIAL_TYPE_ORDER) groups.set(type, []);
     for (const material of materials) {
+      if (material.type === CAREER_MATERIAL_TYPE.EDUCATION) continue;
       const list = groups.get(material.type) ?? [];
       list.push(material);
       groups.set(material.type, list);
@@ -295,7 +381,24 @@ export function ResumeVariantWorkspace({
   }, [materials]);
 
   const previewHeader = useMemo(() => JSON.stringify({ ...headerForm, links: headerForm.links.split(/\r?\n/).filter(Boolean) }), [headerForm]);
-  const previewSections = useMemo(() => version?.sections.map((section) => ({ ...section, title: liveTitles[section.id] ?? section.title, items: section.items.map((item) => ({ ...item, expressions: item.expressions.map((expression) => ({ ...expression, content: liveExpressions[expression.id] ?? expression.content })) })) })) ?? [], [version, liveTitles, liveExpressions]);
+  const previewSections = useMemo(
+    () =>
+      version?.sections.map((section) => ({
+        ...section,
+        title: liveTitles[section.id] ?? section.title,
+        items: section.items.map((item) => ({
+          ...item,
+          ...(liveItemMeta[item.id]
+            ? { itemMetaSnapshot: serializeResumeItemMetaSnapshot(liveItemMeta[item.id]) }
+            : {}),
+          expressions: item.expressions.map((expression) => ({
+            ...expression,
+            content: liveExpressions[expression.id] ?? expression.content,
+          })),
+        })),
+      })) ?? [],
+    [version, liveTitles, liveExpressions, liveItemMeta],
+  );
   const saveStatus = useSaveStatus();
   // announce="status" routes success to the quiet shell indicator instead of a
   // toast — used by implicit saves (blur edits, reorders). Create/delete/
@@ -353,6 +456,10 @@ export function ResumeVariantWorkspace({
 
   const flushDraft = async (): Promise<boolean> => {
     if (!version || !editable) return true;
+    if (headerSaveTimer.current) {
+      clearTimeout(headerSaveTimer.current);
+      headerSaveTimer.current = null;
+    }
     await waitForPendingSaves();
     if (headerDirty.current) {
       if (!(await run(updateResumeHeaderSnapshot({ versionId: version.id, ...headerForm, links: headerForm.links.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) }), t("resumeVariants.saveSuccess")))) return false;
@@ -365,12 +472,28 @@ export function ResumeVariantWorkspace({
         if (!(await run(updateResumeSection({ sectionId: section.id, title }), t("resumeVariants.saveSuccess")))) return false;
         setLiveTitles((current) => { if (current[section.id] !== title) return current; const next = { ...current }; delete next[section.id]; return next; });
       }
-      for (const item of section.items) for (const expression of item.expressions) {
-        const content = liveExpressions[expression.id];
-        if (content !== undefined && content !== expression.content) {
-          if (!content.trim()) { toastError(t("resumeVariants.expressionPlaceholder")); return false; }
-          if (!(await run(updateResumeExpression({ expressionId: expression.id, content }), t("resumeVariants.saveSuccess")))) return false;
-          setLiveExpressions((current) => { if (current[expression.id] !== content) return current; const next = { ...current }; delete next[expression.id]; return next; });
+      for (const item of section.items) {
+        const draftMeta = liveItemMeta[item.id];
+        if (draftMeta !== undefined) {
+          const normalizedMeta = normalizeResumeItemMeta(draftMeta);
+          if (!sameResumeItemMeta(normalizedMeta, resolveResumeItemMeta(item))) {
+            if (!(await run(updateResumeSectionItemMeta({ itemId: item.id, meta: normalizedMeta }), t("resumeVariants.saveSuccess")))) return false;
+            setLiveItemMeta((current) => {
+              const active = current[item.id];
+              if (!active || !sameResumeItemMeta(normalizeResumeItemMeta(active), normalizedMeta)) return current;
+              const next = { ...current };
+              delete next[item.id];
+              return next;
+            });
+          }
+        }
+        for (const expression of item.expressions) {
+          const content = liveExpressions[expression.id];
+          if (content !== undefined && content !== expression.content) {
+            if (!content.trim()) { toastError(t("resumeVariants.expressionPlaceholder")); return false; }
+            if (!(await run(updateResumeExpression({ expressionId: expression.id, content }), t("resumeVariants.saveSuccess")))) return false;
+            setLiveExpressions((current) => { if (current[expression.id] !== content) return current; const next = { ...current }; delete next[expression.id]; return next; });
+          }
         }
       }
     }
@@ -390,25 +513,85 @@ export function ResumeVariantWorkspace({
   };
 
   const saveHeader = async () => {
-    if (!version) return;
+    if (!version || !editable) return;
     const revision = headerRevision.current;
+    const form = headerFormRef.current;
     const ok = await run(
       updateResumeHeaderSnapshot({
         versionId: version.id,
-        fullName: headerForm.fullName,
-        headline: headerForm.headline,
-        email: headerForm.email,
-        phone: headerForm.phone,
-        address: headerForm.address,
-        links: headerForm.links
+        fullName: form.fullName,
+        headline: form.headline,
+        email: form.email,
+        phone: form.phone,
+        address: form.address,
+        links: form.links
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter(Boolean),
+        targetRole: form.targetRole,
+        wechatId: form.wechatId,
+        currentCity: form.currentCity,
+        graduationCohort: form.graduationCohort,
       }),
       t("resumeVariants.saveSuccess"),
-      "toast",
     );
-    if (ok) { if (revision === headerRevision.current) headerDirty.current = false; await reloadSelected(version.id); }
+    if (ok && revision === headerRevision.current) headerDirty.current = false;
+  };
+  const scheduleHeaderSave = () => {
+    if (headerSaveTimer.current) clearTimeout(headerSaveTimer.current);
+    headerSaveTimer.current = setTimeout(() => {
+      headerSaveTimer.current = null;
+      void saveHeader();
+    }, 800);
+  };
+  const saveHeaderNow = () => {
+    if (headerSaveTimer.current) {
+      clearTimeout(headerSaveTimer.current);
+      headerSaveTimer.current = null;
+    }
+    if (!headerDirty.current) return;
+    void saveHeader();
+  };
+  const syncHeader = async () => {
+    if (!version || !editable) return;
+    if (headerSaveTimer.current) {
+      clearTimeout(headerSaveTimer.current);
+      headerSaveTimer.current = null;
+    }
+    const ok = await run(syncResumeHeaderFromProfile(version.id), t("resumeVariants.saveSuccess"), "toast");
+    if (ok) {
+      headerDirty.current = false;
+      await reloadSelected(version.id);
+    }
+  };
+  const saveItemMeta = async (item: ItemRow, meta: ResumeItemMetaSnapshot) => {
+    const normalized = normalizeResumeItemMeta(meta);
+    const action = (async () => {
+      const result = await updateResumeSectionItemMeta({ itemId: item.id, meta: normalized });
+      if (result.success) {
+        const updated = result.data as ItemRow;
+        setVersion((current) => current ? {
+          ...current,
+          sections: current.sections.map((section) => ({
+            ...section,
+            items: section.items.map((row) => row.id === item.id ? { ...row, ...updated } : row),
+          })),
+        } : current);
+        setLiveItemMeta((current) => {
+          const active = current[item.id];
+          if (!active || !sameResumeItemMeta(normalizeResumeItemMeta(active), normalized)) return current;
+          const next = { ...current };
+          delete next[item.id];
+          return next;
+        });
+      }
+      return result;
+    })();
+    return run(action, t("resumeVariants.saveSuccess"));
+  };
+  const applyCompactLayout = () => {
+    if (!version) return;
+    void applyBuilder(updateResumeLayout({ versionId: version.id, template: "compact-cn", density: "compact", marginMm: 10, pageTarget: 1 }));
   };
 
   const addSection = async () => {
@@ -500,6 +683,12 @@ export function ResumeVariantWorkspace({
   const workingDraftVersion = versions.find((row) => row.currentVersion && row.status === "DRAFT") ?? null;
   const isLegacyFrozenCurrent = !isArchived && !workingDraftVersion && (version.status === "FROZEN" || version.status === "SUBMITTED");
   const isViewingHistoricalSnapshot = !editable && Boolean(workingDraftVersion) && version.id !== workingDraftVersion?.id && (version.status === "FROZEN" || version.status === "SUBMITTED");
+  const layout = parseResumeLayoutConfig(version.layoutConfig);
+  const exportBaseName = resolveResumeExportFileBaseName({
+    headerSnapshot: previewHeader,
+    variantName,
+    pattern: layout.exportFileNamePattern,
+  });
 
   const evidenceMaterial = evidenceExpression?.materialId
     ? materials.find((row) => row.id === evidenceExpression.materialId) ??
@@ -527,7 +716,7 @@ export function ResumeVariantWorkspace({
               than a window-wide status bar. */}
           <SaveStatusIndicator />
           <ResumeExportControl key={version.id} versionId={version.id} status={version.status} beforeExport={flushDraft} onBusyChange={setExportBusy}
-            archived={isArchived} fileBaseName={variantName} />
+            archived={isArchived} fileBaseName={exportBaseName} />
           {editable ? (
             <>
               <Input
@@ -589,17 +778,31 @@ export function ResumeVariantWorkspace({
           {targetJob && !jobs.some((job) => job.id === targetJob) && <option value={targetJob}>{t("resumeBuilder.unavailableJob")}</option>}
           {jobs.map((job) => <option key={job.id} value={job.id}>{job.company?.label ? `${job.company.label} · ` : ""}{job.title}</option>)}
         </select></label>
-        <label className="text-sm">{t("resumeBuilder.template")}<select className="ml-2 rounded border bg-background p-2" disabled><option>{t("resumeBuilder.standardTemplate")}</option></select></label>
-        <label className="text-sm">{t("resumeBuilder.pageTarget")}<select className="ml-2 rounded border bg-background p-2" value={parseResumeLayoutConfig(version.layoutConfig).pageTarget ?? ""} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, pageTarget: e.target.value === "1" ? 1 : e.target.value === "2" ? 2 : null }))}>
+        <label className="text-sm">{t("resumeBuilder.template")}<select className="ml-2 rounded border bg-background p-2" value={layout.template} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, template: e.target.value === "compact-cn" ? "compact-cn" : "standard" }))}>
+          <option value="compact-cn">{t("resumeBuilder.compactCnTemplate")}</option><option value="standard">{t("resumeBuilder.standardTemplate")}</option>
+        </select></label>
+        <label className="text-sm">{t("resumeBuilder.density")}<select className="ml-2 rounded border bg-background p-2" value={layout.density} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, density: e.target.value === "compact" ? "compact" : e.target.value === "comfortable" ? "comfortable" : "normal" }))}>
+          <option value="compact">{t("resumeBuilder.densityCompact")}</option><option value="normal">{t("resumeBuilder.densityNormal")}</option><option value="comfortable">{t("resumeBuilder.densityComfortable")}</option>
+        </select></label>
+        <label className="text-sm">{t("resumeBuilder.marginMm")}<select className="ml-2 rounded border bg-background p-2" value={layout.marginMm} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, marginMm: Number(e.target.value) === 10 ? 10 : Number(e.target.value) === 12 ? 12 : 15 }))}>
+          <option value="10">10mm</option><option value="12">12mm</option><option value="15">15mm</option>
+        </select></label>
+        <label className="text-sm">{t("resumeBuilder.pageTarget")}<select className="ml-2 rounded border bg-background p-2" value={layout.pageTarget ?? ""} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, pageTarget: e.target.value === "1" ? 1 : e.target.value === "2" ? 2 : null }))}>
           <option value="">{t("resumeBuilder.unlimitedPages")}</option><option value="1">1</option><option value="2">2</option>
         </select></label>
+        <label className="min-w-64 text-sm">{t("resumeBuilder.exportFileNamePattern")}
+          <Input key={`${version.id}:${layout.exportFileNamePattern ?? ""}`} className="mt-1" defaultValue={layout.exportFileNamePattern ?? ""} placeholder={t("resumeBuilder.exportFileNamePatternHint")} disabled={!editable} onBlur={(e) => {
+            const value = e.target.value.trim() || null;
+            if (value !== layout.exportFileNamePattern) void applyBuilder(updateResumeLayout({ versionId: version.id, exportFileNamePattern: value }));
+          }} />
+        </label>
         <Button variant="outline" disabled={statusLocked} onClick={() => setConfirm({ kind: "version", id: version.id })}>{t("resumeVariants.deleteVersion")}</Button>
         <label className="text-sm">{t("resumeBuilder.compare")}<select aria-label={t("resumeBuilder.compare")} className="ml-2 rounded border bg-background p-2" value={compareId} onChange={(e) => { setCompareId(e.target.value); setComparison(null); }}><option value="">—</option>{versions.filter((v) => v.id !== version.id).map((v) => <option key={v.id} value={v.id}>v{v.versionNumber}</option>)}</select></label>
         <Button variant="outline" disabled={!compareId} onClick={async () => { const result = await compareResumeVersions({ beforeId: compareId, afterId: version.id }); if (result.success) setComparison(result.data as typeof comparison); else toastError(result.message); }}>{t("resumeBuilder.compare")}</Button>
       </div>
       <ResumeBuilderDnd disabled={!editable} onSort={sortBuilder} onAttach={attachBuilder} onMoveItem={moveBuilderItem}>
       <div className="grid items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-        <ResumeMaterialLibrary materials={materials} sections={version.sections} disabled={!editable} onAdd={(source, sectionId) => void applyBuilder(attachResumeMaterial({ sectionId, materialId: source.materialId, evidenceId: source.evidenceId }))} />
+        <ResumeMaterialLibrary materials={materials.filter((material) => material.type !== CAREER_MATERIAL_TYPE.EDUCATION)} sections={version.sections} disabled={!editable} onAdd={(source, sectionId) => void applyBuilder(attachResumeMaterial({ sectionId, materialId: source.materialId, evidenceId: source.evidenceId }))} />
         <div className="flex min-w-0 flex-col items-stretch gap-4 lg:flex-row">
         <div className="min-w-0 flex-1 space-y-4">
 
@@ -616,6 +819,10 @@ export function ResumeVariantWorkspace({
                   ["email", "fieldEmail"],
                   ["phone", "fieldPhone"],
                   ["address", "fieldAddress"],
+                  ["targetRole", "fieldTargetRole"],
+                  ["wechatId", "fieldWechatId"],
+                  ["currentCity", "fieldCurrentCity"],
+                  ["graduationCohort", "fieldGraduationCohort"],
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="text-sm">
@@ -626,8 +833,9 @@ export function ResumeVariantWorkspace({
                     value={headerForm[key]}
                     disabled={!editable}
                     onChange={(event) =>
-                      { headerDirty.current = true; headerRevision.current += 1; setHeaderForm((current) => ({ ...current, [key]: event.target.value })); }
+                      { headerDirty.current = true; headerRevision.current += 1; setHeaderForm((current) => ({ ...current, [key]: event.target.value })); scheduleHeaderSave(); }
                     }
+                    onBlur={saveHeaderNow}
                   />
                 </label>
               ))}
@@ -639,18 +847,20 @@ export function ResumeVariantWorkspace({
                   value={headerForm.links}
                   disabled={!editable}
                   onChange={(event) =>
-                    { headerDirty.current = true; headerRevision.current += 1; setHeaderForm((current) => ({ ...current, links: event.target.value })); }
+                    { headerDirty.current = true; headerRevision.current += 1; setHeaderForm((current) => ({ ...current, links: event.target.value })); scheduleHeaderSave(); }
                   }
+                  onBlur={saveHeaderNow}
                 />
                 <span className="mt-1 block text-xs text-muted-foreground">
                   {t("resumeVariants.fieldLinksHint")}
                 </span>
               </label>
               {editable ? (
-                <div>
-                  <Button size="sm" onClick={() => void saveHeader()}>
-                    {t("common.save")}
+                <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+                  <Button size="sm" variant="outline" onClick={() => void syncHeader()}>
+                    {t("resumeVariants.syncHeaderFromProfile")}
                   </Button>
+                  <span className="text-xs text-muted-foreground">{t("resumeVariants.headerAutosaveHint")}</span>
                 </div>
               ) : null}
             </CardContent>
@@ -695,6 +905,11 @@ export function ResumeVariantWorkspace({
                   )}
                   {editable ? (
                     <div className="flex flex-wrap gap-1">
+                      {section.systemKind === "EDUCATION" ? (
+                        <Button size="sm" variant="outline" onClick={() => void applyBuilder(syncResumeEducationSection(section.id))}>
+                          {t("resumeBuilder.syncEducation")}
+                        </Button>
+                      ) : null}
                       {visibility("section", section.id, Boolean(section.hiddenAt))}
                       <Button
                         size="sm"
@@ -750,7 +965,7 @@ export function ResumeVariantWorkspace({
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <BuilderSortableGroup ids={section.items.map((i) => i.id)}>{section.items.map((item, itemIndex) => (
-                    <BuilderSortable key={item.id} disabled={!editable} hidden={Boolean(item.hiddenAt)} data={{ id: item.id, kind: "item", parentId: section.id, materialId: item.careerMaterialItemId, orderedIds: section.items.map((i) => i.id) }}><div className="rounded-md border p-3">
+                    <BuilderSortable key={item.id} disabled={!editable || section.systemKind === "EDUCATION"} hidden={Boolean(item.hiddenAt)} data={{ id: item.id, kind: "item", parentId: section.id, materialId: item.careerMaterialItemId, orderedIds: section.items.map((i) => i.id) }}><div className="rounded-md border p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="font-medium">
@@ -822,7 +1037,7 @@ export function ResumeVariantWorkspace({
                               >
                                 {t("resumeVariants.moveDown")}
                               </Button>
-                              {version.sections.length > 1 ? (
+                              {version.sections.length > 1 && section.systemKind !== "EDUCATION" ? (
                                 <label className="text-xs">{t("resumeVariants.moveToSection")}
                                   <select aria-label={t("resumeVariants.moveToSection")} className="ml-1 rounded border bg-background p-1" value={section.id} onChange={(event) => {
                                     const targetSectionId = event.target.value;
@@ -846,6 +1061,16 @@ export function ResumeVariantWorkspace({
                         </div>
                       </div>
 
+                      <ResumeItemMetaEditor
+                        key={item.id}
+                        itemId={item.id}
+                        value={liveItemMeta[item.id] ?? resolveResumeItemMeta(item)}
+                        savedMeta={resolveResumeItemMeta(item)}
+                        editable={editable}
+                        onChange={(next) => setLiveItemMeta((current) => ({ ...current, [item.id]: next }))}
+                        onSave={(meta) => saveItemMeta(item, meta)}
+                      />
+
                       <div className="mt-3 space-y-2">
                         {item.expressions.length === 0 ? (
                           <p className="text-sm text-muted-foreground">
@@ -853,7 +1078,7 @@ export function ResumeVariantWorkspace({
                           </p>
                         ) : (
                           <BuilderSortableGroup ids={item.expressions.map((e) => e.id)}>{item.expressions.map((expression, expressionIndex) => (
-                            <BuilderSortable key={expression.id} disabled={!editable} hidden={Boolean(expression.hiddenAt)} data={{ id: expression.id, kind: "expression", parentId: item.id, orderedIds: item.expressions.map((e) => e.id) }}><div className="rounded-md bg-muted/40 p-2">
+                            <BuilderSortable key={expression.id} disabled={!editable || section.systemKind === "EDUCATION"} hidden={Boolean(expression.hiddenAt)} data={{ id: expression.id, kind: "expression", parentId: item.id, orderedIds: item.expressions.map((e) => e.id) }}><div className="rounded-md bg-muted/40 p-2">
                               {editable ? (
                                 <Textarea
                                   value={liveExpressions[expression.id] ?? expression.content}
@@ -889,6 +1114,23 @@ export function ResumeVariantWorkspace({
                                 )}
                                 {editable ? (
                                   <>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => {
+                                        void run(
+                                          updateResumeExpression({
+                                            expressionId: expression.id,
+                                            kind: expression.kind === "BULLET" ? "BODY" : "BULLET",
+                                          }),
+                                          t("resumeVariants.saveSuccess"),
+                                        ).then((ok) => {
+                                          if (ok) void reloadSelected(version.id);
+                                        });
+                                      }}
+                                    >
+                                      {t(expression.kind === "BULLET" ? "resumeBuilder.setBody" : "resumeBuilder.setBullet")}
+                                    </Button>
                                     {visibility("expression", expression.id, Boolean(expression.hiddenAt))}
                                     <Button
                                       size="sm"
@@ -1020,19 +1262,24 @@ export function ResumeVariantWorkspace({
 
                   {editable ? (
                     <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void openMaterialPicker(section.id)}
-                      >
-                        {t("resumeVariants.addMaterial")}
-                      </Button>
+                      {section.systemKind !== "EDUCATION" ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void openMaterialPicker(section.id)}
+                        >
+                          {t("resumeVariants.addMaterial")}
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="outline"
                         onClick={() => {
                           void run(
-                            createResumeSectionItem({ sectionId: section.id }),
+                            createResumeSectionItem({
+                              sectionId: section.id,
+                              itemKind: section.systemKind === "EDUCATION" ? "EDUCATION" : undefined,
+                            }),
                             t("resumeVariants.saveSuccess"),
                             "toast",
                           ).then((ok) => {
@@ -1040,7 +1287,7 @@ export function ResumeVariantWorkspace({
                           });
                         }}
                       >
-                        {t("resumeVariants.addManualItem")}
+                        {t(section.systemKind === "EDUCATION" ? "resumeVariants.addEducationItem" : "resumeVariants.addManualItem")}
                       </Button>
                     </div>
                   ) : null}
@@ -1049,14 +1296,14 @@ export function ResumeVariantWorkspace({
             ))}</BuilderSortableGroup>
           )}
         </div>
-        <ResumePreviewPane><ResumePagedPreview headerSnapshot={previewHeader} sections={previewSections} pageTarget={parseResumeLayoutConfig(version.layoutConfig).pageTarget} /></ResumePreviewPane>
+        <ResumePreviewPane><ResumePagedPreview headerSnapshot={previewHeader} sections={previewSections} layoutConfig={version.layoutConfig} pageTarget={layout.pageTarget} onCompactLayout={editable ? applyCompactLayout : undefined} /></ResumePreviewPane>
         </div>
       </div>
       </ResumeBuilderDnd>
       <Dialog open={comparison !== null} onOpenChange={(open) => { if (!open) setComparison(null); }}><DialogContent className="!max-w-[95vw] max-h-[90vh] overflow-y-auto"><DialogHeader><DialogTitle>{t("resumeBuilder.compare")}</DialogTitle></DialogHeader>
         {comparison && <><p className="text-xs text-muted-foreground">{t("resumeBuilder.auditHint")}</p>
         <ResumeVersionDiffView changes={comparison.changes} />
-        <div className="grid gap-3 lg:grid-cols-2"><ResumePreview headerSnapshot={comparison.before.headerSnapshot} sections={comparison.before.sections} /><ResumePreview headerSnapshot={comparison.after.headerSnapshot} sections={comparison.after.sections} /></div></>}
+        <div className="grid gap-3 lg:grid-cols-2"><ResumePreview headerSnapshot={comparison.before.headerSnapshot} sections={comparison.before.sections} layoutConfig={comparison.before.layoutConfig} /><ResumePreview headerSnapshot={comparison.after.headerSnapshot} sections={comparison.after.sections} layoutConfig={comparison.after.layoutConfig} /></div></>}
       </DialogContent></Dialog>
 
       {editable ? (
