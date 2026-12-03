@@ -1,9 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   FileText,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +21,7 @@ export type CanonicalImportPreview = {
   name: string;
   approval: string;
   previewRefs?: string[];
+  uncoveredSegments?: string[];
   summary: { created: number; reused: number; conflicts: string[] };
 };
 
@@ -52,6 +56,8 @@ export function CanonicalResumeImportReview({
   onSelectNone,
 }: CanonicalResumeImportReviewProps) {
   const { t } = useI18n();
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const uncoveredSegments = preview.uncoveredSegments ?? [];
   const totalItems = preview.parsed.sections.reduce(
     (count, section) => count + section.items.length,
     0,
@@ -59,6 +65,18 @@ export function CanonicalResumeImportReview({
   const selectedItems = totalItems - excluded.size;
   const allExcluded = totalItems > 0 && selectedItems <= 0;
   const profileEntries = Object.entries(preview.parsed.profile).filter(([, value]) => value);
+
+  const copySegment = async (segment: string, index: number) => {
+    try {
+      await navigator.clipboard?.writeText(segment);
+      setCopiedIndex(index);
+      window.setTimeout(() => {
+        setCopiedIndex((current) => (current === index ? null : current));
+      }, 1500);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts.
+    }
+  };
 
   return (
     <div className="space-y-4" data-testid="canonical-import-review">
@@ -106,6 +124,54 @@ export function CanonicalResumeImportReview({
             </p>
           </div>
         </div>
+      )}
+
+      {uncoveredSegments.length > 0 && (
+        <details
+          open
+          data-testid="canonical-import-uncovered"
+          className="group rounded-lg border border-warning/40 bg-warning/10"
+        >
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm font-medium text-warning [&::-webkit-details-marker]:hidden">
+            <ChevronDown className="h-4 w-4 shrink-0 transition-transform group-open:rotate-180" />
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{t("canonicalImport.uncoveredTitle", { count: uncoveredSegments.length })}</span>
+          </summary>
+          <div className="space-y-2 border-t border-warning/30 px-4 py-3 text-sm">
+            <p className="text-xs text-muted-foreground">
+              {t("canonicalImport.uncoveredDescription")}
+            </p>
+            {uncoveredSegments.map((segment, index) => (
+              <div
+                key={index}
+                className="flex items-start gap-2 rounded-md border bg-background/90 p-2.5"
+              >
+                <pre className="min-w-0 flex-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
+                  {segment}
+                </pre>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  onClick={() => void copySegment(segment, index)}
+                >
+                  {copiedIndex === index ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      {t("canonicalImport.copied")}
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      {t("canonicalImport.copySegment")}
+                    </>
+                  )}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </details>
       )}
 
       {profileEntries.length > 0 && (

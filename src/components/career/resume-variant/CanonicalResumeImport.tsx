@@ -69,7 +69,26 @@ const KNOWN_ERROR_CODES = [
   "EXTRACTION_FAILED", "ENCRYPTED", "DECOMPRESSION_BOMB",
   "IMPORT_EXCLUSION_INVALID", "IMPORT_EXCLUSION_EMPTY",
   "IMPORT_CONFIRMATION_IMMUTABLE", "RATE_LIMITED",
+  "AI_EXECUTION_TIMEOUT", "STRUCTURED_OUTPUT_TRUNCATED",
+  "IMPORT_VALIDATION_FAILED", "QUOTA_EXCEEDED", "NOT_ENTITLED",
 ];
+
+const AI_OUTPUT_INVALID_CODES = [
+  "STRUCTURED_OUTPUT_PARSE_FAILED",
+  "STRUCTURED_OUTPUT_SCHEMA_FAILED",
+  "STRUCTURED_OUTPUT_RETRY_EXHAUSTED",
+];
+
+const AI_SETTINGS_ACTION_KEYS = new Set<string>([
+  "AI_UNAVAILABLE",
+  "AI_NOT_CONFIGURED",
+  "AI_EXECUTION_TIMEOUT",
+  "STRUCTURED_OUTPUT_TRUNCATED",
+  "AI_OUTPUT_INVALID",
+  "IMPORT_VALIDATION_FAILED",
+  "QUOTA_EXCEEDED",
+  "NOT_ENTITLED",
+]);
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -145,6 +164,7 @@ async function readImportResponse(
 
 function errorKeyFor(code: string): string {
   if (KNOWN_ERROR_CODES.includes(code)) return code;
+  if (AI_OUTPUT_INVALID_CODES.includes(code)) return "AI_OUTPUT_INVALID";
   if (AI_UNAVAILABLE_CODES.includes(code)) return "AI_UNAVAILABLE";
   return "AI_PARSE_FAILED";
 }
@@ -211,6 +231,8 @@ export function CanonicalResumeImport() {
   const allExcluded = totalItems > 0 && excluded.size >= totalItems;
   const errorKey = error ? errorKeyFor(error.code) : null;
   const aiError = errorKey === "AI_UNAVAILABLE" || errorKey === "AI_NOT_CONFIGURED";
+  const showAiSettingsAction = errorKey !== null && AI_SETTINGS_ACTION_KEYS.has(errorKey);
+  const canRetryUpload = Boolean(error && error.retryable !== false && file && error.source !== "save");
 
   useEffect(() => {
     if (!processing) return;
@@ -499,7 +521,7 @@ export function CanonicalResumeImport() {
                       <p>{errorMessage}</p>
                       {aiError && <p>{t("canonicalImport.aiErrorHint")}</p>}
                       <div className="mt-3 flex flex-wrap gap-2">
-                        {error.retryable !== false && file && error.source !== "save" && (
+                        {canRetryUpload && file && (
                           <Button type="button" size="sm" variant="outline" onClick={() => void upload(file)}>
                             {t("common.retry")}
                           </Button>
@@ -509,12 +531,17 @@ export function CanonicalResumeImport() {
                             {t("canonicalImport.chooseAnother")}
                           </Button>
                         )}
-                        {aiError && (
+                        {showAiSettingsAction && (
                           <Button type="button" size="sm" variant="outline" asChild>
                             <Link href="/dashboard/settings?section=ai-services">{t("canonicalImport.openAiSettings")}</Link>
                           </Button>
                         )}
                       </div>
+                      {canRetryUpload && (
+                        <p className="mt-2 text-xs opacity-85">
+                          {t("canonicalImport.retryBillingHint")}
+                        </p>
+                      )}
                     </AlertDescription>
                   </Alert>
                 )}

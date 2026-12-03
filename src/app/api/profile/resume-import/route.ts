@@ -10,8 +10,10 @@ import { checkRateLimit } from "@/lib/ai/rate-limiter";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { CANONICAL_IMPORT_PROMPT } from "@/lib/ai/resume-import/canonicalPrompt";
 import {
+  extractImportValidationCode,
   safeImportName,
   validateResumeImport,
+  validateResumeImportWithReport,
   type ParsedResumeImport,
 } from "@/lib/career/resumeImportContract";
 import { canonicalImportJsonSchema } from "@/lib/ai/resume-import/canonicalSchema";
@@ -37,6 +39,7 @@ type ImportPreviewPayload = {
   summary: { created: number; reused: number; conflicts: string[] };
   approval: string;
   previewRefs: string[];
+  uncoveredSegments?: string[];
 };
 
 type ImportStreamEvent =
@@ -47,11 +50,13 @@ type ImportStreamEvent =
 class ImportFailure extends Error {
   code: string;
   status: number;
+  detailCode?: string;
 
-  constructor(code: string, status = 422) {
+  constructor(code: string, status = 422, detailCode?: string) {
     super(code);
     this.code = code;
     this.status = status;
+    this.detailCode = detailCode;
   }
 }
 
@@ -62,6 +67,7 @@ function structuredErrorStatus(code: string): number {
       code === "MANAGED_AUTH_REQUIRED") return 503;
   if (code === "AI_EXECUTION_TIMEOUT") return 504;
   if (code === "AI_REQUEST_TOO_LARGE") return 413;
+  if (code === "IMPORT_VALIDATION_FAILED") return 422;
   return 502;
 }
 
@@ -70,7 +76,28 @@ function asImportFailure(error: unknown): ImportFailure {
   if (error instanceof AIBusinessError) {
     return new ImportFailure(error.code, structuredErrorStatus(error.code));
   }
+  const validationCode = extractImportValidationCode(error);
+  if (validationCode) {
+    return new ImportFailure("IMPORT_VALIDATION_FAILED", 422, validationCode);
+  }
   return new ImportFailure("AI_PARSE_FAILED", 502);
+}
+
+/**
+ * Emit sanitized structured diagnostics to stderr (captured by backend-stderr.log).
+ * Never logs filenames, raw resume text, model outputs, or any user PII.
+ */
+function logImportDiagnostic(meta: {
+  stage: ImportStage | "preflight";
+  errorCode: string;
+  detailCode?: string;
+  fileKind: "pdf" | "docx" | null;
+  fileSize: number;
+  rawTextLength?: number;
+  resolvedModel?: string;
+}) {
+  if (process.env.NODE_ENV === "test") return;
+  console.error("[resume-import] failed", JSON.stringify(meta));
 }
 
 async function createImportPreview({
@@ -86,26 +113,49 @@ async function createImportPreview({
   requestId: string;
   onStage?: (stage: ImportStage) => void;
 }): Promise<ImportPreviewPayload> {
+  let stage: ImportStage | "preflight" = "preflight";
+  let fileKind: "pdf" | "docx" | null = null;
+  let rawTextLength: number | undefined;
+  let resolvedModel: string | undefined;
+
+  const toLoggedFailure = (error: unknown): ImportFailure => {
+    const failure = asImportFailure(error);
+    logImportDiagnostic({
+      stage,
+      errorCode: failure.code,
+      detailCode: failure.detailCode,
+      fileKind,
+      fileSize: file.size,
+      rawTextLength,
+      resolvedModel,
+    });
+    return failure;
+  };
+
   if (file.size > APP_CONSTANTS.RESUME_IMPORT_MAX_FILE_SIZE_BYTES) {
-    throw new ImportFailure("FILE_TOO_LARGE", 413);
+    throw toLoggedFailure(new ImportFailure("FILE_TOO_LARGE", 413));
   }
 
   const bytes = Buffer.from(await file.arrayBuffer());
   const type = sniffFileType(bytes);
+  fileKind = type;
   // Browser MIME types are OS-dependent (Windows can hand us an empty or
   // generic type for a valid DOCX). The magic bytes are the trust boundary;
   // extraction still validates the document before any AI work starts.
-  if (!type) throw new ImportFailure("UNSUPPORTED_FORMAT");
+  if (!type) throw toLoggedFailure(new ImportFailure("UNSUPPORTED_FORMAT"));
 
   // Bytes remain in memory: no upload paths, File rows, or temp-file cleanup.
+  stage = "extracting";
   onStage?.("extracting");
   const extracted = await extractText(bytes);
-  if (!extracted.success) throw new ImportFailure(extracted.error.code);
-  if (extracted.data.truncated) throw new ImportFailure("TOO_LONG");
+  if (!extracted.success) throw toLoggedFailure(new ImportFailure(extracted.error.code));
+  if (extracted.data.truncated) throw toLoggedFailure(new ImportFailure("TOO_LONG"));
   const rawText = extracted.data.text;
+  rawTextLength = rawText.length;
   const validation = await preprocessText(rawText);
-  if (!validation.success) throw new ImportFailure(validation.error.code);
+  if (!validation.success) throw toLoggedFailure(new ImportFailure(validation.error.code));
 
+  stage = "parsing";
   onStage?.("parsing");
   let result: Awaited<ReturnType<typeof executeDurableResumeImport>>;
   try {
@@ -123,30 +173,45 @@ async function createImportPreview({
         timeoutMs: APP_CONSTANTS.AI_RESUME_IMPORT_TIMEOUT_MS,
         signal: AbortSignal.any([req.signal, AbortSignal.timeout(APP_CONSTANTS.AI_RESUME_IMPORT_TIMEOUT_MS)]),
       },
+      // Validate BEFORE caching EXECUTED so a bad model payload never poisons
+      // Retry into replaying the same invalid response forever.
+      validate: (value) => validateResumeImport(value, rawText),
     });
   } catch (error) {
-    throw asImportFailure(error);
+    throw toLoggedFailure(error);
   }
 
   // Managed RESUME / GLOBAL_DEFAULT assignment. Broken explicit assignments never fall back.
   // The stable business code propagates verbatim — degrading quota/auth/managed
   // failures to AI_PARSE_FAILED would hide the real cause from the client.
   if (result.kind !== "ok") {
-    if (result.code === "NOT_CONFIGURED") throw new ImportFailure("AI_NOT_CONFIGURED", 502);
-    throw new ImportFailure(result.code, structuredErrorStatus(result.code));
+    resolvedModel = result.resolvedModel;
+    if (result.code === "NOT_CONFIGURED") throw toLoggedFailure(new ImportFailure("AI_NOT_CONFIGURED", 502));
+    throw toLoggedFailure(new ImportFailure(result.code, structuredErrorStatus(result.code), result.detailCode));
   }
+  resolvedModel = result.resolvedModel;
 
+  stage = "preparing";
   onStage?.("preparing");
   try {
-    const parsed = validateResumeImport(result.value, rawText);
+    const report = validateResumeImportWithReport(result.value, rawText);
+    const parsed = report.parsed;
     const name = safeImportName(file.name);
     const summary = await inspectResumeImport(prisma, userId, parsed);
     const approval = issueImportApproval({ userId, name, rawText, parsed,
       resolvedConnectionId: result.resolvedConnectionId, resolvedModel: result.resolvedModel,
       managedAiProvenance: result.managedAiProvenance }, result.attemptId);
-    return { parsed, rawText, name, summary, approval, previewRefs: importPreviewRefs(parsed) };
+    return {
+      parsed,
+      rawText,
+      name,
+      summary,
+      approval,
+      previewRefs: importPreviewRefs(parsed),
+      ...(report.uncoveredSegments.length > 0 ? { uncoveredSegments: report.uncoveredSegments } : {}),
+    };
   } catch (error) {
-    throw asImportFailure(error);
+    throw toLoggedFailure(error);
   }
 }
 

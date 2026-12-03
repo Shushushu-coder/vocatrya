@@ -1,10 +1,21 @@
 // @vitest-environment node
-import { validateResumeImport, importDate, safeImportName } from "@/lib/career/resumeImportContract";
+import {
+  validateResumeImport,
+  validateResumeImportWithReport,
+  importDate,
+  safeImportName,
+} from "@/lib/career/resumeImportContract";
 import { canonicalImportJsonSchema } from "@/lib/ai/resume-import/canonicalSchema";
 import { findUnsupportedSchemaKeys, validateStructuredValue } from "@/lib/ai/structured-output";
 import { preprocessText } from "@/lib/ai/tools/preprocessing";
 import { issueImportApproval, readImportApproval } from "@/lib/career/resumeImportApproval";
-import { importFixture, importRawText, importItem } from "./helpers/canonicalImportFixture";
+import {
+  importFixture,
+  importRawText,
+  importItem,
+  internshipBullet,
+  projectBullet,
+} from "./helpers/canonicalImportFixture";
 
 it("accepts Chinese and mixed resume, continuous Chinese, exact metrics and partial dates", async () => {
   expect(validateResumeImport(importFixture, importRawText)).toEqual(importFixture);
@@ -49,14 +60,46 @@ it("rejects dropped expression wording and reordered sections", () => {
   parsed.sections.reverse();
   expect(() => validateResumeImport(parsed, importRawText)).toThrow();
 });
-it("rejects omitted original bullets, sections, or contact blocks even with consistent AI sourceText", () => {
-  const missingSection = structuredClone(importFixture);
-  missingSection.sections.pop();
-  expect(() => validateResumeImport(missingSection, importRawText)).toThrow("IMPORT_SOURCE_INCOMPLETE");
-  const shortened = structuredClone(importFixture);
-  const item = shortened.sections[1].items[0];
-  item.sourceText = item.expressions[0]; item.expressions = [item.expressions[0]]; item.evidenceCandidates = [];
-  expect(() => validateResumeImport(shortened, importRawText)).toThrow("IMPORT_SOURCE_INCOMPLETE");
+it("rejects heavily omitted content (>30% dropped) while surfacing minor uncovered lines for review", () => {
+  // Dropping >30% of substantive document text still hard-fails.
+  const heavilyMissing = structuredClone(importFixture);
+  heavilyMissing.sections = [heavilyMissing.sections[0]];
+  expect(() => validateResumeImport(heavilyMissing, importRawText)).toThrow("IMPORT_SOURCE_INCOMPLETE");
+
+  // Dropping a minor trailing note surfaces in uncoveredSegments instead of hard-failing.
+  const rawWithMinorNote = `${importRawText}\n自我评价：热爱系统工程与技术分享\n第 1 页`;
+  const report = validateResumeImportWithReport(importFixture, rawWithMinorNote);
+  expect(report.parsed).toEqual(importFixture);
+  expect(report.uncoveredSegments).toEqual(["自我评价：热爱系统工程与技术分享"]);
+  expect(report.coverageRatio).toBeGreaterThanOrEqual(0.7);
+});
+it("tolerates punctuation width, dash variants, bullet prefixes and table pipes without weakening anti-fabrication", () => {
+  const noisyRaw = [
+    "陈启明",
+    "synthetic@example.com | 13900000000",
+    "教育经历",
+    "某大学 | 计算机科学 | 2022—2026",
+    "实习经历",
+    "某科技公司 | 后端开发实习 | 2025.03—2025.06",
+    `• ${internshipBullet.replace("，", ",")}`,
+    "项目经历",
+    "订单系统",
+    `▪ ${projectBullet.replace("。", ".")}`,
+    "技能",
+    "TypeScript / Node.js / PostgreSQL",
+  ].join("\n");
+  const parsed = structuredClone(importFixture);
+  parsed.profileSourceText = "陈启明\nsynthetic@example.com 13900000000";
+  parsed.sections[0].items[0].sourceText = "某大学 计算机科学 2022-2026";
+  parsed.sections[0].items[0].expressions = ["某大学 计算机科学 2022-2026"];
+  parsed.sections[1].items[0].sourceText = `某科技公司 后端开发实习 2025.03-2025.06\n${internshipBullet}`;
+  parsed.sections[1].items[0].expressions = [
+    "某科技公司 后端开发实习 2025.03-2025.06",
+    internshipBullet,
+  ];
+  const report = validateResumeImportWithReport(parsed, noisyRaw);
+  expect(report.uncoveredSegments).toEqual([]);
+  expect(report.coverageRatio).toBe(1);
 });
 it("uses equivalent strict schema inside the verified runtime subset", () => {
   const schema = canonicalImportJsonSchema();

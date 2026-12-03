@@ -84,6 +84,31 @@ it("surfaces AI environment failures instead of the parse-failure copy", async (
   render(<CanonicalResumeImport />); await choose();
   expect(await screen.findByRole("alert")).toHaveTextContent("canonicalImport.errors.AI_UNAVAILABLE");
 });
+it("maps granular parsing error codes and displays retry billing hint", async () => {
+  for (const [serverCode, expectedKey] of [
+    ["AI_EXECUTION_TIMEOUT", "AI_EXECUTION_TIMEOUT"],
+    ["STRUCTURED_OUTPUT_TRUNCATED", "STRUCTURED_OUTPUT_TRUNCATED"],
+    ["STRUCTURED_OUTPUT_PARSE_FAILED", "AI_OUTPUT_INVALID"],
+    ["IMPORT_VALIDATION_FAILED", "IMPORT_VALIDATION_FAILED"],
+  ] as const) {
+    mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ code: serverCode }) });
+    render(<CanonicalResumeImport />); await choose();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`canonicalImport.errors.${expectedKey}`);
+    expect(alert).toHaveTextContent("canonicalImport.retryBillingHint");
+    expect(screen.getByText("canonicalImport.openAiSettings")).toBeInTheDocument();
+    cleanup();
+  }
+});
+it("renders uncovered source segments panel in review when present", async () => {
+  mocks.fetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ ...preview, uncoveredSegments: ["附注：可实习 6 个月"] }),
+  });
+  render(<CanonicalResumeImport />); await choose();
+  const panel = await screen.findByTestId("canonical-import-uncovered");
+  expect(panel).toHaveTextContent("附注：可实习 6 个月");
+});
 it("save failure keeps the review available for an idempotent retry", async () => {
   mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => preview })
     .mockResolvedValueOnce({ ok: false, json: async () => ({ code: "SAVE_FAILED" }) });

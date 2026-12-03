@@ -13,6 +13,10 @@ import {
 } from "@/lib/ai/structured-execution";
 import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import type { ManagedAiProvenanceV1 } from "@/lib/ai/managed-provenance";
+import {
+  extractImportValidationCode,
+  IMPORT_VALIDATION_ERROR_CODES,
+} from "@/lib/career/resumeImportContract";
 import type { PrismaClient } from "@prisma/client";
 
 /**
@@ -39,14 +43,20 @@ export type DurableResumeImportResult =
   | {
       kind: "ok";
       attemptId: string;
-      /** True when served from the attempt's cached result 鈥?no model call ran. */
+      /** True when served from the attempt's cached result — no model call ran. */
       replayed: boolean;
       value: unknown;
       resolvedConnectionId: string;
       resolvedModel: string;
       managedAiProvenance: string | null;
     }
-  | { kind: "failed"; code: string };
+  | {
+      kind: "failed";
+      code: string;
+      /** Optional finer-grained local validation code for sanitized diagnostics. */
+      detailCode?: string;
+      resolvedModel?: string;
+    };
 
 const businessKey = (requestId: string) => `resume-version:${requestId}`;
 const operationIdFor = (requestId: string, executionSeq: number) =>
@@ -80,6 +90,9 @@ const ROTATABLE_FAILURE_CODES = new Set<string>([
   AI_BUSINESS_ERROR_CODES.STRUCTURED_OUTPUT_PARSE_FAILED,
   AI_BUSINESS_ERROR_CODES.STRUCTURED_OUTPUT_RETRY_EXHAUSTED,
   AI_BUSINESS_ERROR_CODES.STRUCTURED_OUTPUT_TRUNCATED,
+  // Local post-parse validation rejected a settled model payload — never cache
+  // the rejected payload as EXECUTED, and rotate so Retry performs a fresh call.
+  ...IMPORT_VALIDATION_ERROR_CODES,
 ]);
 
 export function shouldRotateResumeImportExecutionIdentity(
@@ -138,18 +151,24 @@ export async function executeDurableResumeImport(
   db: AttemptDb,
   input: {
     userId: string;
-    /** Client-minted durable request id 鈥?reused verbatim on transport retries. */
+    /** Client-minted durable request id — reused verbatim on transport retries. */
     requestId: string;
-    /** sha256 of the normalized source text 鈥?consistency guard, never a key. */
+    /** sha256 of the normalized source text — consistency guard, never a key. */
     requestSha: string;
     execution: Pick<
       StructuredExecutionInput,
       "prompt" | "schema" | "schemaName" | "timeoutMs" | "signal"
     >;
+    /**
+     * Optional local validator invoked BEFORE persisting EXECUTED.
+     * Throwing prevents caching a broken model payload and marks the attempt
+     * FAILED with rotated executionSeq so an explicit Retry triggers a fresh call.
+     */
+    validate?: (value: unknown) => unknown;
   },
   deps: ExecuteAIConnectionTextDeps = {},
 ): Promise<DurableResumeImportResult> {
-  const { userId, requestId, requestSha } = input;
+  const { userId, requestId, requestSha, validate } = input;
 
   // --- 1. Identify or create the durable attempt -------------------------
   let attempt = await db.resumeImportAttempt.findUnique({ where: { id: requestId } });
@@ -163,7 +182,7 @@ export async function executeDurableResumeImport(
         data: { id: requestId, userId, requestSha, state: "PENDING" },
       });
     } catch {
-      // A racing first POST won the primary key 鈥?recover its row.
+      // A racing first POST won the primary key — recover its row.
       attempt = await db.resumeImportAttempt.findUniqueOrThrow({ where: { id: requestId } });
       if (attempt.userId !== userId) {
         throw new AIBusinessError("INVOCATION_CONFLICT", "Unknown import request id");
@@ -175,7 +194,30 @@ export async function executeDurableResumeImport(
     (attempt.state === "EXECUTED" || attempt.state === "CONFIRMED") &&
     attempt.resultJson
   ) {
-    return replayedResult(attempt);
+    if (attempt.state === "EXECUTED" && validate) {
+      let cachedValid = true;
+      try {
+        validate(JSON.parse(attempt.resultJson));
+      } catch {
+        cachedValid = false;
+      }
+      if (!cachedValid) {
+        // Legacy poisoned EXECUTED row (persisted prior to pre-cache validation):
+        // clear the bad cache and rotate executionSeq so this retry runs fresh.
+        attempt = await db.resumeImportAttempt.update({
+          where: { id: requestId },
+          data: {
+            state: "FAILED",
+            resultJson: null,
+            executionSeq: { increment: 1 },
+          },
+        });
+      } else {
+        return replayedResult(attempt);
+      }
+    } else {
+      return replayedResult(attempt);
+    }
   }
 
   // --- 2. Resolve + bind + persist the lock before any invocation --------
@@ -261,6 +303,28 @@ export async function executeDurableResumeImport(
 
   // --- 4. Persist the outcome --------------------------------------------
   if (result.status === "OK") {
+    if (validate) {
+      try {
+        validate(result.value);
+      } catch (validationError) {
+        const detailCode =
+          extractImportValidationCode(validationError) ?? "IMPORT_VALIDATION_FAILED";
+        await db.resumeImportAttempt.update({
+          where: { id: requestId },
+          data: {
+            state: "FAILED",
+            resultJson: null,
+            executionSeq: { increment: 1 },
+          },
+        });
+        return {
+          kind: "failed",
+          code: "IMPORT_VALIDATION_FAILED",
+          detailCode,
+          resolvedModel: result.resolvedModel,
+        };
+      }
+    }
     const executed = await db.resumeImportAttempt.update({
       where: { id: requestId },
       data: {
@@ -300,7 +364,7 @@ export async function executeDurableResumeImport(
         : {}),
     },
   });
-  return { kind: "failed", code };
+  return { kind: "failed", code, resolvedModel: lock.resolvedModel };
 }
 
 /** Confirm consumed the attempt 鈥?terminal state, never re-executed. */

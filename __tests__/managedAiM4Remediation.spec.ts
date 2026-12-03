@@ -416,6 +416,81 @@ describe("P1-01 resume canonical import durable identity", () => {
       store.close();
     }
   });
+
+  it("never caches a locally invalid payload as EXECUTED and rotates executionSeq so Retry re-invokes the model", async () => {
+    let callCount = 0;
+    const badThenGoodUpstream: typeof fetch = async () => {
+      callCount += 1;
+      const payload = structuredClone(importFixture);
+      if (callCount === 1) {
+        // Fabricated organization triggers validateResumeImport rejection.
+        payload.sections[1].items[0].structuredFields.organization = "不存在公司";
+      }
+      return Response.json({
+        model: "vendor-v1",
+        choices: [
+          {
+            message: { content: JSON.stringify(payload) },
+            finish_reason: "stop",
+          },
+        ],
+      });
+    };
+
+    const { client, store, requests } = hosted(badThenGoodUpstream);
+    try {
+      await clearAssignments();
+      await assignManagedBusinessSource(
+        { userId, purpose: "RESUME", modelKey: "vocatrya-fast" },
+        { managedClient: client, dbClient: prisma },
+      );
+      const requestId = `imp-${randomUUID().slice(0, 12)}`;
+      const call = () =>
+        executeDurableResumeImport(
+          prisma,
+          {
+            userId,
+            requestId,
+            requestSha,
+            execution,
+            validate: (value) => validateResumeImport(value, importRawText),
+          },
+          { managedClient: client },
+        );
+
+      const first = await call();
+      expect(first).toMatchObject({
+        kind: "failed",
+        code: "IMPORT_VALIDATION_FAILED",
+        detailCode: "IMPORT_SOURCE_MISMATCH",
+      });
+      const failedRow = await prisma.resumeImportAttempt.findUniqueOrThrow({
+        where: { id: requestId },
+      });
+      expect(failedRow).toMatchObject({
+        state: "FAILED",
+        resultJson: null,
+        executionSeq: 1,
+      });
+
+      const second = await call();
+      expect(second).toMatchObject({ kind: "ok", replayed: false });
+      const bodies = await Promise.all(
+        callsTo(requests, "/v1/structured").map((r) => r.json()),
+      );
+      expect(bodies.map((b) => b.operationId)).toEqual([
+        `resume-import:${requestId}:0:import`,
+        `resume-import:${requestId}:1:import`,
+      ]);
+      const okRow = await prisma.resumeImportAttempt.findUniqueOrThrow({
+        where: { id: requestId },
+      });
+      expect(okRow.state).toBe("EXECUTED");
+      expect(okRow.resultJson).toBeTruthy();
+    } finally {
+      store.close();
+    }
+  });
 });
 
 // --------------------------------------------------- ambiguous failures --

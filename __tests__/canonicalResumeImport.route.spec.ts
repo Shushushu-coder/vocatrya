@@ -127,3 +127,20 @@ it("blocks unauthenticated or disabled runtime", async () => {
   expect((await POST(upload())).status).toBe(403);
   expect(mocks.extract).not.toHaveBeenCalled();
 });
+it("passes local validator to durable import and surfaces IMPORT_VALIDATION_FAILED on invalid payloads", async () => {
+  mocks.execute.mockResolvedValueOnce({ kind: "failed", code: "IMPORT_VALIDATION_FAILED", detailCode: "IMPORT_SOURCE_MISMATCH" });
+  const response = await POST(upload());
+  expect(response.status).toBe(422);
+  expect((await response.json()).code).toBe("IMPORT_VALIDATION_FAILED");
+  expect(typeof mocks.execute.mock.calls[0][1].validate).toBe("function");
+});
+it("includes uncoveredSegments in preview when minor source text is unmapped", async () => {
+  mocks.extract.mockResolvedValueOnce({
+    success: true,
+    data: { text: `${importRawText}\n个人补充说明：可尽快到岗`, truncated: false },
+  });
+  const response = await POST(upload());
+  const body = await response.json();
+  expect(response.status).toBe(200);
+  expect(body.uncoveredSegments).toEqual(["个人补充说明：可尽快到岗"]);
+});

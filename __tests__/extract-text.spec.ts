@@ -2,18 +2,24 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   sniffFileType,
   extractText,
+  htmlToStructuredResumeText,
   PDF_MAGIC,
   ZIP_MAGIC,
 } from "@/lib/ai/import/extract-text";
 import { APP_CONSTANTS } from "@/lib/constants";
 
 // Hoist mock fns so they're available in the vi.mock factory
-const { mockGetDocumentProxy, mockPdfExtractText, mockMammothExtractRawText } =
-  vi.hoisted(() => ({
-    mockGetDocumentProxy: vi.fn(),
-    mockPdfExtractText: vi.fn(),
-    mockMammothExtractRawText: vi.fn(),
-  }));
+const {
+  mockGetDocumentProxy,
+  mockPdfExtractText,
+  mockMammothExtractRawText,
+  mockMammothConvertToHtml,
+} = vi.hoisted(() => ({
+  mockGetDocumentProxy: vi.fn(),
+  mockPdfExtractText: vi.fn(),
+  mockMammothExtractRawText: vi.fn(),
+  mockMammothConvertToHtml: vi.fn(),
+}));
 
 vi.mock("unpdf", () => ({
   getDocumentProxy: mockGetDocumentProxy,
@@ -21,6 +27,7 @@ vi.mock("unpdf", () => ({
 }));
 
 vi.mock("mammoth", () => ({
+  convertToHtml: mockMammothConvertToHtml,
   extractRawText: mockMammothExtractRawText,
 }));
 
@@ -72,6 +79,7 @@ function makePdfBuf(): Buffer {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockMammothConvertToHtml.mockResolvedValue({ value: "", messages: [] });
 });
 
 // --- sniffFileType ---
@@ -274,5 +282,76 @@ describe("extractText — DOCX", () => {
     if (!result.success) {
       expect(result.error.code).toBe("EXTRACTION_FAILED");
     }
+  });
+
+  it("prefers mammoth.convertToHtml to preserve table rows, headings, and lists", async () => {
+    mockMammothConvertToHtml.mockResolvedValue({
+      value:
+        "<h1>教育经历</h1><table><tr><td>2022.09 – 2026.06</td><td>某大学</td><td>计算机科学</td></tr></table><ul><li>GPA 3.9/4.0 &amp; 专业前5%</li></ul>",
+      messages: [],
+    });
+
+    const result = await extractText(makeDocxBuf());
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.text).toContain("教育经历");
+      expect(result.data.text).toContain("2022.09 – 2026.06 | 某大学 | 计算机科学");
+      expect(result.data.text).toContain("GPA 3.9/4.0 & 专业前5%");
+    }
+    expect(mockMammothExtractRawText).not.toHaveBeenCalled();
+  });
+
+  it("recovers missing Word floating textbox paragraphs from word/document.xml", async () => {
+    const xml = Buffer.from(
+      '<w:document><w:body><w:p><w:r><w:t>主体内容</w:t></w:r></w:p><w:txbxContent><w:p><w:r><w:t>浮动文本框头部：林夏</w:t></w:r></w:p><w:p><w:r><w:t>主体内容</w:t></w:r></w:p></w:txbxContent></w:body></w:document>',
+      "utf8",
+    );
+    const name = Buffer.from("word/document.xml", "utf8");
+    const lfh = Buffer.alloc(30 + name.length);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(0, 8); // stored
+    lfh.writeUInt32LE(xml.length, 18);
+    lfh.writeUInt32LE(xml.length, 22);
+    lfh.writeUInt16LE(name.length, 26);
+    name.copy(lfh, 30);
+
+    const cdOffset = lfh.length + xml.length;
+    const cd = Buffer.alloc(46 + name.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(0, 10); // stored
+    cd.writeUInt32LE(xml.length, 20);
+    cd.writeUInt32LE(xml.length, 24);
+    cd.writeUInt16LE(name.length, 28);
+    cd.writeUInt32LE(0, 42); // local header offset
+    name.copy(cd, 46);
+
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(1, 8);
+    eocd.writeUInt16LE(1, 10);
+    eocd.writeUInt32LE(cd.length, 12);
+    eocd.writeUInt32LE(cdOffset, 16);
+
+    const zipBuf = Buffer.concat([lfh, xml, cd, eocd]);
+    mockMammothConvertToHtml.mockResolvedValue({
+      value: "<p>主体内容</p>",
+      messages: [],
+    });
+
+    const result = await extractText(zipBuf);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.text).toContain("主体内容");
+      expect(result.data.text).toContain("浮动文本框头部：林夏");
+      // Duplicate paragraph already extracted by mammoth is not appended twice
+      expect(result.data.text.match(/主体内容/g)).toHaveLength(1);
+    }
+  });
+
+  it("htmlToStructuredResumeText decodes entities and cleans empty cells", () => {
+    const out = htmlToStructuredResumeText(
+      "<table><tr><td>AI&nbsp;产品实习生</td><td></td><td>2025.06&#8211;2025.09</td></tr></table>",
+    );
+    expect(out).toBe("AI 产品实习生 | 2025.06–2025.09");
   });
 });

@@ -6,10 +6,10 @@ Missing fields must be null. Missing end dates are null, NEVER Present unless ex
 Keep partial dates verbatim: never add a month/day. Keep numbers and metrics exactly.
 sections must follow source order, with exact original headings (Chinese or English). Unknown sections use CUSTOM, retaining their content.
 profileSourceText is the exact complete contact/header block before the first section, or null if absent.
-Concatenating profileSourceText, each section heading and each item sourceText in order must cover the ENTIRE document, except whitespace. Never omit sections, lines, bullets or separators. Keep unmapped content in CUSTOM items. Do not create extra headings.
-Each item has sourceText: the exact contiguous original item block including header and all bullets.
+Cover all substantive resume content in original document order across profileSourceText, sections, and items. You may ignore pure page numbers or decorative separators; keep unmapped substantive content in CUSTOM items rather than dropping it. Do not invent extra headings.
+Each item has sourceText: the contiguous original item block including its header and bullets.
 title: an exact original title substring. structuredFields: explicit fields only.
-expressions: exact original header/body/bullet substrings in original order, covering the item's text. No paraphrases or bullet changes.
+expressions: original header/body/bullet substrings covering the item's substantive text in order. No paraphrases or invented metrics.
 evidenceCandidates: meaningful explicit facts copied exactly from an expression, with its zero-based expressionIndex.
 Use RESPONSIBILITY, ACTION, ACHIEVEMENT, METRIC, SKILL_USAGE, OUTPUT, or OTHER. Do not mechanically split every bullet.
 For a quantitative bullet keep the full original metric wording as METRIC. Never generate evaluative facts.
