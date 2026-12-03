@@ -57,6 +57,21 @@ describe("list_jobs and get_job", () => {
       "today_plan_read",
       "today_plan",
       "search_past_conversations",
+      "list_tasks",
+      "task_write",
+      "list_job_notes",
+      "job_note_write",
+      "list_reminders",
+      "reminder_write",
+      "list_contacts",
+      "save_contact",
+      "get_application_profile",
+      "update_application_profile",
+      "list_resume_variants",
+      "resume_variant_write",
+      "get_job_search_metrics",
+      "list_automations",
+      "automation_write",
     ]);
     expect(buildListJobsTool("user-1").needsApproval).toBeUndefined();
     expect(buildGetJobTool("user-1").needsApproval).toBeUndefined();
