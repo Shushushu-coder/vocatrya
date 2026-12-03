@@ -1,9 +1,7 @@
 // @vitest-environment node
 import fs from "node:fs";
 import type { PrismaClient } from "@prisma/client";
-import type { UIMessage } from "ai";
-import { executeAIConnectionText } from "@/lib/ai/execution";
-import { executeAIConnectionTextStream } from "@/lib/ai/streaming-execution";
+import { simulateReadableStream, type UIMessage } from "ai";
 import {
   AB_ROLLOUT_SCOPE_ENV,
   AB_RUNTIME_FEATURE_ENV,
@@ -24,13 +22,7 @@ vi.mock("@/lib/jobs/createJobFromNames", async (importOriginal) => {
     createJobFromNames: vi.fn(actual.createJobFromNames),
   };
 });
-vi.mock("@/lib/ai/execution", () => ({
-  executeAIConnectionText: vi.fn(),
-}));
-vi.mock("@/lib/ai/streaming-execution", () => ({
-  executeAIConnectionTextStream: vi.fn(),
-  checkStreamingTurnReadiness: vi.fn(),
-}));
+// Native streaming turn tests use deps.languageModel.
 
 // The career barrel imports db before module body env assignment. Bind the
 // disposable database explicitly so a worktree needs no production .env.
@@ -51,7 +43,7 @@ const CHINESE_JD = "负责后端服务开发参与商业化系统迭代并与产
 
 let appPrisma: PrismaClient;
 let buildAddJobTool: typeof import("@/lib/agent/tools/addJob").buildAddJobTool;
-let runAccountAgentTurn: typeof import("@/lib/agent/accountTurn").runAccountAgentTurn;
+let runNativeStreamingTurn: typeof import("@/lib/agent/nativeStreamingTurn").runNativeStreamingTurn;
 let listJobsForAgent: typeof import("@/lib/agent/canonicalJobRead").listJobsForAgent;
 let getJobForAgent: typeof import("@/lib/agent/canonicalJobRead").getJobForAgent;
 let listJobs: typeof import("@/lib/career/jobsReadDispatch").listJobs;
@@ -62,7 +54,7 @@ beforeAll(async () => {
   const dbMod = await import("@/lib/db");
   appPrisma = dbMod.default;
   buildAddJobTool = (await import("@/lib/agent/tools/addJob")).buildAddJobTool;
-  runAccountAgentTurn = (await import("@/lib/agent/accountTurn")).runAccountAgentTurn;
+  runNativeStreamingTurn = (await import("@/lib/agent/nativeStreamingTurn")).runNativeStreamingTurn;
   const reads = await import("@/lib/agent/canonicalJobRead");
   listJobsForAgent = reads.listJobsForAgent;
   getJobForAgent = reads.getJobForAgent;
@@ -353,27 +345,81 @@ describe("canonical add_job approval gate", () => {
   }
 
   const base = {
-    provider: "DEVIN",
-    backendKind: "DEVIN_RUNTIME",
-    modelName: "swe-2",
+    provider: "DEEPSEEK",
+    backendKind: "LOCAL_BYOK",
+    modelName: "deepseek-chat",
     systemPrompt: "system",
     freshNativeFull: true,
     canonicalJobs: true,
   } as const;
 
+  function textModel(reply: string) {
+    return {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start" as const, warnings: [] },
+            { type: "text-start" as const, id: "t-1" },
+            { type: "text-delta" as const, id: "t-1", delta: reply },
+            { type: "text-end" as const, id: "t-1" },
+            {
+              type: "finish" as const,
+              finishReason: { unified: "stop" as const, raw: "stop" },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 5, text: 5, reasoning: 0 },
+              },
+            },
+          ],
+        }),
+      })),
+    };
+  }
+
   it("proposes add_job without writing", async () => {
     await freshFull();
-    (executeAIConnectionText as any).mockResolvedValue({
-      text: '{"type":"tool_call","tool":"add_job","arguments":"{\\"company\\":\\"腾讯\\",\\"jobTitle\\":\\"后端开发实习\\"}"}',
-    });
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start" as const, warnings: [] },
+            {
+              type: "tool-call" as const,
+              toolCallId: "tc-propose",
+              toolName: "add_job",
+              input: JSON.stringify({ company: "腾讯", jobTitle: "后端开发实习" }),
+            },
+            {
+              type: "finish" as const,
+              finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 10, text: 10, reasoning: 0 },
+              },
+            },
+          ],
+        }),
+      })),
+    };
     const sink = writer();
-    const result = await runAccountAgentTurn({
+    const result = await runNativeStreamingTurn({
       ...base,
       userId,
       connectionId: "conn-1",
       messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "帮我添加腾讯的后端开发实习" }] }] as UIMessage[],
       writer: sink as never,
       signal: new AbortController().signal,
+      deps: { languageModel: lm as never },
     });
     expect(result.paused).toBe(true);
     expect(sink.chunks.map((chunk) => chunk.type)).toContain("tool-approval-request");
@@ -383,13 +429,6 @@ describe("canonical add_job approval gate", () => {
 
   it("writes nothing when the approval is rejected", async () => {
     await freshFull();
-    (executeAIConnectionText as any).mockResolvedValue({
-      text: '{"type":"assistant_response","tool":null,"arguments":null}',
-    });
-    (executeAIConnectionTextStream as any).mockReturnValue((async function* () {
-      yield { type: "text-delta", delta: "好的" };
-      yield { type: "completed", text: "好的" };
-    })());
     const denied = {
       id: "asst-1",
       role: "assistant",
@@ -404,7 +443,7 @@ describe("canonical add_job approval gate", () => {
       ],
     } as unknown as UIMessage;
     const sink = writer();
-    await runAccountAgentTurn({
+    await runNativeStreamingTurn({
       ...base,
       userId,
       connectionId: "conn-1",
@@ -414,6 +453,7 @@ describe("canonical add_job approval gate", () => {
       ],
       writer: sink as never,
       signal: new AbortController().signal,
+      deps: { languageModel: textModel("好的") as never },
     });
     expect(sink.chunks.map((chunk) => chunk.type)).toContain("tool-output-denied");
     expect(await counts()).toMatchObject({ opportunities: 0, jobs: 0, companies: 0 });
@@ -422,13 +462,6 @@ describe("canonical add_job approval gate", () => {
 
   it("writes exactly one opportunity when the approval is accepted", async () => {
     await freshFull();
-    (executeAIConnectionText as any).mockResolvedValue({
-      text: '{"type":"assistant_response","tool":null,"arguments":null}',
-    });
-    (executeAIConnectionTextStream as any).mockReturnValue((async function* () {
-      yield { type: "text-delta", delta: "已添加" };
-      yield { type: "completed", text: "已添加" };
-    })());
     const approved = {
       id: "asst-1",
       role: "assistant",
@@ -443,7 +476,7 @@ describe("canonical add_job approval gate", () => {
       ],
     } as unknown as UIMessage;
     const sink = writer();
-    await runAccountAgentTurn({
+    await runNativeStreamingTurn({
       ...base,
       userId,
       connectionId: "conn-1",
@@ -453,6 +486,7 @@ describe("canonical add_job approval gate", () => {
       ],
       writer: sink as never,
       signal: new AbortController().signal,
+      deps: { languageModel: textModel("已添加") as never },
     });
     expect(await appPrisma.jobOpportunity.count()).toBe(1);
     expect(await appPrisma.job.count()).toBe(0);

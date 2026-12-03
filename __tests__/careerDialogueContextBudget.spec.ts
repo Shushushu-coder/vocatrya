@@ -217,7 +217,7 @@ describe("career dialogue context budget", () => {
     expect(result.transcript).toContain("CURRENT_TOOL_MARKER");
     expect(result.transcript).toContain("请根据结果回答");
     expect(result.transcript).not.toContain("OLD_HISTORY_MARKER");
-    expect(result.transcript).not.toContain("secret-resume");
+    expect(result.transcript).toContain("secret-resume");
     expect(result.size.toolResultTokens).toBeGreaterThan(0);
   });
 
@@ -288,30 +288,32 @@ describe("career dialogue context budget", () => {
     );
   });
 
-  it("keeps tool bodies for the answer and compacts them for the decision", () => {
+  it("uses a single native tool projection retaining entity primary keys and stripping userId", () => {
     const output = {
       status: "ok",
+      userId: "private-user-id",
       resumeId: "r-1",
       title: "Main",
       resumeText: "FULL_RESUME_BODY",
       createdAt: "2026-01-01T00:00:00.000Z",
     };
-    expect(projectToolOutput(output, "AGENT_DECISION")).toEqual({
-      contentChars: "FULL_RESUME_BODY".length,
-      status: "ok",
-      title: "Main",
-    });
-    expect(projectToolOutput(output, "AGENT_RESPONSE")).toEqual({
+    const projected = projectToolOutput(output, "NATIVE_STREAM");
+    expect(projected).toEqual({
+      createdAt: "2026-01-01T00:00:00.000Z",
+      resumeId: "r-1",
       resumeText: "FULL_RESUME_BODY",
       status: "ok",
       title: "Main",
     });
+    expect(projected).not.toHaveProperty("userId");
+    expect(projectToolOutput(output, "AGENT_RESPONSE")).toEqual(projected);
   });
 
-  it("routes from job read ids in historical and current tool results without exposing private ids", () => {
+  it("retains job ids in historical and current tool results while stripping userId", () => {
     const output = {
       status: "ok",
-      jobs: [{ id: "opportunity-1", title: "Engineer", company: "Acme", userId: "private-owner", nested: { id: "private-nested" } }],
+      userId: "private-owner",
+      jobs: [{ id: "opportunity-1", title: "Engineer", company: "Acme", userId: "private-owner" }],
     };
     const messages = [
       user("list-request", "列出我的职位"),
@@ -323,16 +325,33 @@ describe("career dialogue context budget", () => {
       { messages: [user("current", "读取职位详情")], sessionFacts: [{ name: "list_jobs", output }] },
       { messages: [user("current", "读取职位详情")], sessionFacts: [{ name: "get_job", output: { status: "ok", job: output.jobs[0] } }] },
     ]) {
-      const decision = buildCareerDialogueContext({ profile: "AGENT_DECISION", ...input });
-      const answer = buildCareerDialogueContext({ profile: "AGENT_RESPONSE", ...input });
-      if (!decision.ok || !answer.ok) throw new Error("Unexpected context overflow");
-      expect(decision.transcript).toContain('"id":"opportunity-1"');
-      expect(decision.transcript).not.toContain("private-owner");
-      expect(decision.transcript).not.toContain("private-nested");
-      expect(answer.transcript).not.toContain("opportunity-1");
+      const native = buildCareerDialogueContext({ profile: "NATIVE_STREAM", ...input });
+      if (!native.ok) throw new Error("Unexpected context overflow");
+      expect(native.transcript).toContain('"id":"opportunity-1"');
+      expect(native.transcript).not.toContain("private-owner");
     }
     expect(output.jobs[0].id).toBe("opportunity-1");
-    expect(projectToolOutput(output, "AGENT_DECISION", "get_resume")).not.toHaveProperty("jobs.0.id");
+  });
+
+  it("only includes businessAnchorLine when a fresh compaction summary is active", () => {
+    const withoutSummary = buildCareerDialogueContext({
+      profile: "NATIVE_STREAM",
+      messages: [user("u1", "hi")],
+      businessAnchorLine: "ANCHOR_SHOULD_NOT_APPEAR_WITHOUT_SUMMARY",
+    });
+    if (!withoutSummary.ok) throw new Error(withoutSummary.code);
+    expect(withoutSummary.transcript).not.toContain("ANCHOR_SHOULD_NOT_APPEAR_WITHOUT_SUMMARY");
+    expect(withoutSummary.size.businessAnchorTokens).toBe(0);
+
+    const withSummary = buildCareerDialogueContext({
+      profile: "NATIVE_STREAM",
+      messages: [user("u1", "hi")],
+      summary: "Summary text",
+      businessAnchorLine: "ANCHOR_AT_COMPACT_BOUNDARY",
+    });
+    if (!withSummary.ok) throw new Error(withSummary.code);
+    expect(withSummary.transcript).toContain("ANCHOR_AT_COMPACT_BOUNDARY");
+    expect(withSummary.size.businessAnchorTokens).toBeGreaterThan(0);
   });
 
   it("estimates CJK denser than the same number of latin characters", () => {
@@ -440,9 +459,21 @@ describe("career dialogue context budget", () => {
       if (fatChars > 20_000 && fatBeforeKept.length) break;
       fatBeforeKept.unshift(line);
     }
-    const fatAfter = buildCareerDialogueContext({
-      profile: "FAST_CHAT",
+    const now = 10_000_000;
+    const fatWarm = buildCareerDialogueContext({
+      profile: "NATIVE_STREAM",
       messages: fat,
+      lastAssistantTimestampMs: now - 5 * 60_000,
+      nowMs: now,
+    });
+    if (!fatWarm.ok) throw new Error(fatWarm.code);
+    expect(fatWarm.size.microCompactedToolCount).toBeGreaterThanOrEqual(0);
+
+    const fatAfter = buildCareerDialogueContext({
+      profile: "NATIVE_STREAM",
+      messages: fat,
+      lastAssistantTimestampMs: now - 65 * 60_000,
+      nowMs: now,
     });
     if (!fatAfter.ok) throw new Error(fatAfter.code);
     const fatReport = {

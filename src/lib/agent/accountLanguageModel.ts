@@ -14,7 +14,7 @@ import {
 } from "@/lib/ai/execution";
 import { executeAIConnectionTextStream } from "@/lib/ai/streaming-execution";
 import { AIBusinessError } from "@/lib/ai/connections";
-import type { ManagedTurnContext } from "./accountTurn";
+import type { ManagedTurnContext } from "./managedTurnTypes";
 import { log } from "@/lib/telemetry";
 
 /**
@@ -81,6 +81,8 @@ export type AccountRuntimeModelOptions = {
    * under the turn's operationId, derived from the durable tool call id
    * carried on the call's providerOptions — each nested generation is a
    * distinct billable step that replays identically after a crash/resume.
+   * Top-level turns instead carry the durable response message id as
+   * `turnMessageId` and bill under a `:turn:` key.
    */
   managed?: ManagedTurnContext;
   /** Injected for tests; production uses the default clients. */
@@ -105,24 +107,37 @@ export function createAccountRuntimeLanguageModel({
    */
   const nestedIdentity = (options: LanguageModelV3CallOptions) => {
     if (!managed) return {};
-    const toolCallId = (options.providerOptions?.vocatrya as
-      | { toolCallId?: unknown }
-      | undefined)?.toolCallId;
-    if (typeof toolCallId !== "string" || toolCallId.trim().length === 0) {
-      throw new AIBusinessError(
-        "INVOCATION_ID_REQUIRED",
-        "Managed nested calls require the durable tool call identity",
-      );
-    }
-    return {
+    const vocatrya = options.providerOptions?.vocatrya as
+      | { toolCallId?: unknown; turnMessageId?: unknown }
+      | undefined;
+    const toolCallId = vocatrya?.toolCallId;
+    const turnMessageId = vocatrya?.turnMessageId;
+    const base = {
       managedAiProvenance: managed.provenance,
       managedResource: {
-        business: "CAREER_DIALOGUE",
+        business: "CAREER_DIALOGUE" as const,
         resourceKey: managed.resourceKey,
       },
       operationId: managed.operationId,
-      invocationKey: `${managed.operationId}:nested:${toolCallId}:0`,
     };
+    if (typeof toolCallId === "string" && toolCallId.trim().length > 0) {
+      return {
+        ...base,
+        invocationKey: `${managed.operationId}:nested:${toolCallId}:0`,
+      };
+    }
+    // Top-level text-only turns have no tool call; the response message id
+    // is the durable identity minted with the conversation request row.
+    if (typeof turnMessageId === "string" && turnMessageId.trim().length > 0) {
+      return {
+        ...base,
+        invocationKey: `${managed.operationId}:turn:${turnMessageId}:0`,
+      };
+    }
+    throw new AIBusinessError(
+      "INVOCATION_ID_REQUIRED",
+      "Managed calls require a durable tool call or turn identity",
+    );
   };
   const adapter: LanguageModelV3 = {
     specificationVersion: "v3",

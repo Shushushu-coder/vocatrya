@@ -22,7 +22,8 @@ export type CareerDialogueRouteReason =
   | "RESUME_DATA_INTENT"
   | "WRITE_ACTION_INTENT"
   | "AMBIGUOUS"
-  | "APPROVAL_CONTINUATION";
+  | "APPROVAL_CONTINUATION"
+  | "NATIVE_STREAM";
 
 export type CareerDialogueRouteDecision = {
   route: CareerDialogueRoute;

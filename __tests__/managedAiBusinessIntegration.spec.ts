@@ -881,7 +881,7 @@ describe("review hardening �� managed surfaces that must not degrade", () =>
       if (lock.kind !== "managed") throw new Error("expected managed lock");
       const writes: unknown[] = [];
       const writer = { write: (part: unknown) => writes.push(part) } as never;
-      const result = await runCareerDialogueTurn({
+      const turnInput = {
         userId,
         connectionId: lock.connectionId!,
         provider: "VOCATRYA",
@@ -902,19 +902,30 @@ describe("review hardening �� managed surfaces that must not degrade", () =>
           resourceKey: `conversation:${row.id}`,
           operationId: `dialogue:${row.id}:req-1`,
         },
-        decision: { route: "FAST_CHAT", reason: "GREETING" },
+        // The durable response message id rides the conversation request row
+        // in production; a replayed request re-derives the same `:turn:` key.
+        request: { responseMessageId: "resp-1" } as never,
+        decision: { route: "FAST_CHAT" as const, reason: "GREETING" as const },
         deps: { managedClient: client },
-      });
+      };
+      const result = await runCareerDialogueTurn(turnInput);
       expect(result.answerChars).toBeGreaterThan(0);
+      // Same request replayed — the derivation is deterministic, so the
+      // Hosted ledger sees a byte-identical key and refuses the double
+      // charge instead of streaming a second billed answer.
+      await expect(runCareerDialogueTurn(turnInput)).rejects.toMatchObject({
+        code: "INVOCATION_REPLAYED",
+      });
       const bodies = await Promise.all(
         requests
           .filter((r) => new URL(r.url).pathname === "/v1/stream")
           .map((r) => r.json()),
       );
-      expect(bodies).toHaveLength(1);
+      expect(bodies).toHaveLength(2);
       expect(bodies[0].invocationKey).toBe(
-        `dialogue:${row.id}:req-1:answer:0`,
+        `dialogue:${row.id}:req-1:turn:resp-1:0`,
       );
+      expect(bodies[1].invocationKey).toBe(bodies[0].invocationKey);
       await prisma.chatConversation.delete({ where: { id: row.id } });
     } finally {
       store.close();

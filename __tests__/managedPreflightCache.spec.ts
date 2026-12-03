@@ -66,7 +66,10 @@ describe("managed preflight cache & same-turn catalog dedup", () => {
     expect(getCachedManagedBinding(bindInput, now)).toBeNull();
   });
 
-  it("skips duplicate catalog fetch in prepareCareerDialogueTurn when structuredVerified is true", async () => {
+  // MHNL-S1 (D2): the native loop never simulates structured output, so
+  // prepareCareerDialogueTurn has no catalog probe left to dedup — managed
+  // capability verification now lives in the business dispatch path.
+  it("never probes the catalog in prepareCareerDialogueTurn, verified or not", async () => {
     const catalog = vi.fn(async () => ({
       revision: "rev-1",
       models: [
@@ -80,30 +83,20 @@ describe("managed preflight cache & same-turn catalog dedup", () => {
       ],
     }));
 
-    const res = await prepareCareerDialogueTurn({
-      messages: [userMsg("帮我添加这个职位")],
-      connection: { backendKind: "MANAGED_GATEWAY", provider: "VOCATRYA" },
-      managed: {
-        userId: "u1",
-        model: "vocatrya-fast",
-        managedClient: { catalog } as never,
-        structuredVerified: true,
-      },
-    });
-    expect(res.ok).toBe(true);
+    for (const structuredVerified of [true, undefined]) {
+      const res = await prepareCareerDialogueTurn({
+        messages: [userMsg("帮我添加这个职位")],
+        connection: { backendKind: "MANAGED_GATEWAY", provider: "VOCATRYA" },
+        managed: {
+          userId: "u1",
+          model: "vocatrya-fast",
+          managedClient: { catalog } as never,
+          structuredVerified,
+        },
+      });
+      expect(res.ok).toBe(true);
+    }
     expect(catalog).not.toHaveBeenCalled();
-
-    const resUnverified = await prepareCareerDialogueTurn({
-      messages: [userMsg("帮我添加这个职位")],
-      connection: { backendKind: "MANAGED_GATEWAY", provider: "VOCATRYA" },
-      managed: {
-        userId: "u1",
-        model: "vocatrya-fast",
-        managedClient: { catalog } as never,
-      },
-    });
-    expect(resUnverified.ok).toBe(true);
-    expect(catalog).toHaveBeenCalledTimes(1);
   });
 
   it("invalidates managed preflight cache when hosted provenance mismatches", async () => {

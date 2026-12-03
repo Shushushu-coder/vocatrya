@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { buildAgentChatSystemPrompt } from "@/lib/agent/prompt";
 import { agentToolApproval, effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
-import { renderCareerDialoguePrompt } from "@/lib/agent/accountTurn";
+import { buildCareerDialogueContext } from "@/lib/agent/contextBudget";
 import golden from "./fixtures/agentPromptToolsNonTaskGolden.json";
 import { AGENT_CHAT_TERMINAL_TOOLS } from "@/models/agent.model";
 import { buildTodayPlanTool } from "@/lib/agent/tools/todayPlan";
@@ -92,28 +92,30 @@ describe("career-dialogue prompt without a task binding", () => {
   const profiles = Object.entries(NON_TASK_INVARIANCE_CASES);
   for (const [name, input] of profiles) {
     it(`${name}: a handoff line never leaks into a non-task prompt`, () => {
-      const render = (extra: { agentTaskId?: string | null; handoffLine?: string }) =>
-        renderCareerDialoguePrompt({
+      const render = (extra: { agentTaskId?: string | null; handoffLine?: string }) => {
+        const res = buildCareerDialogueContext({
           profile: input.profile,
-          systemPrompt: "SYSTEM PROMPT",
+          systemText: "SYSTEM PROMPT",
           messages: input.messages,
           pageContext: input.pageContext,
-          pastedText: undefined,
           summary: input.summary,
           agentRole: input.agentRole,
           ...extra,
         });
+        if (!res.ok) throw new Error(res.code);
+        return res;
+      };
       const baseline = render({});
       for (const agentTaskId of [undefined, null, ""]) {
         const withLine = render({ agentTaskId, handoffLine: "Active task state (system-maintained)\nTask: x" });
-        expect(withLine.prompt).toBe(baseline.prompt);
-        expect(withLine.prompt).not.toContain("Active task state");
+        expect(withLine.transcript).toBe(baseline.transcript);
+        expect(withLine.transcript).not.toContain("Active task state");
       }
       // A task id with no line also changes nothing.
-      expect(render({ agentTaskId: "task-1" }).prompt).toBe(baseline.prompt);
+      expect(render({ agentTaskId: "task-1" }).transcript).toBe(baseline.transcript);
       // And with both, the line is present (task sessions only).
       const task = render({ agentTaskId: "task-1", handoffLine: "Active task state (system-maintained)\nTask: x" });
-      expect(task.prompt).toContain("Active task state");
+      expect(task.transcript).toContain("Active task state");
     });
   }
 });

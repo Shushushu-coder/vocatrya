@@ -3426,6 +3426,7 @@
       "MANAGED_RUNTIME_UNAVAILABLE": "托管 AI 服务暂时不可用，请稍后重试。",
       "MODEL_DISABLED": "当前模型已停用，请更换模型。",
       "CAPABILITY_UNSUPPORTED": "当前模型不支持此功能。",
+      "TOOLS_NOT_SUPPORTED": "当前模型不支持原生工具调用（Tools），请在设置中切换支持工具调用的模型（如 DeepSeek、Claude、GPT 或 Gemini）。",
       "GATEWAY_AUTH": "AI 网关认证失败，请稍后重试。",
       "GATEWAY_RATE_LIMIT": "AI 请求过于频繁，请稍后重试。",
       "GATEWAY_TIMEOUT": "AI 服务响应超时，请重试。",

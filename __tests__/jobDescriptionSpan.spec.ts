@@ -4,15 +4,11 @@ import {
   materializeAddJobSpanInput,
   resolveJobDescriptionSpanFromMessages,
 } from "@/lib/agent/jobDescriptionSpan";
-import { executeAIConnectionText } from "@/lib/ai/execution";
-import { runAccountAgentTurn } from "@/lib/agent/accountTurn";
+import { runNativeStreamingTurn } from "@/lib/agent/nativeStreamingTurn";
 import { buildAgentTools } from "@/lib/agent/tools";
 import { AgentAddJobSchema } from "@/models/agent.schema";
-import { tool } from "ai";
+import { simulateReadableStream, tool } from "ai";
 
-vi.mock("@/lib/ai/execution", () => ({
-  executeAIConnectionText: vi.fn(),
-}));
 vi.mock("@/lib/agent/tools", () => ({
   buildAgentTools: vi.fn(),
 }));
@@ -116,28 +112,55 @@ describe("jobDescriptionSpan extraction", () => {
     });
   });
 
-  it("materializes span into jobDescription before approval card and passes disableReasoning on AGENT_DECISION", async () => {
+  it("materializes span into jobDescription and emits approval request in native streaming turn", async () => {
     vi.clearAllMocks();
-    (executeAIConnectionText as any).mockResolvedValueOnce({
-      text: JSON.stringify({
-        type: "tool_call",
-        tool: "add_job",
-        arguments: JSON.stringify({
-          company: "影石360",
-          jobTitle: "AI产品经理实习生",
-          jobDescriptionStart: "职位描述 1.AI 能力产品化",
-          jobDescriptionEnd: "能研读海外产品与论文。",
-        }),
-      }),
-    });
+    let capturedInput: Record<string, unknown> | undefined;
     (buildAgentTools as any).mockReturnValue({
       add_job: tool({
         description: "add job",
         inputSchema: AgentAddJobSchema,
-        needsApproval: (inp) => Boolean(inp.jobDescription),
-        execute: async () => ({ created: true, resolutions: [] }),
+        needsApproval: (inp) => Boolean(inp.jobDescription || inp.jobDescriptionStart),
+        execute: async (raw) => {
+          const m = materializeAddJobSpanInput(raw, [userMsg(SAMPLE_MULTI_JOB_MSG)]);
+          if (m.ok) capturedInput = m.input;
+          return { created: true, resolutions: [] };
+        },
       }),
     });
+
+    const mockLanguageModel = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start" as const, warnings: [] },
+            {
+              type: "tool-call" as const,
+              toolCallId: "tc-span-1",
+              toolName: "add_job",
+              input: JSON.stringify({
+                company: "影石360",
+                jobTitle: "AI产品经理实习生",
+                jobDescriptionStart: "职位描述 1.AI 能力产品化",
+                jobDescriptionEnd: "能研读海外产品与论文。",
+              }),
+            },
+            {
+              type: "finish" as const,
+              finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 10, text: 10, reasoning: 0 },
+              },
+            },
+          ],
+        }),
+      })),
+    };
 
     const chunks: Array<{ type: string; [k: string]: unknown }> = [];
     const writer = {
@@ -146,30 +169,33 @@ describe("jobDescriptionSpan extraction", () => {
       onError: undefined,
     } as never;
 
-    const result = await runAccountAgentTurn({
+    const result = await runNativeStreamingTurn({
       userId: "user-1",
       connectionId: "conn-1",
-      provider: "DEVIN",
-      backendKind: "DEVIN_RUNTIME",
-      modelName: "swe-2-max",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-chat",
       systemPrompt: "You are Pilot.",
       messages: [userMsg(SAMPLE_MULTI_JOB_MSG)],
       writer,
       signal: new AbortController().signal,
+      deps: { languageModel: mockLanguageModel as never },
     });
 
     expect(result.paused).toBe(true);
-    expect(executeAIConnectionText).toHaveBeenCalledWith(
-      expect.objectContaining({ disableReasoning: true }),
-    );
+    expect(capturedInput).toBeUndefined();
     const inputChunk = chunks.find((c) => c.type === "tool-input-available");
     expect(inputChunk).toBeDefined();
-    const emittedInput = inputChunk?.input as Record<string, unknown>;
-    expect(typeof emittedInput.jobDescription).toBe("string");
-    expect(String(emittedInput.jobDescription)).toContain("职位描述 1.AI 能力产品化");
-    expect(String(emittedInput.jobDescription)).toContain("能研读海外产品与论文。");
-    expect(String(emittedInput.jobDescription)).not.toContain("万兴科技");
-    expect(emittedInput.jobDescriptionStart).toBeUndefined();
-    expect(emittedInput.jobDescriptionEnd).toBeUndefined();
+    expect(chunks.some((c) => c.type === "tool-approval-request")).toBe(true);
+    const materialized = materializeAddJobSpanInput(
+      inputChunk?.input as Record<string, unknown>,
+      [userMsg(SAMPLE_MULTI_JOB_MSG)],
+    );
+    expect(materialized.ok).toBe(true);
+    if (materialized.ok) {
+      expect(String(materialized.input.jobDescription)).toContain("职位描述 1.AI 能力产品化");
+      expect(String(materialized.input.jobDescription)).toContain("能研读海外产品与论文。");
+      expect(String(materialized.input.jobDescription)).not.toContain("万兴科技");
+    }
   });
 });

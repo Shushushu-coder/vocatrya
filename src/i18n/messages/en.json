@@ -3426,6 +3426,7 @@
       "MANAGED_RUNTIME_UNAVAILABLE": "Managed AI is temporarily unavailable. Try again later.",
       "MODEL_DISABLED": "The current model is disabled. Choose another model.",
       "CAPABILITY_UNSUPPORTED": "The current model does not support this feature.",
+      "TOOLS_NOT_SUPPORTED": "The current model does not support native tool calling. Switch to a tool-capable model (such as DeepSeek, Claude, GPT, or Gemini) in Settings.",
       "GATEWAY_AUTH": "AI gateway authentication failed. Try again later.",
       "GATEWAY_RATE_LIMIT": "Too many AI requests. Try again later.",
       "GATEWAY_TIMEOUT": "The AI service timed out. Try again.",

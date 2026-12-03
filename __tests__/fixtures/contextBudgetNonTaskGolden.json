@@ -152,7 +152,7 @@
  },
  "decisionWithTools": {
   "ok": true,
-  "transcript": "User: list my jobs\nAssistant: Here they are\nTool list_jobs returned: {\"jobs\":[{\"company\":\"Acme\",\"id\":\"job-1\",\"title\":\"Engineer\"}]}\nUser: open the first one\n<page-context>The user is on the jobs list, which is not a single job's page. If they ask which jobs are saved, call list_jobs, then get_job for one id from that list. If they ask to add or save a job, call add_job.</page-context>",
+  "transcript": "User: list my jobs\nAssistant: Here they are\nTool list_jobs returned: {\"jobs\":[{\"company\":\"Acme\",\"createdAt\":\"x\",\"id\":\"job-1\",\"title\":\"Engineer\"}]}\nUser: open the first one\n<page-context>The user is on the jobs list, which is not a single job's page. If they ask which jobs are saved, call list_jobs, then get_job for one id from that list. If they ask to add or save a job, call add_job.</page-context>",
   "retainedMessages": [
    {
     "id": "tu0",
@@ -181,6 +181,8 @@
        "jobs": [
         {
          "company": "Acme",
+         "createdAt": "x",
+         "id": "job-1",
          "title": "Engineer"
         }
        ]
@@ -212,8 +214,8 @@
    "historyTokens": 11,
    "explicitContextChars": 230,
    "explicitContextTokens": 58,
-   "toolResultChars": 86,
-   "toolResultTokens": 22,
+   "toolResultChars": 102,
+   "toolResultTokens": 26,
    "summaryChars": 0,
    "summaryTokens": 0,
    "businessAnchorChars": 0,
@@ -226,9 +228,9 @@
    "compactedTurnCount": 0,
    "summaryDroppedForOverflow": false,
    "needsRecompaction": false,
-   "dynamicChars": 386,
-   "dynamicTokens": 97,
-   "estimatedInputTokens": 97,
+   "dynamicChars": 402,
+   "dynamicTokens": 101,
+   "estimatedInputTokens": 101,
    "recentTurnCount": 1,
    "droppedTurnCount": 0
   },
@@ -447,7 +449,7 @@
  },
  "pressuredDrops": {
   "ok": true,
-  "transcript": "Earlier conversation summary:\nplain summary text\nUser: goal 7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAssistant: answer 7 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nUser: goal 8 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAssistant: answer 8 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nUser: goal 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAssistant: answer 9 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nUser: continue\n<page-context>The user is not viewing a job's page.</page-context>\nTool match_job returned: {\"score\":88}",
+  "transcript": "Earlier conversation summary:\nplain summary text\nUser: goal 7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAssistant: answer 7 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nUser: goal 8 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAssistant: answer 8 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nUser: goal 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAssistant: answer 9 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nUser: continue\n<page-context>The user is not viewing a job's page.</page-context>\nTool match_job returned: {\"id\":\"m1\",\"score\":88}",
   "retainedMessages": [
    {
     "id": "u7",
@@ -534,8 +536,8 @@
    "historyTokens": 176,
    "explicitContextChars": 66,
    "explicitContextTokens": 17,
-   "toolResultChars": 37,
-   "toolResultTokens": 10,
+   "toolResultChars": 47,
+   "toolResultTokens": 12,
    "summaryChars": 18,
    "summaryTokens": 5,
    "businessAnchorChars": 0,
@@ -548,9 +550,9 @@
    "compactedTurnCount": 0,
    "summaryDroppedForOverflow": false,
    "needsRecompaction": false,
-   "dynamicChars": 873,
-   "dynamicTokens": 219,
-   "estimatedInputTokens": 219,
+   "dynamicChars": 883,
+   "dynamicTokens": 221,
+   "estimatedInputTokens": 221,
    "recentTurnCount": 3,
    "droppedTurnCount": 7
   },

@@ -100,4 +100,55 @@ describe("measureTurnPrefix", () => {
 
     expect(other.prefixChanged).toBe(false);
   });
+
+  it("exposes systemHash, toolsHash, deterministic tool order, and cacheBreakWarning", () => {
+    const toolA = tool({
+      description: "Tool A",
+      inputSchema: z.object({ a: z.string() }),
+      execute: async () => ({ ok: true }),
+    });
+    const toolB = tool({
+      description: "Tool B",
+      inputSchema: z.object({ b: z.number() }),
+      execute: async () => ({ ok: true }),
+    });
+
+    const first = measureTurnPrefix({
+      userId: "u7",
+      conversationId: "conv-1",
+      system: "stable system",
+      tools: { b_tool: toolB, a_tool: toolA },
+      modelMessages: messages,
+      nowMs: 1_000_000,
+    });
+    const secondReordered = measureTurnPrefix({
+      userId: "u7",
+      conversationId: "conv-1",
+      system: "stable system",
+      tools: { a_tool: toolA, b_tool: toolB },
+      modelMessages: messages,
+      cacheReadInputTokens: 1000,
+      nowMs: 1_060_000,
+    });
+
+    expect(secondReordered.toolsHash).toBe(first.toolsHash);
+    expect(secondReordered.systemHash).toBe(first.systemHash);
+    expect(secondReordered.prefixChanged).toBe(false);
+    expect(secondReordered.cacheBreakWarning).toBe(false);
+
+    const brokenCache = measureTurnPrefix({
+      userId: "u7",
+      conversationId: "conv-1",
+      system: "mutated system",
+      tools: { a_tool: toolA, b_tool: toolB },
+      modelMessages: messages,
+      cacheReadInputTokens: 100,
+      nowMs: 1_120_000,
+    });
+
+    expect(brokenCache.systemChanged).toBe(true);
+    expect(brokenCache.toolsChanged).toBe(false);
+    expect(brokenCache.prefixChanged).toBe(true);
+    expect(brokenCache.cacheBreakWarning).toBe(true);
+  });
 });

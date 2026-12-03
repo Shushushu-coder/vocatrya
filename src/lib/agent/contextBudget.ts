@@ -22,8 +22,10 @@ import {
   buildPasteContextMessage,
 } from "./prompt";
 import {
+  isCacheCold,
   MICRO_COMPACT_KEEP_RECENT_TOOLS,
   MICRO_COMPACT_MIN_TOKENS,
+  MICRO_COMPACT_TTL_MINUTES,
   microCompactToolOutputLine,
   microCompactToolOutputValue,
   shouldMicroCompactToolOutput,
@@ -68,6 +70,7 @@ export const CAREER_DIALOGUE_CONTEXT_BUDGETS: CareerDialogueContextBudgets =
   resolveCareerDialogueBudgets().budgets;
 
 export type CareerDialogueContextProfile =
+  | "NATIVE_STREAM"
   | "FAST_CHAT"
   | "AGENT_DECISION"
   | "AGENT_RESPONSE";
@@ -178,10 +181,16 @@ export type CareerDialogueContextInput = {
   longTermMemoryLine?: string;
   /** Auto-compact trigger threshold (assembled tokens) for `needsRecompaction`. */
   autoCompactTriggerTokens?: number;
+  /** Latest assistant timestamp in ms for TTL cold-start microcompaction. */
+  lastAssistantTimestampMs?: number | null;
+  /** Clock override for deterministic TTL checks in tests. */
+  nowMs?: number;
   /** Optional L1 micro-compact overrides for tests. */
   microCompact?: {
     keepRecentTools?: number;
     minTokens?: number;
+    gapThresholdMinutes?: number;
+    forceCold?: boolean;
   };
 };
 
@@ -246,20 +255,10 @@ type RenderedTurn = {
   dialogueTokens: number;
 };
 
-const INTERNAL_KEYS = new Set([
-  "id",
-  "resumeId",
-  "jobId",
-  "coverLetterId",
-  "userId",
-  "createdAt",
-  "updatedAt",
-  "reviewedAt",
-  "savedAt",
-  "source",
-]);
-
-const COMPACT_OMIT = new Set(["resumeText", "body", "jobDescription"]);
+// §4.1 / D5: retain business entity primary keys (id / jobId / resumeId /
+// stepId / questionId) in the unified native projection; strip only pure
+// internal fields like userId.
+const INTERNAL_KEYS = new Set(["userId"]);
 
 function budgetsOf(
   override?: Partial<CareerDialogueContextBudgets>,
@@ -300,40 +299,10 @@ function charsOf(text: string): number {
 
 export function projectToolOutput(
   output: unknown,
-  profile: CareerDialogueContextProfile,
-  toolName?: string,
+  _profile: CareerDialogueContextProfile = "NATIVE_STREAM",
+  _toolName?: string,
 ): unknown {
-  const projected = stripInternal(output);
-  // Routing needs the owned job ids returned by reads to call get_job.
-  // Keep them only at the documented result paths, never in final prose.
-  if (
-    profile === "AGENT_DECISION" &&
-    output && typeof output === "object" &&
-    projected && typeof projected === "object"
-  ) {
-    const raw = output as Record<string, unknown>;
-    const target = projected as Record<string, unknown>;
-    if (
-      toolName === "list_jobs" &&
-      Array.isArray(raw.jobs) && Array.isArray(target.jobs)
-    ) {
-      raw.jobs.forEach((job, index) => {
-        if (job && typeof job === "object" && typeof job.id === "string") {
-          (target.jobs as Record<string, unknown>[])[index].id = job.id;
-        }
-      });
-    }
-    if (
-      toolName === "get_job" &&
-      raw.job && typeof raw.job === "object" &&
-      "id" in raw.job && typeof raw.job.id === "string" &&
-      target.job && typeof target.job === "object"
-    ) {
-      (target.job as Record<string, unknown>).id = raw.job.id;
-    }
-  }
-  if (profile !== "AGENT_DECISION") return projected;
-  return compactDecisionOutput(projected);
+  return stripInternal(output);
 }
 
 function stripInternal(value: unknown): unknown {
@@ -345,24 +314,6 @@ function stripInternal(value: unknown): unknown {
     if (INTERNAL_KEYS.has(key)) continue;
     out[key] = stripInternal(source[key]);
   }
-  return out;
-}
-
-function compactDecisionOutput(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => compactDecisionOutput(item));
-  if (!value || typeof value !== "object") return value;
-  const source = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  let contentChars = 0;
-  for (const key of Object.keys(source).sort()) {
-    const child = source[key];
-    if (COMPACT_OMIT.has(key) && typeof child === "string") {
-      contentChars += child.length;
-      continue;
-    }
-    out[key] = compactDecisionOutput(child);
-  }
-  if (contentChars > 0) out.contentChars = contentChars;
   return out;
 }
 
@@ -699,20 +650,29 @@ export function buildCareerDialogueContext(
     }
   }
 
-  // L1 zero-cost micro-compaction: fold bulky tool outputs older than the
-  // most recent 1–2 tool calls before measuring historicalToolTokens.
+  // §4.3 / D7: TTL-aware L1 micro-compaction.
+  // Skip L1 during the KV cache warm window so historical tool_result blocks
+  // remain byte-identical; only fold older outputs on cold-start (>= 60 min).
   let microCompactedToolCount = 0;
-  const keepRecentTools = Math.max(
-    0,
-    input.microCompact?.keepRecentTools ??
-      (session.length > 0 ? 1 : MICRO_COMPACT_KEEP_RECENT_TOOLS),
-  );
-  const minMicroTokens = input.microCompact?.minTokens ?? MICRO_COMPACT_MIN_TOKENS;
-  const compactCutoff = Math.max(0, historicalToolLines.length - keepRecentTools);
-  for (let i = 0; i < compactCutoff; i++) {
-    const line = historicalToolLines[i];
-    if (line && tryMicroCompactToolLine(line, minMicroTokens)) {
-      microCompactedToolCount += 1;
+  const cacheCold =
+    input.microCompact?.forceCold === true ||
+    isCacheCold(
+      input.lastAssistantTimestampMs,
+      input.nowMs,
+      input.microCompact?.gapThresholdMinutes ?? MICRO_COMPACT_TTL_MINUTES,
+    );
+  if (cacheCold) {
+    const keepRecentTools = Math.max(
+      0,
+      input.microCompact?.keepRecentTools ?? MICRO_COMPACT_KEEP_RECENT_TOOLS,
+    );
+    const minMicroTokens = input.microCompact?.minTokens ?? MICRO_COMPACT_MIN_TOKENS;
+    const compactCutoff = Math.max(0, historicalToolLines.length - keepRecentTools);
+    for (let i = 0; i < compactCutoff; i++) {
+      const line = historicalToolLines[i];
+      if (line && tryMicroCompactToolLine(line, minMicroTokens)) {
+        microCompactedToolCount += 1;
+      }
     }
   }
 
@@ -765,9 +725,11 @@ export function buildCareerDialogueContext(
 
   let summaryLine = summary ? `Earlier conversation summary:\n${summary}` : undefined;
 
-  // L3 business anchor block: verified against SQLite post-compaction and
-  // never touched by dropLowest.
-  const businessAnchorCandidate = input.businessAnchorLine?.trim() || undefined;
+  // L3 business anchor block: snapshot attached only at compaction boundary
+  // (when a fresh summary is active); mid-turn drift uses delta tail pointers.
+  const businessAnchorCandidate = summary
+    ? input.businessAnchorLine?.trim() || undefined
+    : undefined;
   const businessAnchorDropped = Boolean(
     businessAnchorCandidate &&
       estimateContextTokens(businessAnchorCandidate) > budgets.businessAnchorTokens,
