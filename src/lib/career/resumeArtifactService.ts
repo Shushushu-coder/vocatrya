@@ -5,18 +5,17 @@ import path from "node:path";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { assertResumeV1Readable, assertResumeV1Writable } from "./capabilities";
 import { CareerRuntimeError } from "./errors";
-import { parseResumeHeaderSnapshot } from "./resumeHeaderSnapshot";
+import { parseResumeLayoutConfig, resolveResumeExportFileBaseName } from "./resumeLayoutConfig";
 
 export const MAX_RESUME_PDF_BYTES = 20 * 1024 * 1024;
 
-export function resumeExportFileName(headerSnapshot: string | null, variantName: string): string {
-  const name = parseResumeHeaderSnapshot(headerSnapshot).fullName;
-  if (!name || !variantName.trim()) return "resume.pdf";
-  // Reserve space for the extension; avoid splitting a surrogate pair.
-  let base = `${name}_${variantName}`.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-    .trim().slice(0, 180).replace(/[\uD800-\uDBFF]$/u, "").replace(/[. ]+$/g, "");
-  if (!base) return "resume.pdf";
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) base = `_${base}`;
+export function resumeExportFileName(headerSnapshot: string | null, variantName: string, layoutConfig: string | null = null): string {
+  const layout = parseResumeLayoutConfig(layoutConfig);
+  const base = resolveResumeExportFileBaseName({
+    headerSnapshot,
+    variantName,
+    pattern: layout.exportFileNamePattern,
+  });
   return `${base}.pdf`;
 }
 
@@ -136,7 +135,7 @@ export class ResumeArtifactService {
       const existing = await this.existingExport(versionId);
       if (existing) return existing;
       const id = randomUUID();
-      const fileName = resumeExportFileName(version.headerSnapshot, version.resumeVariant.name);
+      const fileName = resumeExportFileName(version.headerSnapshot, version.resumeVariant.name, version.layoutConfig);
       const storageKey = buildResumeArtifactStorageKey(id, fileName);
       const target = resolveResumeArtifactStorageKey(storageKey, this.uploadsRoot);
       const temporary = `${target}.tmp`;
@@ -181,7 +180,7 @@ export class ResumeArtifactService {
     }
     return {
       bytes,
-      fileName: resumeExportFileName(version.headerSnapshot, version.resumeVariant.name).replace(/\.pdf$/, ".docx"),
+      fileName: resumeExportFileName(version.headerSnapshot, version.resumeVariant.name, version.layoutConfig).replace(/\.pdf$/, ".docx"),
     };
   }
 
@@ -202,7 +201,7 @@ export class ResumeArtifactService {
       const bytes = await buildResumeDocx(graph);
       if (bytes.byteLength > MAX_RESUME_PDF_BYTES) throw new CareerRuntimeError("DOCX_TOO_LARGE", "Document exceeds the 20 MB limit");
       const id = randomUUID();
-      const fileName = resumeExportFileName(version.headerSnapshot, version.resumeVariant.name).replace(/\.pdf$/, ".docx");
+      const fileName = resumeExportFileName(version.headerSnapshot, version.resumeVariant.name, version.layoutConfig).replace(/\.pdf$/, ".docx");
       const storageKey = buildResumeArtifactStorageKey(id, fileName);
       const target = resolveResumeArtifactStorageKey(storageKey, this.uploadsRoot), temporary = `${target}.tmp`;
       await fs.mkdir(path.dirname(target), { recursive: true });

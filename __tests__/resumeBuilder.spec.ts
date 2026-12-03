@@ -235,7 +235,7 @@ describe("resume builder persistence and boundaries", () => {
     expect(a.id).toBe(b.id); expect(a.format).toBe("DOCX");
     const download = await artifacts.openForDownload(a.id);
     const text = (await mammoth.extractRawText({ buffer: download.bytes })).value;
-    expect(text).toContain("可编辑中文正文"); expect(text).toContain(section.title.toLocaleUpperCase());
+    expect(text).toContain("可编辑中文正文"); expect(text).toContain(section.title);
     expect(text).not.toContain("Shipped compilers"); expect(text).not.toContain("Hidden section");
     await expect(new ResumeArtifactService(prisma, otherUserId, FEATURE_ON, root).openForDownload(a.id)).rejects.toMatchObject({ code: "ARTIFACT_NOT_FOUND" });
     fs.unlinkSync(path.join(root, a.storageKey));
@@ -300,5 +300,26 @@ describe("resume builder persistence and boundaries", () => {
     expect(xml).toContain('w:val="36"');
     expect(paragraphs.find((paragraph) => paragraph.includes("Intro line"))).not.toContain("<w:numPr");
     expect(paragraphs.find((paragraph) => paragraph.includes("Built it"))).toContain("<w:numPr");
+  });
+
+  it("uses compact-cn density, margins, justified body text and item meta in DOCX", async () => {
+    const bytes = await buildResumeDocx({
+      headerSnapshot: JSON.stringify({ fullName: "陈启明", targetRole: "后端工程师", phone: "13900000000", wechatId: "chen-wechat" }),
+      layoutConfig: JSON.stringify({ builder: { template: "compact-cn", density: "compact", marginMm: 10, pageTarget: 1, exportFileNamePattern: null } }),
+      sections: [{ title: "教育经历", items: [{
+        itemMetaSnapshot: JSON.stringify({ primaryTitle: "某大学", secondaryTitle: "本科 · 计算机科学", dateRangeText: "2022.09 – 2026.06", locationText: "上海", summaryLine: "GPA 3.9/4.0" }),
+        expressions: [{ kind: "BULLET", content: "负责后端开发" }],
+      }] }],
+    });
+    const xml = await JSZip.loadAsync(bytes).then((zip) => zip.file("word/document.xml")!.async("string"));
+    expect(xml).toContain("求职意向：后端工程师");
+    expect(xml).toContain("微信：chen-wechat");
+    expect(xml).toContain("某大学 · 本科 · 计算机科学");
+    expect(xml).toContain("2022.09 – 2026.06 · 上海");
+    expect(xml).toContain("GPA 3.9/4.0");
+    expect(xml).toContain('w:top="567"');
+    expect(xml).toContain('w:val="19"');
+    expect(xml).toContain('w:val="both"');
+    expect(xml).not.toContain("EDUCATION");
   });
 });

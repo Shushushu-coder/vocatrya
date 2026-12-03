@@ -72,7 +72,7 @@ it("round trips exact stored bytes with a UTF-8 filename and no storage key in t
   expect(Buffer.from(await result.arrayBuffer())).toEqual(bytes);
   expect(result.headers.get("Content-Type")).toBe("application/pdf");
   const encoded = result.headers.get("Content-Disposition")!.split("filename*=UTF-8''")[1];
-  expect(decodeURIComponent(encoded)).toBe("张三_校园.pdf");
+  expect(decodeURIComponent(encoded)).toBe("张三-校园.pdf");
   const reusable = await findReusableResumeExport(versionId);
   expect(JSON.parse(JSON.stringify(reusable))).toMatchObject({ success: true, data: artifact });
   if (!reusable.success) throw new Error(reusable.message);

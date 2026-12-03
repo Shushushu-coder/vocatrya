@@ -1,7 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { sha256Utf8 } from "./hash";
-import { parseResumeLayoutConfig, serializeResumeLayoutConfig } from "./resumeLayoutConfig";
+import { defaultResumeLayoutConfig, mergeResumeLayoutConfig, serializeResumeLayoutConfig } from "./resumeLayoutConfig";
+import {
+  buildResumeItemMetaFromMaterial,
+  parseResumeItemMetaSnapshot,
+  resumeItemMetaMirrorTitle,
+  serializeResumeItemMetaSnapshot,
+  splitMaterialNotesIntoBullets,
+  type ResumeItemMetaSnapshot,
+} from "./resumeItemMeta";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { CareerRuntimeError } from "./errors";
 import { EVIDENCE_STATUS, RESUME_VERSION_STATUS } from "./identities";
@@ -13,7 +21,7 @@ import {
   RESUME_SECTION_SYSTEM_KINDS,
   VERSION_NUMBER_UNIQUE_RETRY,
 } from "./resumeVariantConstants";
-import { sanitizeResumeHeaderSnapshot } from "./resumeHeaderSnapshot";
+import { parseResumeHeaderSnapshot, sanitizeResumeHeaderSnapshot, serializeResumeHeaderSnapshot } from "./resumeHeaderSnapshot";
 import { assertResumeV1Writable } from "./capabilities";
 import { removeResumeArtifactBytesAfterCommit } from "./resumeArtifactService";
 import { diffResumeVersions } from "./resumeVersionDiff";
@@ -31,6 +39,30 @@ const SUBMITTABLE_STATUSES = new Set<string>([
   RESUME_VERSION_STATUS.FROZEN,
   RESUME_VERSION_STATUS.SUBMITTED,
 ]);
+
+const MATERIAL_DETAIL_INCLUDE = {
+  internshipDetail: true,
+  employmentDetail: true,
+  projectDetail: true,
+  researchDetail: true,
+  publicationDetail: true,
+  competitionDetail: true,
+  campusActivityDetail: true,
+  educationDetail: true,
+  awardDetail: true,
+  skillDetail: { include: { tag: { select: { label: true } } } },
+  certificationDetail: true,
+  customDetail: true,
+  languageDetail: true,
+} satisfies Prisma.CareerMaterialItemInclude;
+
+type CareerMaterialWithDetails = Prisma.CareerMaterialItemGetPayload<{
+  include: typeof MATERIAL_DETAIL_INCLUDE;
+}>;
+
+function newVersionLayoutConfig(): string {
+  return serializeResumeLayoutConfig(null, defaultResumeLayoutConfig());
+}
 
 type HeaderFields = {
   locale?: string | null;
@@ -129,6 +161,7 @@ export class ResumeVariantService {
           status: RESUME_VERSION_STATUS.DRAFT,
           createdVia: input.createdVia ?? "USER",
           headerSnapshot,
+          layoutConfig: newVersionLayoutConfig(),
         },
       });
       if (input.seedDefaultSections === true) {
@@ -138,8 +171,9 @@ export class ResumeVariantService {
           ["项目经历", "PROJECTS"],
           ["专业技能", "SKILLS"],
         ] as const;
+        let educationSectionId: string | null = null;
         for (const [index, [title, systemKind]] of defaults.entries()) {
-          await tx.resumeVariantSection.create({
+          const section = await tx.resumeVariantSection.create({
             data: {
               resumeVariantVersionId: version.id,
               originRefId: randomUUID(),
@@ -148,7 +182,9 @@ export class ResumeVariantService {
               sortOrder: index,
             },
           });
+          if (systemKind === "EDUCATION") educationSectionId = section.id;
         }
+        if (educationSectionId) await this.seedEducationItemsInTransaction(tx, educationSectionId);
       }
       return tx.resumeVariant.update({
         where: { id: variant.id },
@@ -172,6 +208,7 @@ export class ResumeVariantService {
         resumeVariantId: variant.id, versionNumber: 1, status: RESUME_VERSION_STATUS.DRAFT,
         createdVia: "IMPORT", resolvedConnectionId: input.resolvedConnectionId, resolvedModel: input.resolvedModel,
         managedAiProvenance: input.managedAiProvenance ?? null,
+        layoutConfig: newVersionLayoutConfig(),
       } });
       const headerSnapshot = sanitizeResumeHeaderSnapshot(await populate(tx, version.id));
       await tx.resumeVariantVersion.update({ where: { id: version.id }, data: { headerSnapshot } });
@@ -453,6 +490,10 @@ export class ResumeVariantService {
       phone?: string | null;
       address?: string | null;
       links?: unknown;
+      targetRole?: string | null;
+      wechatId?: string | null;
+      currentCity?: string | null;
+      graduationCohort?: string | null;
     },
   ) {
     await this.gate();
@@ -467,11 +508,57 @@ export class ResumeVariantService {
           phone: header.phone ?? null,
           address: header.address ?? null,
           links: header.links ?? [],
+          targetRole: header.targetRole ?? null,
+          wechatId: header.wechatId ?? null,
+          currentCity: header.currentCity ?? null,
+          graduationCohort: header.graduationCohort ?? null,
         }),
       );
       return tx.resumeVariantVersion.update({
         where: { id: versionId },
         data: { headerSnapshot },
+      });
+    });
+  }
+
+  /** Copy only non-sensitive profile/preference fields into the resume header; blank source values never erase manual edits. */
+  async syncHeaderSnapshotFromProfile(versionId: string) {
+    await this.gate();
+    return this.withArtifactCleanup(async (tx) => {
+      await this.guardDraftMutationInTransaction(tx, { id: versionId });
+      const version = await this.requireOwnedEditableVersion(versionId, tx);
+      const [profile, preference] = await Promise.all([
+        tx.candidateProfile.findUnique({ where: { userId: this.userId } }),
+        tx.jobSearchPreference.findUnique({ where: { userId: this.userId } }),
+      ]);
+      const current = parseResumeHeaderSnapshot(version.headerSnapshot);
+      const incoming = parseResumeHeaderSnapshot(JSON.stringify({
+        fullName: profile?.fullName ?? null,
+        headline: profile?.headline ?? null,
+        email: profile?.email ?? null,
+        phone: profile?.phone ?? null,
+        address: profile?.address ?? null,
+        links: profile?.linksData ?? null,
+        targetRole: preference?.targetRoles ?? null,
+        wechatId: profile?.wechatId ?? null,
+        currentCity: profile?.currentCity ?? null,
+        graduationCohort: profile?.graduationCohort ?? null,
+      }));
+      const merged = {
+        fullName: incoming.fullName ?? current.fullName,
+        headline: incoming.headline ?? current.headline,
+        email: incoming.email ?? current.email,
+        phone: incoming.phone ?? current.phone,
+        address: incoming.address ?? current.address,
+        links: incoming.links.length ? incoming.links : current.links,
+        targetRole: incoming.targetRole ?? current.targetRole,
+        wechatId: incoming.wechatId ?? current.wechatId,
+        currentCity: incoming.currentCity ?? current.currentCity,
+        graduationCohort: incoming.graduationCohort ?? current.graduationCohort,
+      };
+      return tx.resumeVariantVersion.update({
+        where: { id: versionId },
+        data: { headerSnapshot: serializeResumeHeaderSnapshot(merged) },
       });
     });
   }
@@ -498,9 +585,12 @@ export class ResumeVariantService {
     return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: versionId });
       const version = await this.requireOwnedEditableVersion(versionId, tx);
-      const config = parseResumeLayoutConfig(JSON.stringify(input));
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        throw new CareerRuntimeError("INVALID_INPUT", "Invalid layout config");
+      }
+      const merged = mergeResumeLayoutConfig(version.layoutConfig, input as Parameters<typeof mergeResumeLayoutConfig>[1]);
       return tx.resumeVariantVersion.update({ where: { id: versionId },
-        data: { layoutConfig: serializeResumeLayoutConfig(version.layoutConfig, config) } });
+        data: { layoutConfig: merged.raw } });
     });
   }
 
@@ -527,7 +617,11 @@ export class ResumeVariantService {
       const item = await this.requireOwnedEditableItem(itemId, tx);
       if (!item.careerMaterialItemId) throw new CareerRuntimeError("MATERIAL_NOT_FOUND", "No linked material");
       const material = await this.requireOwnedActiveMaterial(item.careerMaterialItemId, tx);
-      return tx.resumeVariantSectionItem.update({ where: { id: item.id }, data: { materialTitleSnapshot: material.title } });
+      const meta = buildResumeItemMetaFromMaterial(material);
+      return tx.resumeVariantSectionItem.update({ where: { id: item.id }, data: {
+        materialTitleSnapshot: resumeItemMetaMirrorTitle(meta) ?? material.title,
+        itemMetaSnapshot: serializeResumeItemMetaSnapshot(meta),
+      } });
     });
   }
 
@@ -542,12 +636,12 @@ export class ResumeVariantService {
       if (existing && !evidenceId) throw new CareerRuntimeError("MATERIAL_ALREADY_IN_SECTION", "Material already in section");
       const evidence = await tx.careerEvidence.findMany({ where: { materialItemId: material.id, archivedAt: null, ...(evidenceId ? { id: evidenceId } : {}) }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
       if (evidenceId && evidence.length !== 1) throw new CareerRuntimeError("EVIDENCE_NOT_FOUND", "Evidence not found");
-      const item = existing ?? await tx.resumeVariantSectionItem.create({ data: {
-        resumeVariantSectionId: section.id, careerMaterialItemId: material.id, materialTitleSnapshot: material.title,
-        originRefId: randomUUID(), itemKind: RESUME_SECTION_ITEM_KINDS.has(material.type) ? material.type : "CUSTOM",
-        sortOrder: await this.nextSortOrder("resumeVariantSectionItem", { resumeVariantSectionId: section.id }, tx),
-      } });
-      for (const row of evidence) await this.seedEvidence(tx, item.id, row);
+      const item = existing ?? await this.createMaterialBackedItemInTransaction(tx, section.id, material);
+      if (evidence.length) {
+        for (const row of evidence) await this.seedEvidence(tx, item.id, row);
+      } else {
+        await this.seedNotesFallbackInTransaction(tx, item.id, material);
+      }
       return item;
     });
   }
@@ -574,6 +668,86 @@ export class ResumeVariantService {
       evidenceLinks: { create: { careerEvidenceId: evidence.id, evidenceContentSnapshot: evidence.content,
         evidenceHashSnapshot: sha256Utf8(evidence.content), evidenceUpdatedAtSnapshot: evidence.updatedAt } },
     } });
+  }
+
+  private async seedNotesFallbackInTransaction(tx: Prisma.TransactionClient, itemId: string, material: { notes?: string | null }) {
+    for (const content of splitMaterialNotesIntoBullets(material.notes)) {
+      await tx.resumeExpression.create({ data: {
+        resumeVariantSectionItemId: itemId,
+        originRefId: randomUUID(),
+        kind: RESUME_EXPRESSION_KIND.BULLET,
+        content,
+        evidenceStatus: EVIDENCE_STATUS.UNLINKED,
+        sortOrder: await this.nextSortOrder("resumeExpression", { resumeVariantSectionItemId: itemId }, tx),
+      } });
+    }
+  }
+
+  private async createMaterialBackedItemInTransaction(
+    tx: Prisma.TransactionClient,
+    sectionId: string,
+    material: CareerMaterialWithDetails,
+  ) {
+    const meta = buildResumeItemMetaFromMaterial(material);
+    return tx.resumeVariantSectionItem.create({ data: {
+      resumeVariantSectionId: sectionId,
+      careerMaterialItemId: material.id,
+      materialTitleSnapshot: resumeItemMetaMirrorTitle(meta) ?? material.title,
+      itemMetaSnapshot: serializeResumeItemMetaSnapshot(meta),
+      originRefId: randomUUID(),
+      itemKind: RESUME_SECTION_ITEM_KINDS.has(material.type) ? material.type : RESUME_SECTION_ITEM_KIND.CUSTOM,
+      sortOrder: await this.nextSortOrder("resumeVariantSectionItem", { resumeVariantSectionId: sectionId }, tx),
+    } });
+  }
+
+  private async seedEducationItemsInTransaction(tx: Prisma.TransactionClient, sectionId: string) {
+    const materials = await tx.careerMaterialItem.findMany({
+      where: { userId: this.userId, type: "EDUCATION", archivedAt: null },
+      include: MATERIAL_DETAIL_INCLUDE,
+      orderBy: [{ startDate: "desc" }, { title: "asc" }, { id: "asc" }],
+    });
+    for (const material of materials) {
+      await this.createMaterialBackedItemInTransaction(tx, sectionId, material);
+    }
+  }
+
+  /** Manual education-library sync: update rows by material id and append missing education entries; manual rows and bullets are untouched. */
+  async syncEducationSection(sectionId: string) {
+    await this.gate();
+    return this.withArtifactCleanup(async (tx) => {
+      await this.guardDraftMutationInTransaction(tx, { sections: { some: { id: sectionId } } }, "SECTION_NOT_FOUND");
+      const section = await this.requireOwnedEditableSection(sectionId, tx);
+      if (section.systemKind !== "EDUCATION") {
+        throw new CareerRuntimeError("SECTION_NOT_EDUCATION", "Only an education section can sync education materials");
+      }
+      const materials = await tx.careerMaterialItem.findMany({
+        where: { userId: this.userId, type: "EDUCATION", archivedAt: null },
+        include: MATERIAL_DETAIL_INCLUDE,
+        orderBy: [{ startDate: "desc" }, { title: "asc" }, { id: "asc" }],
+      });
+      const linked = await tx.resumeVariantSectionItem.findMany({
+        where: { resumeVariantSectionId: section.id, careerMaterialItemId: { not: null } },
+      });
+      const byMaterialId = new Map(linked.map((item) => [item.careerMaterialItemId, item]));
+      for (const material of materials) {
+        const meta = buildResumeItemMetaFromMaterial(material);
+        const data = {
+          materialTitleSnapshot: resumeItemMetaMirrorTitle(meta) ?? material.title,
+          itemMetaSnapshot: serializeResumeItemMetaSnapshot(meta),
+          itemKind: RESUME_SECTION_ITEM_KIND.EDUCATION,
+        };
+        const existing = byMaterialId.get(material.id);
+        if (existing) {
+          await tx.resumeVariantSectionItem.update({ where: { id: existing.id }, data });
+        } else {
+          await this.createMaterialBackedItemInTransaction(tx, section.id, material);
+        }
+      }
+      return tx.resumeVariantSectionItem.findMany({
+        where: { resumeVariantSectionId: section.id },
+        orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
+      });
+    });
   }
 
   async freeze(versionId: string) {
@@ -828,6 +1002,7 @@ export class ResumeVariantService {
               parentVersionId: null,
               status: RESUME_VERSION_STATUS.DRAFT,
               createdVia: "USER",
+              layoutConfig: newVersionLayoutConfig(),
             },
           });
           await tx.resumeVariant.update({
@@ -899,7 +1074,7 @@ export class ResumeVariantService {
           }))?.id;
           if (!sourceId) {
             const version = await tx.resumeVariantVersion.create({
-              data: { resumeVariantId: variant.id, versionNumber: 1, status: RESUME_VERSION_STATUS.DRAFT, createdVia: "USER" },
+              data: { resumeVariantId: variant.id, versionNumber: 1, status: RESUME_VERSION_STATUS.DRAFT, createdVia: "USER", layoutConfig: newVersionLayoutConfig() },
             });
             await tx.resumeVariant.update({ where: { id: variant.id }, data: { currentVersionId: version.id } });
             return version;
@@ -1226,9 +1401,13 @@ export class ResumeVariantService {
       const careerMaterialItemId = optionalTrimmed(input.careerMaterialItemId ?? null);
       let itemKind = input.itemKind?.trim() || null;
       let materialTitleSnapshot: string | null = null;
+      let itemMetaSnapshot: string | null = null;
+      let material: CareerMaterialWithDetails | null = null;
       if (careerMaterialItemId) {
-        const material = await this.requireOwnedActiveMaterial(careerMaterialItemId, tx);
-        materialTitleSnapshot = material.title;
+        material = await this.requireOwnedActiveMaterial(careerMaterialItemId, tx);
+        const meta = buildResumeItemMetaFromMaterial(material);
+        materialTitleSnapshot = resumeItemMetaMirrorTitle(meta) ?? material.title;
+        itemMetaSnapshot = serializeResumeItemMetaSnapshot(meta);
         const duplicate = await tx.resumeVariantSectionItem.findFirst({
           where: {
             resumeVariantSectionId: section.id,
@@ -1254,14 +1433,43 @@ export class ResumeVariantService {
       const sortOrder = await this.nextSortOrder("resumeVariantSectionItem", {
         resumeVariantSectionId: section.id,
       }, tx);
-      return tx.resumeVariantSectionItem.create({
+      const item = await tx.resumeVariantSectionItem.create({
         data: {
           resumeVariantSectionId: section.id,
           originRefId: randomUUID(),
           careerMaterialItemId,
           materialTitleSnapshot,
+          itemMetaSnapshot,
           itemKind: kind,
           sortOrder,
+        },
+      });
+      if (material) {
+        const evidence = await tx.careerEvidence.findMany({
+          where: { materialItemId: material.id, archivedAt: null },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+        if (evidence.length) {
+          for (const row of evidence) await this.seedEvidence(tx, item.id, row);
+        } else {
+          await this.seedNotesFallbackInTransaction(tx, item.id, material);
+        }
+      }
+      return item;
+    });
+  }
+
+  async updateSectionItemMeta(itemId: string, meta: Partial<ResumeItemMetaSnapshot>) {
+    await this.gate();
+    return this.withArtifactCleanup(async (tx) => {
+      await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: itemId } } } } }, "ITEM_NOT_FOUND");
+      const item = await this.requireOwnedEditableItem(itemId, tx);
+      const itemMetaSnapshot = serializeResumeItemMetaSnapshot(meta);
+      return tx.resumeVariantSectionItem.update({
+        where: { id: item.id },
+        data: {
+          itemMetaSnapshot,
+          materialTitleSnapshot: resumeItemMetaMirrorTitle(parseResumeItemMetaSnapshot(itemMetaSnapshot)),
         },
       });
     });
@@ -1625,7 +1833,7 @@ export class ResumeVariantService {
   private async requireOwnedActiveMaterial(materialId: string, tx: Prisma.TransactionClient = this.db) {
     const material = await tx.careerMaterialItem.findFirst({
       where: { id: materialId, userId: this.userId },
-      select: { id: true, title: true, type: true, archivedAt: true },
+      include: MATERIAL_DETAIL_INCLUDE,
     });
     if (!material) {
       throw new CareerRuntimeError("MATERIAL_NOT_FOUND", "Career material not found");

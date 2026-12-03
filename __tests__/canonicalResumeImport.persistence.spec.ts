@@ -7,6 +7,7 @@ import { activateFreshAbNative } from "@/lib/career/freshActivation";
 import { persistResumeImport, inspectResumeImport } from "@/lib/career/canonicalResumeImport";
 import { importFixture, importRawText, internshipBullet, projectBullet } from "./helpers/canonicalImportFixture";
 import { ResumeVariantService } from "@/lib/career/resumeVariantService";
+import { parseResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
 import { readAbResumeVariant } from "@/lib/career/resumeReadDispatch";
 import { buildGetResumeTool } from "@/lib/agent/tools/getResume";
 import { buildReviewResumeTool } from "@/lib/agent/tools/reviewResume";
@@ -64,7 +65,20 @@ it("creates canonical facts, original expressions and evidence links atomically 
   expect((await inspectResumeImport(db, userId, request.parsed)).conflicts).toEqual(["phone"]);
   const variant = await persistResumeImport(db, userId, request, env);
   const version = await new ResumeVariantService(db, userId, env).getVersion(variant.currentVersionId!);
-  for (const item of version.sections.flatMap((section) => section.items)) expect(item.materialTitleSnapshot).toBe(item.careerMaterialItem?.title ?? null);
+  for (const item of version.sections.flatMap((section) => section.items)) {
+    const meta = parseResumeItemMetaSnapshot(item.itemMetaSnapshot);
+    expect(meta.primaryTitle).toBeTruthy();
+    expect(item.materialTitleSnapshot).toBe([meta.primaryTitle, meta.secondaryTitle].filter(Boolean).join(" · "));
+  }
+  const educationItem = version.sections.find((section) => section.systemKind === "EDUCATION")?.items[0];
+  expect(parseResumeItemMetaSnapshot(educationItem?.itemMetaSnapshot)).toMatchObject({
+    primaryTitle: "某大学", secondaryTitle: "计算机科学", dateRangeText: "2022 – 2026",
+  });
+  const internshipItem = version.sections.flatMap((section) => section.items).find((item) => item.itemKind === "INTERNSHIP");
+  expect(parseResumeItemMetaSnapshot(internshipItem?.itemMetaSnapshot)).toMatchObject({
+    primaryTitle: "某科技公司", secondaryTitle: "后端开发实习", dateRangeText: "2025.03 – 2025.06",
+  });
+  expect(internshipItem?.expressions.map((expression) => expression.kind)).toEqual(["BODY", "BULLET"]);
   expect(version.status).toBe("DRAFT");
   expect(version.createdVia).toBe("IMPORT");
   expect(version.sections.map((section) => section.title)).toEqual(importFixture.sections.map((section) => section.title));

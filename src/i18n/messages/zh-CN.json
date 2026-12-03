@@ -3253,7 +3253,19 @@
     "paginationHint": "预览分页为近似，导出 PDF 为准。",
     "pageCount": "共 {count} 页",
     "overflow": "当前 {count} 页，超过 {target} 页目标；可删减或隐藏内容，也可继续导出。",
-    "deleteWarning": "删除只影响本版本。手写内容仅存于本版本，删除后不能从素材库重新添加；关联素材库记录不会被删除。"
+    "deleteWarning": "删除只影响本版本。手写内容仅存于本版本，删除后不能从素材库重新添加；关联素材库记录不会被删除。",
+    "compactCnTemplate": "中文紧凑一页纸",
+    "density": "字号密度",
+    "densityCompact": "紧凑",
+    "densityNormal": "标准",
+    "densityComfortable": "宽松",
+    "marginMm": "页边距",
+    "exportFileNamePattern": "导出文件名模板",
+    "exportFileNamePatternHint": "{fullName}-{targetRoleOrVariant}-{phone}",
+    "compactLayoutAction": "一键切换紧凑排版",
+    "syncEducation": "从职业资料同步",
+    "setBody": "改为正文",
+    "setBullet": "改为要点"
   },
   "resumeVariants": {
     "exportPDF": "导出 PDF",
@@ -3405,7 +3417,20 @@
     "continueEditing": "继续编辑",
     "continueEditingSuccess": "已创建可编辑工作稿",
     "viewingSnapshotBanner": "正在查看历史快照 v{number}（只读）",
-    "returnToWorkingDraft": "返回当前工作稿"
+    "returnToWorkingDraft": "返回当前工作稿",
+    "fieldTargetRole": "求职意向",
+    "fieldWechatId": "微信号",
+    "fieldCurrentCity": "当前城市",
+    "fieldGraduationCohort": "毕业届别",
+    "targetRolePrefix": "求职意向",
+    "syncHeaderFromProfile": "从网申资料同步头部",
+    "headerAutosaveHint": "修改后自动保存",
+    "metaPrimaryTitle": "主标题（学校/公司/项目）",
+    "metaSecondaryTitle": "副标题（学历/岗位/角色）",
+    "metaDateRange": "起止时间",
+    "metaLocation": "地点",
+    "metaSummaryLine": "摘要行（GPA/排名/技术栈）",
+    "addEducationItem": "新增教育经历"
   },
   "notFound": {
     "title": "未找到",

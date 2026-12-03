@@ -3,6 +3,17 @@
 .resume-print .text-muted-foreground { color: #555; }
 .resume-print-item { break-inside: avoid; page-break-inside: avoid; }
 .resume-print h3 { break-after: avoid; }
+.resume-document,
+.resume-print { font-size: var(--resume-font-size, 14px); line-height: var(--resume-line-height, 1.45); }
+.resume-sections > section + section { margin-top: var(--resume-section-gap, 16px); }
+.resume-items > div + div { margin-top: var(--resume-item-gap, 10px); }
+.resume-expressions { margin-top: 2px; }
+.resume-expression + .resume-expression { margin-top: var(--resume-expression-gap, 2px); }
+.resume-template-compact-cn .resume-expression { text-align: justify; text-justify: inter-ideograph; }
+.resume-summary { font-size: 0.92em; }
+.resume-template-compact-cn header p,
+.resume-template-compact-cn .resume-summary { font-size: 0.92em; }
+.resume-template-compact-cn h3 { font-size: 1.02em; }
 .resume-fragment-columns { width: 180mm; height: 267mm; columns: 180mm; column-gap: 0; column-fill: auto; zoom: 1; }
 @media (min-width: 1024px) {
   .resume-preview-pane { width: var(--resume-preview-width); max-width: 70%; }

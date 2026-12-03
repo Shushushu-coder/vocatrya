@@ -10,6 +10,10 @@ export type ResumeHeaderSnapshot = {
   phone: string | null;
   address: string | null;
   links: ResumeHeaderLink[];
+  targetRole: string | null;
+  wechatId: string | null;
+  currentCity: string | null;
+  graduationCohort: string | null;
 };
 
 export type ResumeHeaderProfileSource = {
@@ -19,6 +23,10 @@ export type ResumeHeaderProfileSource = {
   phone?: string | null;
   address?: string | null;
   linksData?: string | null;
+  targetRole?: string | null;
+  wechatId?: string | null;
+  currentCity?: string | null;
+  graduationCohort?: string | null;
 };
 
 const EMPTY: ResumeHeaderSnapshot = {
@@ -28,6 +36,10 @@ const EMPTY: ResumeHeaderSnapshot = {
   phone: null,
   address: null,
   links: [],
+  targetRole: null,
+  wechatId: null,
+  currentCity: null,
+  graduationCohort: null,
 };
 
 function optionalText(value: unknown): string | null {
@@ -95,6 +107,10 @@ export function parseResumeHeaderSnapshot(
       phone: optionalText(record.phone),
       address: optionalText(record.address),
       links: parseResumeHeaderLinks(record.links ?? record.linksData),
+      targetRole: optionalText(record.targetRole),
+      wechatId: optionalText(record.wechatId),
+      currentCity: optionalText(record.currentCity),
+      graduationCohort: optionalText(record.graduationCohort),
     };
   } catch {
     return emptyResumeHeaderSnapshot();
@@ -104,14 +120,19 @@ export function parseResumeHeaderSnapshot(
 export function serializeResumeHeaderSnapshot(
   header: ResumeHeaderSnapshot,
 ): string {
-  return JSON.stringify({
+  const serialized: Record<string, unknown> = {
     fullName: optionalText(header.fullName),
     headline: optionalText(header.headline),
     email: optionalText(header.email),
     phone: optionalText(header.phone),
     address: optionalText(header.address),
     links: parseResumeHeaderLinks(header.links),
-  });
+  };
+  for (const key of ["targetRole", "wechatId", "currentCity", "graduationCohort"] as const) {
+    const value = optionalText(header[key]);
+    if (value != null) serialized[key] = value;
+  }
+  return JSON.stringify(serialized);
 }
 
 export function sanitizeResumeHeaderSnapshot(
@@ -132,5 +153,9 @@ export function buildResumeHeaderSnapshot(
     phone: optionalText(profile.phone),
     address: optionalText(profile.address),
     links: parseResumeHeaderLinks(profile.linksData),
+    targetRole: optionalText(profile.targetRole),
+    wechatId: optionalText(profile.wechatId),
+    currentCity: optionalText(profile.currentCity),
+    graduationCohort: optionalText(profile.graduationCohort),
   });
 }

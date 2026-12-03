@@ -94,6 +94,7 @@ export async function createResumeVariant(input: {
       prisma as never,
       user.id,
     ).getCandidateProfile(user.id);
+    const preference = await prisma.jobSearchPreference.findUnique({ where: { userId: user.id } });
     const data = await variantsFor(user.id).createVariant({
       name,
       targetJobOpportunityId: optionalId(input?.targetJobOpportunityId),
@@ -107,6 +108,10 @@ export async function createResumeVariant(input: {
               phone: profile.phone,
               address: profile.address,
               linksData: profile.linksData,
+              targetRole: preference?.targetRoles ?? null,
+              wechatId: profile.wechatId,
+              currentCity: profile.currentCity,
+              graduationCohort: profile.graduationCohort,
             }
           : null,
       ),
@@ -414,6 +419,10 @@ export async function updateResumeHeaderSnapshot(input: {
   phone?: string | null;
   address?: string | null;
   links?: Array<{ label?: string | null; url?: string | null }> | string[] | null;
+  targetRole?: string | null;
+  wechatId?: string | null;
+  currentCity?: string | null;
+  graduationCohort?: string | null;
 }): Promise<ActionResult> {
   try {
     const user = await requireUser();
@@ -427,11 +436,26 @@ export async function updateResumeHeaderSnapshot(input: {
         phone: input.phone ?? null,
         address: input.address ?? null,
         links: input.links ?? [],
+        targetRole: input.targetRole ?? null,
+        wechatId: input.wechatId ?? null,
+        currentCity: input.currentCity ?? null,
+        graduationCohort: input.graduationCohort ?? null,
       },
     );
     return { success: true, data };
   } catch (error) {
     return handleError(error, "Failed to update resume header.");
+  }
+}
+
+export async function syncResumeHeaderFromProfile(versionId: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).syncHeaderSnapshotFromProfile(requireId(versionId, "VERSION_NOT_FOUND"));
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to sync resume header.");
   }
 }
 
@@ -519,6 +543,40 @@ export async function createResumeSectionItem(input: {
     return { success: true, data };
   } catch (error) {
     return handleError(error, "Failed to add resume item.");
+  }
+}
+
+export async function updateResumeSectionItemMeta(input: {
+  itemId: string;
+  meta: {
+    primaryTitle?: string | null;
+    secondaryTitle?: string | null;
+    dateRangeText?: string | null;
+    locationText?: string | null;
+    summaryLine?: string | null;
+  };
+}): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).updateSectionItemMeta(
+      requireId(input?.itemId, "ITEM_NOT_FOUND"),
+      input.meta ?? {},
+    );
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to update resume item details.");
+  }
+}
+
+export async function syncResumeEducationSection(sectionId: string): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    await assertResumeV1Writable(prisma as never);
+    const data = await variantsFor(user.id).syncEducationSection(requireId(sectionId, "SECTION_NOT_FOUND"));
+    return { success: true, data };
+  } catch (error) {
+    return handleError(error, "Failed to sync education section.");
   }
 }
 
@@ -731,10 +789,23 @@ export async function syncResumeMaterialTitle(itemId: string): Promise<ActionRes
     return { success: true, data };
   } catch (error) { return handleError(error, "Failed to sync material title."); }
 }
-export async function updateResumeLayout(input: { versionId: string; pageTarget: 1 | 2 | null }): Promise<ActionResult> {
+export async function updateResumeLayout(input: {
+  versionId: string;
+  template?: "compact-cn" | "standard";
+  pageTarget?: 1 | 2 | null;
+  density?: "compact" | "normal" | "comfortable";
+  marginMm?: 10 | 12 | 15;
+  exportFileNamePattern?: string | null;
+}): Promise<ActionResult> {
   try {
     const user = await requireUser();
-    const data = await variantsFor(user.id).updateLayout(requireId(input.versionId, "VERSION_NOT_FOUND"), { template: "standard", pageTarget: input.pageTarget });
+    const data = await variantsFor(user.id).updateLayout(requireId(input.versionId, "VERSION_NOT_FOUND"), {
+      template: input.template,
+      pageTarget: input.pageTarget,
+      density: input.density,
+      marginMm: input.marginMm,
+      exportFileNamePattern: input.exportFileNamePattern,
+    });
     return { success: true, data };
   } catch (error) { return handleError(error, "Failed to update layout."); }
 }
