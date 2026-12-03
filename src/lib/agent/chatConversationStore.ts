@@ -56,6 +56,8 @@ export type ChatConversationRow = Prisma.ChatConversationGetPayload<{
     managedAiProvenance: true;
     agentRole: true;
     agentTaskId: true;
+    activeRequestId: true;
+    activeRequestExpiresAt: true;
     archivedAt: true;
     createdAt: true;
     updatedAt: true;
@@ -78,6 +80,8 @@ const CHAT_ROW_SELECT = {
   managedAiProvenance: true,
   agentRole: true,
   agentTaskId: true,
+  activeRequestId: true,
+  activeRequestExpiresAt: true,
   archivedAt: true,
   createdAt: true,
   updatedAt: true,

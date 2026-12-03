@@ -83,6 +83,7 @@ import type { TaskSessionContext } from "./task/agentTaskBootstrap";
 import { scheduleTaskHandoff } from "./task/agentTaskHandoffTrigger";
 import {
   AGENT_UNIFIED_STATUS_PART_TYPE,
+  markStoppedAssistantMessages,
   readMessageAgentRole,
   readMessageMetadata,
   roleAttributionTag,
@@ -1207,16 +1208,39 @@ export async function unifiedChatResponse(input: {
       emitStatus({ phase: "done", turnId: createdTurnId ?? undefined });
     },
     onError: (error) => {
-      turnFailed = true;
+      if (!turnSignal.aborted && !(error instanceof Error && error.name === "AbortError")) {
+        turnFailed = true;
+      }
       return formatAgentStreamError(error);
     },
     onFinish: async ({ messages: finalMessages, isAborted }) => {
-      if (isAborted || turnFailed) {
+      const stopped = isAborted || turnSignal.aborted;
+      if (stopped && !turnFailed) {
         if (createdTurnId) {
           await prisma.chatTurn
             .update({
               where: { id: createdTurnId },
-              data: { status: isAborted ? "CANCELLED" : "FAILED" },
+              data: { status: "CANCELLED" },
+            })
+            .catch(() => undefined);
+        }
+        // A stopped unified turn intentionally persists the AI SDK's merged
+        // partial response. The ordered parts preserve completed tool results
+        // and half-written text even when a cross-role turn stops mid-step.
+        await finishConversationRequest(
+          request,
+          stubConsumedPastes(markStoppedAssistantMessages(finalMessages, messages, {
+            responseMessageIds: request.responseMessageIds ?? [],
+          })),
+        );
+        return;
+      }
+      if (stopped || turnFailed) {
+        if (createdTurnId) {
+          await prisma.chatTurn
+            .update({
+              where: { id: createdTurnId },
+              data: { status: stopped ? "CANCELLED" : "FAILED" },
             })
             .catch(() => undefined);
         }

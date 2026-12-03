@@ -13,10 +13,78 @@ const chat = {
   regenerate: vi.fn(),
   clearError: vi.fn(),
   addToolApprovalResponse: vi.fn(),
-  setMessages: vi.fn(),
+  setMessages: vi.fn((update: unknown) => {
+    chat.messages =
+      typeof update === "function"
+        ? (update as (prev: typeof chat.messages) => typeof chat.messages)(
+            chat.messages,
+          )
+        : (update as typeof chat.messages);
+  }),
 };
+class MockChat {
+  ownMessages: any[] | undefined;
+  ownStatus: string | undefined;
+  ownError: Error | undefined;
+  constructor(init: any = {}) {
+    if (Array.isArray(init.messages)) this.ownMessages = init.messages;
+  }
+  get messages() {
+    return this.ownMessages ?? chat.messages;
+  }
+  set messages(next: any[]) {
+    this.ownMessages = next;
+    chat.messages = next;
+  }
+  get status() {
+    return this.ownStatus ?? chat.status;
+  }
+  set status(next: string) {
+    this.ownStatus = next;
+  }
+  get error() {
+    return this.ownError ?? chat.error;
+  }
+  sendMessage = (...args: any[]) => chat.sendMessage(...args);
+  stop = (...args: any[]) => chat.stop(...args);
+  regenerate = (...args: any[]) => chat.regenerate(...args);
+  clearError = (...args: any[]) => chat.clearError(...args);
+  addToolApprovalResponse = (...args: any[]) =>
+    chat.addToolApprovalResponse(...args);
+}
 vi.mock("@ai-sdk/react", () => ({
-  useChat: () => chat,
+  Chat: function MockChatProxy(init?: any) {
+    return new MockChat(init);
+  },
+  useChat: (options?: any) => {
+    const instance = options?.chat as MockChat | undefined;
+    if (!instance) return chat;
+    return {
+      get messages() {
+        return instance.messages;
+      },
+      get status() {
+        return instance.status;
+      },
+      get error() {
+        return instance.error;
+      },
+      sendMessage: instance.sendMessage,
+      stop: instance.stop,
+      regenerate: instance.regenerate,
+      clearError: instance.clearError,
+      addToolApprovalResponse: instance.addToolApprovalResponse,
+      setMessages: (update: unknown) => {
+        if (instance.ownMessages !== undefined) {
+          instance.ownMessages =
+            typeof update === "function"
+              ? (update as (p: any[]) => any[])(instance.ownMessages)
+              : (update as any[]);
+        }
+        chat.setMessages(update);
+      },
+    };
+  },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -151,13 +219,13 @@ describe("agent chat close paths", () => {
     expect(chat.stop).not.toHaveBeenCalled();
   });
 
-  it("keeps the stream running on Escape", async () => {
+  it("stops the stream on Escape while the panel is open", async () => {
     setup();
     await openPanel();
     await act(async () => {
       await userEvent.keyboard("{Escape}");
     });
-    expect(chat.stop).not.toHaveBeenCalled();
+    expect(chat.stop).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the stream running when another panel takes the right rail", async () => {
@@ -221,13 +289,14 @@ describe("agent chat close paths", () => {
     expect(toastInfo).not.toHaveBeenCalled();
   });
 
-  it("toasts when Clear aborts a stream", async () => {
+  it("keeps a running stream alive in the background without toasting when New conversation is clicked", async () => {
     setup();
     await openPanel();
     await act(async () => {
       await userEvent.click(screen.getByRole("button", { name: "New conversation" }));
     });
-    expect(vi.mocked(toastInfo).mock.calls[0]![0]).toMatch(/stopped/i);
+    expect(chat.stop).not.toHaveBeenCalled();
+    expect(toastInfo).not.toHaveBeenCalled();
   });
 
   // Both toasts are gated on an actual abort — closing or clearing an idle

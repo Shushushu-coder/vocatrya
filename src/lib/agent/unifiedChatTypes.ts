@@ -1,3 +1,4 @@
+import type { UIMessage } from "ai";
 import { isAgentRole, type AgentRole } from "./agentRoles";
 
 export const AGENT_UNIFIED_STATUS_PART_TYPE = "data-unified-status" as const;
@@ -25,7 +26,45 @@ export type UnifiedMessageMetadata = {
   skippedNextRole?: AgentRole | null;
   skippedNextObjective?: string | null;
   reanswerOfMessageId?: string | null;
+  /** User-stopped partial generation marker persisted with the response. */
+  stopped?: boolean;
+  stoppedAt?: string;
 };
+
+export function markStoppedAssistantMessages(
+  incoming: UIMessage[],
+  baseline: UIMessage[],
+  options?: { stoppedAt?: string; responseMessageIds?: readonly string[] },
+): UIMessage[] {
+  const stoppedAt = options?.stoppedAt ?? new Date().toISOString();
+  const baselineIds = new Set(baseline.map((message) => message.id));
+  // Approval continuations and regenerations reuse the trailing assistant id,
+  // so a pure baseline diff would never mark them. The turn's response ids
+  // identify the interrupted message regardless of whether it is new.
+  const responseIds = new Set(options?.responseMessageIds ?? []);
+  let index = -1;
+  for (let i = incoming.length - 1; i >= 0; i -= 1) {
+    const message = incoming[i];
+    if (message?.role !== "assistant") continue;
+    if (responseIds.has(message.id) || !baselineIds.has(message.id)) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) return incoming;
+  return incoming.map((message, i) =>
+    i === index
+      ? {
+          ...message,
+          metadata: {
+            ...(readMessageMetadata(message) ?? {}),
+            stopped: true,
+            stoppedAt,
+          },
+        }
+      : message,
+  );
+}
 
 export type AgentUnifiedStatusData = {
   phase:

@@ -133,6 +133,7 @@ function AgentChatComposer() {
     panelWidth,
     activeRole,
     conversationId,
+    isOpen,
   } = useAgentChat();
   const controller = usePromptInputController();
   const { t, formatNumber } = useI18n();
@@ -275,6 +276,27 @@ function AgentChatComposer() {
   );
 
   const isGenerating = status === "submitted" || status === "streaming";
+
+  useEffect(() => {
+    if (!isGenerating || !isOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector(
+          '[role="alertdialog"], [data-radix-popper-content-wrapper], [data-slot="dialog-content"][data-state="open"]',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onStop();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [isGenerating, isOpen, onStop]);
   // A file still extracting has nothing to send yet — send stays disabled
   // until every chip settles ready or is removed, so an expected attachment
   // can never be silently left out of the message.

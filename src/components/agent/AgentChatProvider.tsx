@@ -59,7 +59,6 @@ import {
   getNativeChatEntry,
   listChatConversations,
   resolveDraftPageContext,
-  cancelChatConversationRequest,
   updateChatConversationContext,
 } from "@/actions/agentChat.actions";
 import { getUserSettings } from "@/actions/userSettings.actions";
@@ -95,6 +94,7 @@ import {
 } from "@/lib/agent/contextUsage";
 import {
   AGENT_UNIFIED_STATUS_PART_TYPE,
+  readMessageMetadata,
   type AgentUnifiedStatusData,
 } from "@/lib/agent/unifiedChatTypes";
 import {
@@ -1539,17 +1539,56 @@ function useAgentChatValue(
           !rt.activeExecution;
         void (async () => {
           try {
-            const result = await cancelChatConversationRequest(
-              active.conversationId,
-              active.requestId,
+            const revisionAtStop = rt.revision;
+            const tailAtStop = rt.chat.messages.at(-1);
+            const expectStoppedMarker = tailAtStop?.role === "assistant";
+            const stoppedAtBeforeStop = new Set(
+              rt.chat.messages
+                .map((m) => readMessageMetadata(m)?.stoppedAt)
+                .filter((v): v is string => typeof v === "string"),
             );
-            if (!result.success || !result.data) throw new Error("cancel failed");
-            if (!isCurrent()) return;
-            rt.revision = result.data.revision;
-            setRuntimeMessages(rt, result.data.messages);
-            rt.durableApproval = true;
-            rt.recoveryBlocked = false;
-            rt.recovery = null;
+            const priorStoppedIds = new Set(
+              rt.chat.messages
+                .filter((m) => readMessageMetadata(m)?.stopped === true)
+                .map((m) => m.id),
+            );
+            // chat.stop() aborts the response stream; the route turns that
+            // abort into a partial-transcript write. Poll the canonical row
+            // instead of calling the old release-only cancel action, which
+            // would race and discard the very scene the user asked to keep.
+            const delays = [120, 300, 600, 1000, 1800, 3000];
+            for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+              if (attempt > 0) {
+                await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]));
+              }
+              if (!isCurrent()) return;
+              const result = await getChatConversation(active.conversationId);
+              if (!result.success || !result.data) continue;
+              if (result.data.hasActiveRequest) continue;
+              const tail = result.data.messages.at(-1);
+              const tailMeta = tail?.role === "assistant" ? readMessageMetadata(tail) : null;
+              const freshStopped =
+                tail?.role === "assistant" &&
+                tailMeta?.stopped === true &&
+                (typeof tailMeta.stoppedAt === "string"
+                  ? !stoppedAtBeforeStop.has(tailMeta.stoppedAt)
+                  : !priorStoppedIds.has(tail.id));
+              // A mid-turn checkpoint or early request admission can bump the
+              // revision before the stop write commits and releases the lock.
+              const settled =
+                freshStopped ||
+                (!expectStoppedMarker &&
+                  (result.data.revision !== revisionAtStop ||
+                    (attempt > 0 && result.data.hasActiveRequest === false)));
+              if (!settled) continue;
+              rt.revision = result.data.revision;
+              setRuntimeMessages(rt, result.data.messages);
+              rt.durableApproval = true;
+              rt.recoveryBlocked = false;
+              rt.recovery = null;
+              return;
+            }
+            throw new Error("cancel persistence timed out");
           } catch {
             if (!options?.forRemoval) {
               setRecoveryFailure({

@@ -1,8 +1,8 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { FileTextIcon, XIcon } from "lucide-react";
-import { getToolName, isStaticToolUIPart, type UIMessage } from "ai";
+import { getToolName, isStaticToolUIPart, type ToolUIPart, type UIMessage } from "ai";
 import {
   Conversation,
   ConversationContent,
@@ -31,7 +31,15 @@ import {
   PRE_TOOL_WAIT_LABEL_KEYS,
 } from "@/lib/agent/waitingStage";
 import { AgentNativeSearchCard } from "@/components/agent/AgentNativeSearchCard";
-import { AgentNativeToolCard } from "@/components/agent/AgentNativeToolCard";
+import {
+  AgentNativeToolCard,
+  NATIVE_TOOL_LABEL_KEYS,
+} from "@/components/agent/AgentNativeToolCard";
+import { AgentReasoningCard } from "@/components/agent/AgentReasoningCard";
+import {
+  AgentToolTimelineGroup,
+  type AgentToolTimelineItem,
+} from "@/components/agent/AgentToolTimelineGroup";
 import { AgentToolRunningCard } from "@/components/agent/AgentToolRunningCard";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { assistantAnswerCopyText } from "@/lib/agent/answerCopyText";
@@ -40,6 +48,12 @@ import { resolvePastedText } from "@/lib/agent/paste";
 import { parseJobMatch } from "@/lib/ai/jobMatch/parse";
 import { parseResumeReview } from "@/lib/ai/resumeReview/parse";
 import { stripThinking } from "@/lib/ai/stripThinking";
+import {
+  boundedPlainText,
+  safeActionInputSummary,
+  safeActionResultSummary,
+} from "@/lib/agent/actionSummaries";
+import { agentToolLabelKey } from "@/lib/agent/toolLabels";
 import { cn } from "@/lib/utils";
 import { AGENT_ROLE_KEYS, copyFor } from "@/lib/agent/roleCopy";
 import {
@@ -113,6 +127,113 @@ function showThinking(messages: UIMessage[], status: string): boolean {
   }
 }
 
+type MessagePart = UIMessage["parts"][number];
+type ToolEntry = { part: MessagePart; index: number };
+type TimelineEntry =
+  | { kind: "part"; part: MessagePart; index: number }
+  | { kind: "tools"; entries: ToolEntry[] };
+
+function isTimelineToolPart(part: MessagePart): boolean {
+  return isStaticToolUIPart(part) || isAgentNativeToolPart(part);
+}
+
+function buildTimelineEntries(parts: MessagePart[]): TimelineEntry[] {
+  const entries: TimelineEntry[] = [];
+  let index = 0;
+  while (index < parts.length) {
+    const part = parts[index];
+    if (!isTimelineToolPart(part)) {
+      entries.push({ kind: "part", part, index });
+      index += 1;
+      continue;
+    }
+    const tools: ToolEntry[] = [];
+    while (index < parts.length && isTimelineToolPart(parts[index])) {
+      tools.push({ part: parts[index], index });
+      index += 1;
+    }
+    entries.push({ kind: "tools", entries: tools });
+  }
+  return entries;
+}
+
+function readTimingMetadata(metadata: unknown): { durationMs?: number } {
+  if (!metadata || typeof metadata !== "object") return {};
+  const vocatrya = (metadata as { vocatrya?: unknown }).vocatrya;
+  if (!vocatrya || typeof vocatrya !== "object") return {};
+  const value = vocatrya as Record<string, unknown>;
+  return { durationMs: typeof value.durationMs === "number" ? value.durationMs : undefined };
+}
+
+const PROMINENT_RESULT_TOOLS = new Set([
+  "review_resume",
+  "match_job",
+  "generate_cover_letter",
+  "suggest_role",
+]);
+
+function isProminentToolResult(part: ToolUIPart): boolean {
+  const tool = getToolName(part);
+  if (part.state === "output-available" && PROMINENT_RESULT_TOOLS.has(tool)) {
+    return true;
+  }
+  if (part.state === "output-error" && tool === "add_job") {
+    return true;
+  }
+  return false;
+}
+
+function toolTimelineItem(
+  part: MessagePart,
+  t: (key: string) => string,
+): AgentToolTimelineItem | null {
+  if (isAgentNativeToolPart(part)) {
+    const data = part.data;
+    const labelKey = NATIVE_TOOL_LABEL_KEYS[data.tool];
+    return {
+      key: `native-${data.itemId}`,
+      label: labelKey ? t(labelKey) : t("agent.tools.generic"),
+      state:
+        data.status === "running"
+          ? "running"
+          : data.status === "completed"
+            ? "completed"
+            : data.status === "approval_required" || data.status === "queued"
+              ? "approval"
+              : "failed",
+      inputSummary: safeActionInputSummary(data.argumentsSummary),
+      resultSummary: safeActionResultSummary(data.resultSummary),
+    };
+  }
+  if (!isStaticToolUIPart(part)) return null;
+  const tool = getToolName(part);
+  const labelKey = agentToolLabelKey(tool);
+  const output =
+    part.state === "output-available" || part.state === "output-error"
+      ? (part as { output?: unknown }).output
+      : undefined;
+  return {
+    key: `static-${part.toolCallId}`,
+    label: labelKey ? t(labelKey) : t("agent.tools.generic"),
+    state:
+      part.state === "output-available"
+        ? "completed"
+        : part.state === "output-error"
+          ? "failed"
+          : part.state === "output-denied"
+            ? "denied"
+            : part.state === "approval-requested"
+              ? "approval"
+              : "running",
+    inputSummary: safeActionInputSummary((part as { input?: unknown }).input),
+    resultSummary:
+      part.state === "output-error"
+        ? boundedPlainText((part as { errorText?: unknown }).errorText, 120)
+        : safeActionResultSummary(output),
+    durationMs: readTimingMetadata((part as { toolMetadata?: unknown }).toolMetadata).durationMs,
+  };
+}
+
 export function AgentChatMessages() {
   const {
     messages,
@@ -155,6 +276,57 @@ export function AgentChatMessages() {
   // refuse — history answers in the middle simply get no control.
   const lastMessageId = messages.at(-1)?.id;
   const tailHasWriteReceipt = regenerateTailHasWriteReceipt(messages);
+
+  const renderStaticToolDetail = (
+    part: ToolUIPart,
+    key: number | string,
+    messageIndex: number,
+    options?: { omitResultCard?: boolean },
+  ): ReactNode => {
+    switch (part.state) {
+      case "input-streaming":
+      case "input-available": {
+        const tool = getToolName(part);
+        const streamed = isNestedTool(tool) ? toolStreams[part.toolCallId] : undefined;
+        if (!streamed) return <AgentToolRunningCard key={key} part={part} />;
+        if (tool === "match_job") {
+          const parsed = parseJobMatch(streamed);
+          return <AgentMatchContent key={key} body={parsed.body} scores={parsed.scores} />;
+        }
+        if (tool === "generate_cover_letter") {
+          return <AgentMarkdown key={key} text={stripThinking(streamed)} />;
+        }
+        const parsed = parseResumeReview(streamed);
+        return <AgentReviewContent key={key} body={parsed.body} scores={parsed.scores} />;
+      }
+      default: {
+        const approvalLifecycle =
+          part.state === "approval-requested" ||
+          part.state === "approval-responded" ||
+          (Boolean(part.approval) &&
+            (part.state === "output-available" ||
+              part.state === "output-denied" ||
+              part.state === "output-error"));
+        if (!approvalLifecycle) {
+          return options?.omitResultCard ? null : <AgentResultCard key={key} part={part} />;
+        }
+        return (
+          <Fragment key={key}>
+            <AgentApprovalCard
+              part={part}
+              pastedText={pastedText}
+              priorMessages={messages.slice(0, messageIndex)}
+              onRespond={addToolApprovalResponse}
+            />
+            {!options?.omitResultCard &&
+            (part.state === "output-available" || part.state === "output-error") ? (
+              <AgentResultCard part={part} />
+            ) : null}
+          </Fragment>
+        );
+      }
+    }
+  };
 
   return (
     <Conversation className="flex-1">
@@ -240,7 +412,37 @@ export function AgentChatMessages() {
                   ) : null}
                 </div>
               ) : null}
-              {message.parts.map((part, i) => {
+              {buildTimelineEntries(message.parts).map((entry) => {
+                if (entry.kind === "tools") {
+                  const items = entry.entries
+                    .map(({ part }) => toolTimelineItem(part, t))
+                    .filter((item): item is AgentToolTimelineItem => Boolean(item));
+                  const prominent = entry.entries.filter(
+                    (item): item is { part: ToolUIPart; index: number } =>
+                      isStaticToolUIPart(item.part) && isProminentToolResult(item.part),
+                  );
+                  return (
+                    <Fragment key={`tools-${message.id}-${entry.entries[0]?.index ?? 0}`}>
+                      <AgentToolTimelineGroup items={items}>
+                        {entry.entries.map(({ part, index }) => {
+                          if (isAgentNativeToolPart(part)) {
+                            return <AgentNativeToolCard key={index} data={part.data} />;
+                          }
+                          if (!isStaticToolUIPart(part)) return null;
+                          return renderStaticToolDetail(part, index, messageIndex, {
+                            omitResultCard: isProminentToolResult(part),
+                          });
+                        })}
+                      </AgentToolTimelineGroup>
+                      {prominent.map(({ part, index }) => (
+                        <AgentResultCard key={`prominent-${index}`} part={part} />
+                      ))}
+                    </Fragment>
+                  );
+                }
+
+                const part = entry.part;
+                const i = entry.index;
                 if (part.type === "text") {
                   // User text stays plain: it is their own words, and a user
                   // who types a markdown table did not ask for it to render.
@@ -254,10 +456,6 @@ export function AgentChatMessages() {
                       </p>
                     );
                   }
-                  // Resume Evidence drafts render as a read-only card; every
-                  // other assistant text is untouched. Inside an active run a
-                  // draft-shaped block without the envelope still surfaces
-                  // as an invalid attempt instead of an opaque code block.
                   const evidenceScoped =
                     evidenceSession.active &&
                     messageIndex > evidenceSession.packIndex;
@@ -275,98 +473,35 @@ export function AgentChatMessages() {
                     );
                   return <AgentMarkdown key={i} text={part.text} />;
                 }
+                if (part.type === "reasoning") {
+                  return (
+                    <AgentReasoningCard
+                      key={i}
+                      part={part}
+                      stopped={Boolean(msgMeta?.stopped)}
+                    />
+                  );
+                }
                 if (isAgentPastePart(part))
                   return <PasteChip key={i} data={part.data} />;
-                // Persisted file attachments (AWU-FILES): name + extracted
-                // size, read-only — the part is the record of what was sent.
                 if (isAgentFilePart(part))
                   return <AgentFilePartCard key={i} data={part.data} />;
-                // Persisted image attachments (Step-4 1B): metadata-only
-                // placeholder — the bytes went to the receiving native role
-                // and were never written to history.
                 if (isAgentImagePart(part))
                   return <AgentImagePartCard key={i} data={part.data} />;
                 if (isAgentMediaPart(part))
                   return <AgentMediaPartCard key={i} data={part.data} />;
                 if (isAgentNativeSearchPart(part))
                   return <AgentNativeSearchCard key={i} data={part.data} />;
-                if (isAgentNativeToolPart(part))
-                  return <AgentNativeToolCard key={i} data={part.data} />;
-                // Static, not dynamic: every tool this surface exposes is
-                // declared in buildAgentTools, so a dynamic part is not ours.
-                if (!isStaticToolUIPart(part)) return null;
-                switch (part.state) {
-                  case "input-streaming":
-                  case "input-available": {
-                    const tool = getToolName(part);
-                    const streamed = isNestedTool(tool)
-                      ? toolStreams[part.toolCallId]
-                      : undefined;
-                    if (!streamed)
-                      return <AgentToolRunningCard key={i} part={part} />;
-                    if (tool === "match_job") {
-                      const parsed = parseJobMatch(streamed);
-                      return (
-                        <AgentMatchContent
-                          key={i}
-                          body={parsed.body}
-                          scores={parsed.scores}
-                        />
-                      );
-                    }
-                    // A letter has no scores line, so stripping reasoning is
-                    // the whole of its parse.
-                    if (tool === "generate_cover_letter") {
-                      return (
-                        <AgentMarkdown key={i} text={stripThinking(streamed)} />
-                      );
-                    }
-                    const parsed = parseResumeReview(streamed);
-                    return (
-                      <AgentReviewContent
-                        key={i}
-                        body={parsed.body}
-                        scores={parsed.scores}
-                      />
-                    );
-                  }
-                  // Default, not a case list: AgentResultCard already returns
-                  // null for anything it does not recognize, and rendering
-                  // nothing beats rendering an unknown future state raw.
-                  default: {
-                    // AWU-APPROVAL: an approval-gated tool's output states
-                    // stay on the approval card so the card shows the whole
-                    // lifecycle (executed / denied / failed). The result
-                    // card still renders the outcome or retry beside it;
-                    // a denied write has no outcome, so it is the one state
-                    // that renders the status line alone.
-                    const approvalLifecycle =
-                      part.state === "approval-requested" ||
-                      part.state === "approval-responded" ||
-                      (Boolean(part.approval) &&
-                        (part.state === "output-available" ||
-                          part.state === "output-denied" ||
-                          part.state === "output-error"));
-                    if (!approvalLifecycle) {
-                      return <AgentResultCard key={i} part={part} />;
-                    }
-                    return (
-                      <Fragment key={i}>
-                        <AgentApprovalCard
-                          part={part}
-                          pastedText={pastedText}
-                          priorMessages={messages.slice(0, messageIndex)}
-                          onRespond={addToolApprovalResponse}
-                        />
-                        {part.state === "output-available" ||
-                        part.state === "output-error" ? (
-                          <AgentResultCard part={part} />
-                        ) : null}
-                      </Fragment>
-                    );
-                  }
-                }
+                return null;
               })}
+              {msgMeta?.stopped ? (
+                <p
+                  data-testid="agent-generation-stopped"
+                  className="w-fit rounded-full border border-dashed px-2 py-0.5 text-xs text-muted-foreground"
+                >
+                  {t("agent.stoppedGeneration")}
+                </p>
+              ) : null}
               {msgMeta?.stepStatus === "BLOCKED_APPROVAL" &&
               msgMeta.skippedNextRole ? (
                 <p
@@ -496,7 +631,7 @@ export function AgentChatMessages() {
           />
         ) : null}
       </ConversationContent>
-      <ConversationScrollButton />
+      <ConversationScrollButton aria-label={t("agent.backToBottom")} />
     </Conversation>
   );
 }

@@ -222,18 +222,27 @@ describe("POST /api/ai/chat", () => {
     expect(saveOrder).toBeLessThan(streamOrder);
   });
 
-  // Clear deletes the conversation row and the cancelled turn's onFinish fires
-  // afterwards — writing there would restore exactly what was just deleted.
-  it("does not write the turn back when it was cancelled", async () => {
+  // Explicit Stop preserves the partial scene. Clear/delete still cannot be
+  // resurrected because finishConversationRequest is owner-scoped to the row.
+  it("persists partial output and a stopped marker when the turn is cancelled", async () => {
     await POST(req({ messages: [pasteMessage("posting")] }));
     const afterReceipt = (finishConversationRequest as any).mock.calls.length;
+    const partialAssistant = {
+      id: "a-partial",
+      role: "assistant",
+      parts: [{ type: "text", text: "I was adding" }],
+    };
 
     await capturedOnFinish!({
-      messages: [pasteMessage("posting")],
-      responseMessage: undefined,
+      messages: [pasteMessage("posting"), partialAssistant],
+      responseMessage: partialAssistant,
       isAborted: true,
     });
-    expect((finishConversationRequest as any).mock.calls.length).toBe(afterReceipt);
+    expect((finishConversationRequest as any).mock.calls.length).toBe(afterReceipt + 1);
+    const saved = (finishConversationRequest as any).mock.calls.at(-1)[1];
+    const stopped = saved.find((message: any) => message.id === "a-partial");
+    expect(stopped.metadata).toEqual(expect.objectContaining({ stopped: true }));
+    expect(stopped.metadata.stoppedAt).toEqual(expect.any(String));
     expect(summaryHooks.scheduleCareerDialogueSummary).not.toHaveBeenCalled();
   });
 

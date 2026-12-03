@@ -2170,34 +2170,9 @@ describe("conversation client concurrency protocol", () => {
     expect(chat.addToolApprovalResponse).not.toHaveBeenCalled();
   });
 
-  it("handles a rejected cancel, cleans the request identity and requires reopening", async () => {
-    setup();
-    const execution = beginExecution(false);
-    vi.mocked(cancelChatConversationRequest).mockRejectedValueOnce(new Error("cancel transport failed"));
-    await userEvent.click(screen.getByText("stop"));
-    await waitFor(() => expect(screen.getByTestId("action-error")).toHaveTextContent("CONVERSATION_CANCEL_FAILED"));
-    expect(cancelChatConversationRequest).toHaveBeenCalledWith("conv-1", execution.requestId);
-    act(() => chatInit().onData({ type: "data-conversation", data: { ...execution, revision: 99, durable: true, released: true } }));
-    await userEvent.click(screen.getByText("sendMessage"));
-    expect(chat.sendMessage).not.toHaveBeenCalled();
-    expect(screen.getByTestId("recovery-failure")).toHaveTextContent("conv-1:cancel");
-  });
-
-  it("can send in a new conversation while the old conversation's explicit cancel is unresolved", async () => {
-    setup();
-    beginExecution(false);
-    let reject!: (error: Error) => void;
-    vi.mocked(cancelChatConversationRequest).mockReturnValueOnce(new Promise<never>((_, fail) => { reject = fail; }));
-    vi.mocked(createChatConversation).mockResolvedValueOnce(createdSnapshot("conv-new"));
-    await userEvent.click(screen.getByText("stop"));
-    await userEvent.click(screen.getByText("newConversation"));
-    await userEvent.click(screen.getByText("sendMessage"));
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    await act(async () => reject(new Error("old cancel failed")));
-    expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-new");
-    expect(screen.getByTestId("action-error")).toBeEmptyDOMElement();
-  });
-
+  // The pre-S2 release-only cancel action no longer exists on the stop path.
+  // The "cancel" cases below now exercise its replacement: the abort-persistence
+  // poll that keeps the partial scene, still diagnosed under operation "cancel".
   it.each(["reload", "cancel"])("ignores a late successful %s after a newer conversation selection", async (operation) => {
     setup();
     const execution = beginExecution(false);
@@ -2206,11 +2181,16 @@ describe("conversation client concurrency protocol", () => {
     if (operation === "reload") {
       vi.mocked(getChatConversation).mockReturnValueOnce(pending);
       act(() => chatInit().onError(Object.assign(new Error("conflict"), { code: "CONVERSATION_STALE_WRITE", conversationRequestId: execution.requestId })));
+      vi.mocked(getChatConversation).mockResolvedValueOnce({ success: true, data: { ...conversation(), id: "conv-2", revision: 8 } });
     } else {
-      vi.mocked(cancelChatConversationRequest).mockReturnValueOnce(pending);
+      // The stop poll and the switch load both read through getChatConversation;
+      // keying the mock by id keeps the in-flight poll pending regardless of order.
+      vi.mocked(getChatConversation).mockImplementation(((id: string) =>
+        id === "conv-1"
+          ? pending
+          : Promise.resolve({ success: true, data: { ...conversation(), id: "conv-2", revision: 8 } })) as typeof getChatConversation);
       await userEvent.click(screen.getByText("stop"));
     }
-    vi.mocked(getChatConversation).mockResolvedValueOnce({ success: true, data: { ...conversation(), id: "conv-2", revision: 8 } });
     await userEvent.click(screen.getByText("switchConversation"));
     chat.setMessages.mockClear();
     await act(async () => resolve({ success: true, data: { ...conversation(), revision: 99 } }));
@@ -2227,11 +2207,14 @@ describe("conversation client concurrency protocol", () => {
     if (operation === "reload") {
       vi.mocked(getChatConversation).mockReturnValueOnce(pending);
       act(() => chatInit().onError(Object.assign(new Error("conflict"), { code: "CONVERSATION_STALE_WRITE", conversationRequestId: execution.requestId })));
+      vi.mocked(getChatConversation).mockResolvedValueOnce({ success: true, data: { ...conversation([{ id: "c2-message", role: "user", parts: [] }]), id: "conv-2", revision: 8 } });
     } else {
-      vi.mocked(cancelChatConversationRequest).mockReturnValueOnce(pending);
+      vi.mocked(getChatConversation).mockImplementation(((id: string) =>
+        id === "conv-1"
+          ? pending
+          : Promise.resolve({ success: true, data: { ...conversation([{ id: "c2-message", role: "user", parts: [] }]), id: "conv-2", revision: 8 } })) as typeof getChatConversation);
       await userEvent.click(screen.getByText("stop"));
     }
-    vi.mocked(getChatConversation).mockResolvedValueOnce({ success: true, data: { ...conversation([{ id: "c2-message", role: "user", parts: [] }]), id: "conv-2", revision: 8 } });
     await userEvent.click(screen.getByText("switchConversation"));
     await waitFor(() => expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-2"));
     chat.setMessages.mockClear();
@@ -2379,7 +2362,7 @@ describe("conversation client concurrency protocol", () => {
     const execution = beginExecution(false);
     const c1Init = chatInit(0);
     await userEvent.click(screen.getByText("stop"));
-    expect(cancelChatConversationRequest).toHaveBeenCalledWith("conv-1", execution.requestId);
+    expect(cancelChatConversationRequest).not.toHaveBeenCalled();
     const before = screen.getByTestId("history-version").textContent;
     act(() => {
       c1Init.onData({ type: "data-conversation", data: { ...execution, revision: 99, durable: true, released: true } });
@@ -2387,5 +2370,92 @@ describe("conversation client concurrency protocol", () => {
     });
     expect(screen.getByTestId("history-version").textContent).toBe(before);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("does not settle a second stop on an earlier stopped turn and waits until the lock is released", async () => {
+    const oldTurn = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "first" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "first partial" }],
+        metadata: { stopped: true, stoppedAt: "2026-01-01T00:00:00.000Z" },
+      },
+    ];
+    setup(oldTurn);
+    beginExecution(false);
+    chatInstances[0].ownMessages = [
+      ...oldTurn,
+      { id: "u2", role: "user", parts: [{ type: "text", text: "second" }] },
+      { id: "a2", role: "assistant", parts: [{ type: "text", text: "second partial" }] },
+    ];
+    const finalizedTurn = [
+      ...oldTurn,
+      { id: "u2", role: "user", parts: [{ type: "text", text: "second" }] },
+      {
+        id: "a2",
+        role: "assistant",
+        parts: [{ type: "text", text: "second partial saved" }],
+        metadata: { stopped: true, stoppedAt: "2026-01-01T00:01:00.000Z" },
+      },
+    ];
+    vi.mocked(getChatConversation)
+      .mockResolvedValueOnce({
+        success: true,
+        data: { ...conversation(oldTurn), revision: 1, hasActiveRequest: false },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { ...conversation(finalizedTurn), revision: 2, hasActiveRequest: true },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { ...conversation(finalizedTurn), revision: 2, hasActiveRequest: false },
+      });
+    chat.setMessages.mockClear();
+
+    await userEvent.click(screen.getByText("stop"));
+
+    await waitFor(() =>
+      expect(vi.mocked(getChatConversation)).toHaveBeenCalledTimes(3),
+    );
+    await waitFor(() =>
+      expect(chat.setMessages).toHaveBeenCalledWith(finalizedTurn),
+    );
+  });
+
+  it("waits on early stop before assistant output while hasActiveRequest is true even if revision bumped", async () => {
+    const messages = [{ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }];
+    setup(messages);
+    beginExecution(false);
+    chatInstances[0].ownMessages = messages;
+    const savedEarly = [
+      ...messages,
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "early saved" }],
+        metadata: { stopped: true, stoppedAt: "2026-01-01T00:02:00.000Z" },
+      },
+    ];
+    vi.mocked(getChatConversation)
+      .mockResolvedValueOnce({
+        success: true,
+        data: { ...conversation(messages), revision: 1, hasActiveRequest: true },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { ...conversation(savedEarly), revision: 2, hasActiveRequest: false },
+      });
+    chat.setMessages.mockClear();
+
+    await userEvent.click(screen.getByText("stop"));
+
+    await waitFor(() =>
+      expect(vi.mocked(getChatConversation)).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(chat.setMessages).toHaveBeenCalledWith(savedEarly),
+    );
   });
 });
