@@ -1160,10 +1160,17 @@ export async function importBackup(
             // so the restored row is downgraded to an inert CANCELLED
             // tombstone instead.
             if (model === "Reminder") {
-              const mapped = idMap.get(row.targetId as string);
-              payload = mapped
-                ? { ...payload, targetId: mapped }
-                : { ...payload, status: "CANCELLED" };
+              if (row.sourceType === "USER_DEFINED") {
+                // USER_DEFINED targets are synthetic ids owned by the reminder
+                // itself rather than rows elsewhere in the backup, so preserve
+                // the polymorphic target instead of treating it as an orphan.
+                payload = { ...payload };
+              } else {
+                const mapped = idMap.get(row.targetId as string);
+                payload = mapped
+                  ? { ...payload, targetId: mapped }
+                  : { ...payload, status: "CANCELLED" };
+              }
             }
 
             await tx[spec.delegate].create({ data: payload });

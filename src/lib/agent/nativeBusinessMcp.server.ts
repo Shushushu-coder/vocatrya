@@ -32,21 +32,36 @@ import { z, type ZodTypeAny } from "zod";
 import prisma from "@/lib/db";
 import {
   AgentAddJobSchema,
+  AgentAutomationWriteSchema,
   AgentCanonicalMatchJobSchema,
+  AgentGetApplicationProfileSchema,
   AgentGetJobSchema,
+  AgentGetJobSearchMetricsSchema,
   AgentGetResumeSchema,
   AgentInterviewWriteSchema,
+  AgentJobNoteWriteSchema,
+  AgentListAutomationsSchema,
+  AgentListContactsSchema,
   AgentListInterviewsSchema,
+  AgentListJobNotesSchema,
   AgentListJobsSchema,
   AgentListQuestionsSchema,
+  AgentListRemindersSchema,
+  AgentListResumeVariantsSchema,
+  AgentListTasksSchema,
   AgentMatchJobSchema,
   AgentQuestionsWriteSchema,
   AgentNotionUpdateContentSchema,
   AgentReadWebpageSchema,
+  AgentReminderWriteSchema,
+  AgentResumeVariantWriteSchema,
   AgentReviewResumeSchema,
+  AgentSaveContactSchema,
   AgentSearchPastConversationsSchema,
+  AgentTaskWriteSchema,
   AgentTodayPlanReadSchema,
   AgentTodayPlanSchema,
+  AgentUpdateApplicationProfileSchema,
   AgentUpdateApplicationStatusSchema,
   AgentUpdateJobSchema,
 } from "@/models/agent.schema";
@@ -101,6 +116,16 @@ import {
   validateLocalProposalInput,
 } from "@/lib/agent/localProposalWrite";
 import type { ConversationRequest } from "./conversationRequest";
+import {
+  getApplicationProfileForAgent,
+  getJobSearchMetricsForAgent,
+  listAutomationsForAgent,
+  listContactsForAgent,
+  listJobNotesForAgent,
+  listRemindersForAgent,
+  listResumeVariantsForAgent,
+  listTasksForAgent,
+} from "@/lib/agent/businessP1P2";
 import { log } from "@/lib/telemetry";
 
 export const NATIVE_BUSINESS_MCP_SERVER_KEY = "vocatrya_business";
@@ -119,6 +144,14 @@ export const NATIVE_BUSINESS_CORE_TOOLS = [
   "get_resume",
   "today_plan_read",
   "search_past_conversations",
+  "list_tasks",
+  "list_job_notes",
+  "list_reminders",
+  "list_contacts",
+  "get_application_profile",
+  "list_resume_variants",
+  "get_job_search_metrics",
+  "list_automations",
   // Explicit-URL-only read: the tool itself re-checks that the URL came
   // from this conversation's own user messages (no link following, nonce
   // framing) — the bridge only re-adds the role/lease/allowlist gates.
@@ -135,6 +168,13 @@ export const NATIVE_BUSINESS_CORE_WRITE_TOOLS = [
   "review_resume",
   "match_job",
   "interview_write",
+  "task_write",
+  "job_note_write",
+  "reminder_write",
+  "save_contact",
+  "update_application_profile",
+  "resume_variant_write",
+  "automation_write",
 ] as const;
 
 const NATIVE_BUSINESS_READ_TOOLS = new Set<string>([
@@ -154,8 +194,18 @@ const NATIVE_BUSINESS_TOOLS = new Set<string>([
   ...NATIVE_BUSINESS_WRITE_TOOLS,
 ]);
 
+const P1P2_AGGREGATE_WRITE_TOOLS = new Set([
+  "task_write",
+  "job_note_write",
+  "reminder_write",
+  "save_contact",
+  "update_application_profile",
+  "resume_variant_write",
+  "automation_write",
+]);
+
 /** Caps the allowlist a ticket may carry — must match the desktop-side bound. */
-export const NATIVE_BUSINESS_TOOLS_MAX = 24;
+export const NATIVE_BUSINESS_TOOLS_MAX = 48;
 /** Backward-compatible alias for Slice 1 callers. */
 export const NATIVE_BUSINESS_READ_TOOLS_MAX = NATIVE_BUSINESS_TOOLS_MAX;
 
@@ -172,6 +222,14 @@ const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   today_plan_read: AgentTodayPlanReadSchema,
   search_past_conversations: AgentSearchPastConversationsSchema,
   read_webpage: AgentReadWebpageSchema,
+  list_tasks: AgentListTasksSchema,
+  list_job_notes: AgentListJobNotesSchema,
+  list_reminders: AgentListRemindersSchema,
+  list_contacts: AgentListContactsSchema,
+  get_application_profile: AgentGetApplicationProfileSchema,
+  list_resume_variants: AgentListResumeVariantsSchema,
+  get_job_search_metrics: AgentGetJobSearchMetricsSchema,
+  list_automations: AgentListAutomationsSchema,
 };
 
 // read_webpage derives its URL scope from the conversation's persisted
@@ -394,6 +452,22 @@ function findReadToolExecutor(
         userId: record.userId,
         conversationId: record.conversationId,
       }) as unknown as ExecutableTool;
+    case "list_tasks":
+      return { execute: async raw => listTasksForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "list_job_notes":
+      return { execute: async raw => listJobNotesForAgent(record.userId, raw as Record<string, unknown>, record.pageJobId, db ?? prisma) };
+    case "list_reminders":
+      return { execute: async raw => listRemindersForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "list_contacts":
+      return { execute: async raw => listContactsForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "get_application_profile":
+      return { execute: async raw => getApplicationProfileForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "list_resume_variants":
+      return { execute: async raw => listResumeVariantsForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "get_job_search_metrics":
+      return { execute: async raw => getJobSearchMetricsForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "list_automations":
+      return { execute: async raw => listAutomationsForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
     default: {
       const ctx = toolContext(record, db);
       if ((NOTION_READ_TOOL_NAMES as readonly string[]).includes(name)) {
@@ -567,6 +641,27 @@ export function findNativeBusinessTool(
           : AgentMatchJobSchema,
         annotations,
       };
+    case "task_write":
+    case "job_note_write":
+    case "reminder_write":
+    case "save_contact":
+    case "update_application_profile":
+    case "resume_variant_write":
+    case "automation_write": {
+      const inputSchema =
+        name === "task_write" ? AgentTaskWriteSchema
+          : name === "job_note_write" ? AgentJobNoteWriteSchema
+            : name === "reminder_write" ? AgentReminderWriteSchema
+              : name === "save_contact" ? AgentSaveContactSchema
+                : name === "update_application_profile" ? AgentUpdateApplicationProfileSchema
+                  : name === "resume_variant_write" ? AgentResumeVariantWriteSchema
+                    : AgentAutomationWriteSchema;
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS[name as keyof typeof AGENT_TOOL_DESCRIPTIONS],
+        inputSchema,
+        annotations,
+      };
+    }
     case NOTION_TOOL.updateContent:
       return {
         description: AGENT_TOOL_DESCRIPTIONS.notion_update_content,
@@ -753,6 +848,43 @@ export async function executeNativeBusinessToolCall(input: {
   // ----------------------------------------------------------- WRITE TOOLS
   // Dynamic approval policy from toolPermissions.ts — never hardcoded here.
   const approvalPolicy = agentToolApproval(name, record.freshNativeFull, record.permissionMode);
+
+  // 0. P1/P2 aggregate business writes: always approval-gated durable local
+  // proposals. The MCP call itself performs zero writes; the harness executes
+  // the frozen proposal only after user approval.
+  if (P1P2_AGGREGATE_WRITE_TOOLS.has(name)) {
+    const validated = validateLocalProposalInput(name as never, args ?? {});
+    if (!validated.ok) {
+      return { ok: false, error: `invalid input: ${validated.error}` };
+    }
+    if (approvalPolicy !== "always") {
+      return { ok: false, error: "write approval policy unavailable" };
+    }
+    try {
+      const proposal = await createNativeOperationProposal(db, {
+        userId: record.userId,
+        conversationId: record.conversationId,
+        turnKey: record.turnKey,
+        toolName: name,
+        validatedInput: validated.data,
+        inputHash: localProposalInputHash(validated.data),
+        material: { pageJobId: record.pageJobId },
+      });
+      record.mintedProposalIds.add(proposal.id);
+      return okJson(
+        approvalRequiredPayload({
+          tool: name,
+          proposalId: proposal.id,
+          approvalId: proposal.approvalId,
+          expiresAt: proposal.expiresAt,
+          summary: localProposalSummaryOf(name, validated.data),
+        }),
+      );
+    } catch (error) {
+      log.error("[native-mcp] p1p2 write proposal failed", { tool: name, error: String(error) });
+      return { ok: false, error: "failed to create approval proposal" };
+    }
+  }
 
   // 1. review_resume (direct execute — writes only user's own reviewData)
   if (name === "review_resume") {

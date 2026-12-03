@@ -48,6 +48,7 @@ import {
   executeAddJobWrite,
   executeCanonicalMatchJobWrite,
   executeLegacyMatchJobWrite,
+  executeP1P2WriteOperation,
   executeQuestionsWriteOperation,
   executeTodayPlanWrite,
   executeUpdateApplicationStatusWrite,
@@ -769,6 +770,41 @@ async function executeLocalAgentWriteTask(
         await settle({
           outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
           outcome: { ...result, tool: "questions_write", code },
+          taskStatus: HARNESS_TASK_STATUS.FAILED,
+          failureCode: code,
+        });
+      }
+      return;
+    }
+
+    if ([
+      "task_write",
+      "job_note_write",
+      "reminder_write",
+      "save_contact",
+      "update_application_profile",
+      "resume_variant_write",
+      "automation_write",
+    ].includes(toolName)) {
+      const result = await executeP1P2WriteOperation({
+        toolName: toolName as LocalProposalWriteToolName,
+        userId: task.userId,
+        rawInput: validated.data,
+        pageJobId: material.pageJobId ?? null,
+        db,
+      });
+      if (result.status === "ok") {
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.SUCCEEDED,
+          outcome: { ...result, tool: toolName },
+          taskStatus: HARNESS_TASK_STATUS.SUCCEEDED,
+          failureCode: null,
+        });
+      } else {
+        const code = typeof result.validationError === "string" ? "VALIDATION_FAILED" : "P1P2_WRITE_FAILED";
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
+          outcome: { ...result, tool: toolName, code },
           taskStatus: HARNESS_TASK_STATUS.FAILED,
           failureCode: code,
         });

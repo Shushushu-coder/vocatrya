@@ -742,6 +742,83 @@ export const AgentQuestionsWriteSchema = z.object({
 
 export type AgentQuestionsWriteInput = z.infer<typeof AgentQuestionsWriteSchema>;
 
+// P1/P2 business tools: aggregated writes keep the MCP tool surface bounded.
+export const AgentListTasksSchema = z.strictObject({
+  query: z.string().max(200).optional(),
+  statuses: z.array(z.string().max(40)).max(8).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+  offset: z.number().int().min(0).optional(),
+});
+export type AgentListTasksInput = z.infer<typeof AgentListTasksSchema>;
+export const AgentTaskWriteSchema = z.strictObject({
+  action: z.enum(["create", "update", "complete", "cancel"]),
+  taskId: z.string().min(1).optional(),
+  title: z.string().min(1).max(300).optional(),
+  description: z.string().max(4000).nullable().optional(),
+  status: z.string().min(1).max(40).optional(),
+  priority: z.number().int().min(1).max(9).optional(),
+  percentComplete: z.number().int().min(0).max(100).optional(),
+  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+});
+export type AgentTaskWriteInput = z.infer<typeof AgentTaskWriteSchema>;
+export const AgentListJobNotesSchema = z.strictObject({ jobId: z.string().min(1).optional(), limit: z.number().int().min(1).max(50).optional() });
+export type AgentListJobNotesInput = z.infer<typeof AgentListJobNotesSchema>;
+export const AgentJobNoteWriteSchema = z.strictObject({
+  action: z.enum(["add", "update"]), jobId: z.string().min(1).optional(), noteId: z.string().min(1).optional(), content: z.string().min(1).max(4000),
+});
+export type AgentJobNoteWriteInput = z.infer<typeof AgentJobNoteWriteSchema>;
+export const AgentListRemindersSchema = z.strictObject({
+  status: z.enum(["PENDING", "FIRED", "CANCELLED", "EXPIRED"]).optional(), limit: z.number().int().min(1).max(50).optional(), offset: z.number().int().min(0).optional(),
+});
+export type AgentListRemindersInput = z.infer<typeof AgentListRemindersSchema>;
+export const AgentReminderWriteSchema = z.strictObject({
+  action: z.enum(["create", "cancel"]), reminderId: z.string().min(1).optional(), title: z.string().min(1).max(300).optional(), body: z.string().max(1000).optional(), remindAt: z.string().min(1).optional(), jobId: z.string().min(1).optional(),
+});
+export type AgentReminderWriteInput = z.infer<typeof AgentReminderWriteSchema>;
+export const AgentListContactsSchema = z.strictObject({ query: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), offset: z.number().int().min(0).optional() });
+export type AgentListContactsInput = z.infer<typeof AgentListContactsSchema>;
+export const AgentSaveContactSchema = z.strictObject({
+  contactId: z.string().min(1).optional(), name: z.string().min(1).max(200).optional(), title: z.string().max(200).nullable().optional(), email: z.string().max(320).nullable().optional(), phone: z.string().max(80).nullable().optional(), linkedinUrl: z.string().max(1000).nullable().optional(), companyName: z.string().max(200).nullable().optional(), relationship: z.string().max(200).nullable().optional(), notes: z.string().max(2000).nullable().optional(),
+});
+export type AgentSaveContactInput = z.infer<typeof AgentSaveContactSchema>;
+export const AgentGetApplicationProfileSchema = z.strictObject({ includeMaterials: z.boolean().optional() });
+export type AgentGetApplicationProfileInput = z.infer<typeof AgentGetApplicationProfileSchema>;
+export const AgentUpdateApplicationProfileSchema = z.strictObject({
+  section: z.enum(["candidate_profile", "job_search_preference", "material"]),
+  fullName: z.string().nullable().optional(), email: z.string().nullable().optional(), phone: z.string().nullable().optional(), address: z.string().nullable().optional(), gender: z.string().nullable().optional(), birthDate: z.string().nullable().optional(), ethnicity: z.string().nullable().optional(), politicalStatus: z.string().nullable().optional(), nativePlace: z.string().nullable().optional(), householdRegistration: z.string().nullable().optional(), graduationCohort: z.string().nullable().optional(), countryOrRegion: z.string().nullable().optional(), wechatId: z.string().nullable().optional(), qqNumber: z.string().nullable().optional(), currentCity: z.string().nullable().optional(), homeCity: z.string().nullable().optional(), homeAddress: z.string().nullable().optional(), phoneCountryCode: z.string().nullable().optional(), linksData: z.string().nullable().optional(),
+  targetRoles: z.string().nullable().optional(), preferredCities: z.string().nullable().optional(), preferredIndustries: z.string().nullable().optional(), recruitmentTypes: z.string().nullable().optional(), availability: z.string().nullable().optional(), hardConstraints: z.string().nullable().optional(), softPreferences: z.string().nullable().optional(),
+  materialId: z.string().min(1).optional(), type: z.string().min(1).optional(), title: z.string().min(1).optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), isCurrent: z.boolean().optional(), notes: z.string().nullable().optional(), detailJson: z.string().optional(),
+});
+export type AgentUpdateApplicationProfileInput = z.infer<typeof AgentUpdateApplicationProfileSchema>;
+export const AgentListResumeVariantsSchema = z.strictObject({ includeArchived: z.boolean().optional(), limit: z.number().int().min(1).max(50).optional(), variantId: z.string().min(1).optional(), includeContent: z.boolean().optional() });
+export type AgentListResumeVariantsInput = z.infer<typeof AgentListResumeVariantsSchema>;
+export const AgentResumeVariantWriteSchema = z.strictObject({
+  action: z.enum(["create", "rename", "set_target_job", "update_header", "create_section", "update_section", "create_item", "update_item", "create_expression", "update_expression"]),
+  variantId: z.string().min(1).optional(),
+  versionId: z.string().min(1).optional(),
+  sectionId: z.string().min(1).optional(),
+  itemId: z.string().min(1).optional(),
+  expressionId: z.string().min(1).optional(),
+  name: z.string().min(1).max(200).optional(),
+  targetJobId: z.string().min(1).nullable().optional(),
+  fullName: z.string().max(200).nullable().optional(), headline: z.string().max(300).nullable().optional(), email: z.string().max(320).nullable().optional(), phone: z.string().max(80).nullable().optional(), address: z.string().max(300).nullable().optional(), linksJson: z.string().max(4000).optional(),
+  title: z.string().min(1).max(200).optional(),
+  systemKind: z.enum(["SUMMARY", "EXPERIENCE", "EDUCATION", "SKILLS", "PROJECTS", "CUSTOM"]).nullable().optional(),
+  itemKind: z.enum(["SUMMARY", "EXPERIENCE", "EDUCATION", "EMPLOYMENT", "INTERNSHIP", "PROJECT", "RESEARCH", "PUBLICATION", "COMPETITION", "CAMPUS_ACTIVITY", "AWARD", "SKILL", "CERTIFICATION", "CUSTOM", "MANUAL"]).optional(),
+  careerMaterialItemId: z.string().min(1).nullable().optional(),
+  content: z.string().min(1).max(4000).optional(),
+  kind: z.enum(["BODY", "BULLET", "HEADLINE"]).optional(),
+});
+export type AgentResumeVariantWriteInput = z.infer<typeof AgentResumeVariantWriteSchema>;
+export const AgentGetJobSearchMetricsSchema = z.strictObject({ windowDays: z.union([z.literal(7), z.literal(30), z.literal(90), z.literal(365)]).optional() });
+export type AgentGetJobSearchMetricsInput = z.infer<typeof AgentGetJobSearchMetricsSchema>;
+export const AgentListAutomationsSchema = z.strictObject({ status: z.enum(["active", "paused", "error"]).optional(), limit: z.number().int().min(1).max(50).optional(), offset: z.number().int().min(0).optional() });
+export type AgentListAutomationsInput = z.infer<typeof AgentListAutomationsSchema>;
+export const AgentAutomationWriteSchema = z.strictObject({
+  action: z.enum(["save", "toggle"]), automationId: z.string().min(1).optional(), active: z.boolean().optional(), name: z.string().min(1).max(200).optional(), jobBoard: z.string().min(1).max(100).optional(), keywords: z.string().max(500).optional(), location: z.string().max(200).optional(), resumeId: z.string().min(1).optional(), matchThreshold: z.number().int().min(0).max(100).optional(), scheduleHour: z.number().int().min(0).max(23).optional(),
+});
+export type AgentAutomationWriteInput = z.infer<typeof AgentAutomationWriteSchema>;
+
 // ─── EXT-NOTION ───────────────────────────────────────────────────────────
 // Unknown/interrupted writes require manual reconciliation in Notion. The legacy
 // verifiedNoDuplicate field is accepted but never enables retry.

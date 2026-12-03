@@ -1,6 +1,6 @@
 import { effectiveAgentToolNames, agentToolApproval } from "@/lib/agent/toolPermissions";
 it("intersects role, runtime and extension availability", () => {
-  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "search_past_conversations", "notion_read", "suggest_role"]);
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read", "suggest_role"]);
   // interview_write is pilot-only; the read is on every role's surface.
   expect(effectiveAgentToolNames({ agentRole: "reflect" })).not.toContain("interview_write");
   expect(effectiveAgentToolNames({ agentRole: "insight" })).not.toContain("interview_write");
@@ -22,6 +22,12 @@ it("intersects role, runtime and extension availability", () => {
   expect(pilot).toContain("questions_write");
   expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).toContain("list_questions");
   expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).not.toContain("questions_write");
+  for (const write of ["task_write", "job_note_write", "reminder_write", "save_contact", "update_application_profile", "resume_variant_write", "automation_write"]) {
+    expect(general).not.toContain(write);
+    expect(pilot).toContain(write);
+    expect(agentToolApproval(write, true, "full")).toBe("always");
+  }
+  expect(pilot).toEqual(expect.arrayContaining(["list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations"]));
   expect(effectiveAgentToolNames({ agentRole: "pilot", notionTools: [] })).not.toContain("notion_read");
 });
 it("describes conditional local and mandatory external approvals accurately", () => {

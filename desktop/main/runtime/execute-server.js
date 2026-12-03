@@ -188,7 +188,7 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
           typeof mcp.url === "string" && mcp.url.length <= 2048 &&
           mcp.bearerTokenEnvVar === "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN" &&
           typeof mcp.token === "string" && mcp.token.length <= 512 &&
-          Array.isArray(mcp.allowedTools) && mcp.allowedTools.length <= 24 &&
+          Array.isArray(mcp.allowedTools) && mcp.allowedTools.length <= 48 &&
           mcp.allowedTools.every(name => typeof name === "string" && name.length <= 64);
         // Optional image inputs: shape-bounded here (≤4 `{type:"image", url}`
         // items, nothing else allowed on the item), the runtime re-validates

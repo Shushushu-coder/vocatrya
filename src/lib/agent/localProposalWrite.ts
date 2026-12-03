@@ -43,15 +43,31 @@ import { buildMatchJobTool } from "./tools/matchJob";
 import {
   AgentAddJobParseSchema,
   AgentAddJobSchema,
+  AgentAutomationWriteSchema,
   AgentCanonicalMatchJobSchema,
   AgentInterviewWriteSchema,
+  AgentJobNoteWriteSchema,
   AgentMatchJobSchema,
+  AgentReminderWriteSchema,
+  AgentResumeVariantWriteSchema,
+  AgentSaveContactSchema,
+  AgentTaskWriteSchema,
   AgentTodayPlanSchema,
+  AgentUpdateApplicationProfileSchema,
   AgentUpdateApplicationStatusParseSchema,
   AgentUpdateApplicationStatusSchema,
   AgentUpdateJobParseSchema,
   AgentUpdateJobSchema,
 } from "@/models/agent.schema";
+import {
+  executeAutomationWrite,
+  executeJobNoteWrite,
+  executeReminderWrite,
+  executeResumeVariantWrite,
+  executeSaveContact,
+  executeTaskWrite,
+  executeUpdateApplicationProfile,
+} from "@/lib/agent/businessP1P2";
 import type {
   AgentAddJobResult,
   AgentCanonicalMatchJobResult,
@@ -80,6 +96,13 @@ export const LOCAL_PROPOSAL_WRITE_TOOLS = [
   "today_plan",
   "match_job",
   "interview_write",
+  "task_write",
+  "job_note_write",
+  "reminder_write",
+  "save_contact",
+  "update_application_profile",
+  "resume_variant_write",
+  "automation_write",
 ] as const;
 
 export type LocalProposalWriteToolName =
@@ -316,6 +339,32 @@ export function validateLocalProposalInput(
       }
       return { ok: true, data: data as Record<string, unknown> };
     }
+    case "task_write":
+    case "job_note_write":
+    case "reminder_write":
+    case "save_contact":
+    case "update_application_profile":
+    case "resume_variant_write":
+    case "automation_write": {
+      const schema =
+        toolName === "task_write" ? AgentTaskWriteSchema
+          : toolName === "job_note_write" ? AgentJobNoteWriteSchema
+            : toolName === "reminder_write" ? AgentReminderWriteSchema
+              : toolName === "save_contact" ? AgentSaveContactSchema
+                : toolName === "update_application_profile" ? AgentUpdateApplicationProfileSchema
+                  : toolName === "resume_variant_write" ? AgentResumeVariantWriteSchema
+                    : AgentAutomationWriteSchema;
+      const parsed = schema.safeParse(raw ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false,
+          error: parsed.error.issues
+            .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+            .join("; "),
+        };
+      }
+      return { ok: true, data: parsed.data as Record<string, unknown> };
+    }
   }
 }
 
@@ -441,6 +490,41 @@ export function localProposalSummaryOf(
       }
       return { target, content: parts.join(" · ").slice(0, 200) || undefined };
     }
+    case "task_write":
+      return {
+        target: typeof input.title === "string" ? input.title.slice(0, 160) : input.action === "create" ? "task" : `task ${String(input.taskId ?? "")}`,
+        content: `action: ${String(input.action)}`,
+      };
+    case "job_note_write":
+      return {
+        target: input.action === "update" ? "update job note" : "add job note",
+        content: typeof input.content === "string" ? input.content.slice(0, 200) : undefined,
+      };
+    case "reminder_write":
+      return {
+        target: typeof input.title === "string" ? input.title.slice(0, 160) : `reminder ${String(input.reminderId ?? "")}`,
+        content: typeof input.remindAt === "string" ? input.remindAt : `action: ${String(input.action)}`,
+      };
+    case "save_contact":
+      return {
+        target: typeof input.name === "string" ? input.name.slice(0, 160) : `contact ${String(input.contactId ?? "")}`,
+        content: typeof input.companyName === "string" ? input.companyName.slice(0, 200) : undefined,
+      };
+    case "update_application_profile":
+      return {
+        target: String(input.section ?? "application profile"),
+        content: typeof input.title === "string" ? input.title.slice(0, 200) : undefined,
+      };
+    case "resume_variant_write":
+      return {
+        target: typeof input.name === "string" ? input.name.slice(0, 160) : `variant ${String(input.variantId ?? "")}`,
+        content: `action: ${String(input.action)}`,
+      };
+    case "automation_write":
+      return {
+        target: typeof input.name === "string" ? input.name.slice(0, 160) : `automation ${String(input.automationId ?? "")}`,
+        content: `action: ${String(input.action)}`,
+      };
     default:
       return {};
   }
@@ -1028,4 +1112,38 @@ export async function executeLegacyMatchJobWrite(input: {
       abortSignal: input.abortSignal,
     },
   )) as AgentMatchJobResult;
+}
+
+/** Shared approved executor for the aggregated P1/P2 business writes. */
+export async function executeP1P2WriteOperation(input: {
+  toolName: LocalProposalWriteToolName;
+  userId: string;
+  rawInput: unknown;
+  pageJobId?: string | null;
+  db?: PrismaClient;
+}): Promise<Record<string, unknown>> {
+  const rawInput = (input.rawInput ?? {}) as Record<string, unknown>;
+  const args = {
+    userId: input.userId,
+    rawInput,
+    pageJobId: input.pageJobId,
+    ...(input.db ? { db: input.db } : {}),
+  };
+  const result = input.toolName === "task_write"
+    ? await executeTaskWrite(args)
+    : input.toolName === "job_note_write"
+      ? await executeJobNoteWrite(args)
+      : input.toolName === "reminder_write"
+        ? await executeReminderWrite(args)
+        : input.toolName === "save_contact"
+          ? await executeSaveContact(args)
+          : input.toolName === "update_application_profile"
+            ? await executeUpdateApplicationProfile(args)
+            : input.toolName === "resume_variant_write"
+              ? await executeResumeVariantWrite(args)
+              : input.toolName === "automation_write"
+                ? await executeAutomationWrite(args)
+                : null;
+  if (!result) return { status: "failed", saved: false, message: `Unsupported local write tool: ${input.toolName}` };
+  return result as Record<string, unknown>;
 }
