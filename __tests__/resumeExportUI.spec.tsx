@@ -13,11 +13,12 @@ vi.mock("@/i18n", () => {
 vi.mock("@/lib/toast", () => ({ toastError: vi.fn(), toastSuccess: vi.fn() }));
 vi.mock("@/actions/resumeVariant.actions", () => ({
   listResumeTargetJobs: vi.fn(async () => ({ success: true, data: [] })),
-  setResumeContentHidden: vi.fn(), attachResumeMaterial: vi.fn(), addResumeEvidence: vi.fn(), syncResumeMaterialTitle: vi.fn(), updateResumeLayout: vi.fn(), updateResumeTargetJob: vi.fn(), compareResumeVersions: vi.fn(), createBlankResumeDraft: vi.fn(),
-  findReusableResumeExport: vi.fn(), freezeResumeVersion: vi.fn(),
-  moveResumeSectionItem: vi.fn(), setResumeVersionStatus: vi.fn(), deleteResumeVersion: vi.fn(),
+  setResumeContentHidden: vi.fn(), attachResumeMaterial: vi.fn(), addResumeEvidence: vi.fn(), syncResumeMaterialTitle: vi.fn(), updateResumeLayout: vi.fn(), updateResumeTargetJob: vi.fn(), compareResumeVersions: vi.fn(),
+  ensureResumeWorkingDraft: vi.fn(), saveResumeVersionCheckpoint: vi.fn(), restoreResumeSnapshotToWorkingDraft: vi.fn(),
+  findReusableResumeExport: vi.fn(),
+  moveResumeSectionItem: vi.fn(), deleteResumeVersion: vi.fn(),
   getResumeVariant: vi.fn(), getResumeVariantVersion: vi.fn(), listResumeVariantVersions: vi.fn(),
-  cloneResumeVersionAsDraft: vi.fn(), createResumeExpression: vi.fn(), createResumeSection: vi.fn(),
+  createResumeExpression: vi.fn(), createResumeSection: vi.fn(),
   createResumeSectionItem: vi.fn(), deleteResumeExpression: vi.fn(), deleteResumeSection: vi.fn(),
   deleteResumeSectionItem: vi.fn(), listResumeCareerMaterials: vi.fn(), reorderResumeExpressions: vi.fn(),
   reorderResumeSectionItems: vi.fn(), reorderResumeSections: vi.fn(), replaceResumeExpressionEvidence: vi.fn(),
@@ -31,6 +32,18 @@ const bridge = {
   writePreviewPreferences: vi.fn((raw: string) => raw),
 };
 let downloadClick: ReturnType<typeof vi.spyOn>;
+
+function jsonResponse(value: unknown) {
+  return { ok: true, json: async () => value };
+}
+function blobResponse(blob: Blob, fileName?: string) {
+  return {
+    ok: true,
+    blob: async () => blob,
+    headers: { get: (name: string) => name.toLowerCase() === "content-disposition" && fileName ? `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}` : null },
+  };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(actions.listResumeCareerMaterials).mockResolvedValue({ success: true, data: [] });
@@ -38,10 +51,14 @@ beforeEach(() => {
   window.vocatryaResume = bridge;
   bridge.printToPDF.mockResolvedValue({ ok: true, bytes: pdf });
   vi.mocked(actions.findReusableResumeExport).mockResolvedValue({ success: true, data: null });
-  vi.mocked(actions.freezeResumeVersion).mockResolvedValue({ success: true });
-  vi.stubGlobal("fetch", vi.fn(async (_url, options) => options?.method === "POST"
-    ? { ok: true, json: async () => artifact }
-    : { ok: true, blob: async () => new Blob([pdf], { type: "application/pdf" }) }));
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (options?.method === "POST" && String(url).includes("format=DOCX") && String(url).includes("ephemeral=1")) {
+      return blobResponse(new Blob([pdf]), "张三_校园.docx");
+    }
+    if (options?.method === "POST" && String(url).includes("format=DOCX")) return jsonResponse({ ...artifact, fileName: "张三_校园.docx" });
+    if (options?.method === "POST") return jsonResponse(artifact);
+    return blobResponse(new Blob([pdf], { type: "application/pdf" }));
+  }));
   URL.createObjectURL = vi.fn(() => "blob:stored-artifact");
   URL.revokeObjectURL = vi.fn();
   downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
@@ -49,12 +66,11 @@ beforeEach(() => {
 afterEach(() => { delete window.vocatryaResume; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function control(status = "FROZEN", archived = false) {
-  const onFrozen = vi.fn();
-  render(<ResumeExportControl versionId="version-1" status={status} archived={archived} onFrozen={onFrozen} />);
-  return { onFrozen, button: screen.getByRole("button", { name: archived ? "Download PDF" : "Export PDF" }) };
+  render(<ResumeExportControl versionId="version-1" status={status} archived={archived} fileBaseName="张三_校园" />);
+  return { button: screen.getByRole("button", { name: archived ? "Download PDF" : "Export PDF" }) };
 }
 
-it("disables export with an explanation outside Electron", () => {
+it("disables PDF export with an explanation outside Electron", () => {
   delete window.vocatryaResume;
   const { button } = control();
   expect(button).toBeDisabled();
@@ -62,7 +78,7 @@ it("disables export with an explanation outside Electron", () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it.each(["FROZEN", "SUBMITTED"])("renders, persists, then downloads the stored bytes for %s", async (status) => {
+it.each(["FROZEN", "SUBMITTED"])("renders, persists, then downloads stored PDF bytes for %s", async (status) => {
   const { button } = control(status);
   fireEvent.click(button);
   await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
@@ -70,10 +86,9 @@ it.each(["FROZEN", "SUBMITTED"])("renders, persists, then downloads the stored b
   expect(fetch).toHaveBeenNthCalledWith(1, "/api/profile/resume-artifacts?versionId=version-1", expect.objectContaining({ method: "POST", headers: { "Content-Type": "application/pdf" } }));
   expect(fetch).toHaveBeenNthCalledWith(2, "/api/profile/resume-artifacts/artifact-1", { cache: "no-store" });
   expect(downloadClick.mock.instances[0]).toHaveAttribute("download", artifact.fileName);
-  expect(actions.freezeResumeVersion).not.toHaveBeenCalled();
 });
 
-it("reuses without printing or persisting, including archived variants", async () => {
+it("reuses a stored artifact without printing or persisting, including archived variants", async () => {
   vi.mocked(actions.findReusableResumeExport).mockResolvedValue({ success: true, data: artifact });
   const { button } = control("FROZEN", true);
   fireEvent.click(button);
@@ -82,42 +97,21 @@ it("reuses without printing or persisting, including archived variants", async (
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it("refuses new artifacts on an archived draft without freezing", async () => {
+it("refuses new artifacts on an archived draft", async () => {
   const { button } = control("DRAFT", true);
   fireEvent.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent("This archived resume has no stored PDF");
-  expect(actions.freezeResumeVersion).not.toHaveBeenCalled();
   expect(bridge.printToPDF).not.toHaveBeenCalled();
 });
 
-it("confirms read-only/new-draft consequences before freezing and exporting", async () => {
-  const { button, onFrozen } = control("DRAFT");
-  fireEvent.click(button);
-  const dialog = screen.getByRole("alertdialog");
-  expect(dialog).toHaveTextContent("This version will become read-only. You can set the status back to draft to edit it, or create a new draft.");
-  expect(actions.freezeResumeVersion).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Freeze and export" }));
-  await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
-  expect(actions.freezeResumeVersion).toHaveBeenCalledWith("version-1");
-  expect(onFrozen).toHaveBeenCalledWith("version-1");
-});
-
-it("cancel leaves a draft mutable and does not print", () => {
+it("exports an editable draft PDF directly without freezing or persisting an artifact", async () => {
   const { button } = control("DRAFT");
   fireEvent.click(button);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(actions.freezeResumeVersion).not.toHaveBeenCalled();
-  expect(bridge.printToPDF).not.toHaveBeenCalled();
-});
-
-it("reports freeze failure without rendering", async () => {
-  vi.mocked(actions.freezeResumeVersion).mockResolvedValue({ success: false, message: "failure" });
-  const { button, onFrozen } = control("DRAFT");
-  fireEvent.click(button);
-  fireEvent.click(screen.getByRole("button", { name: "Freeze and export" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Could not freeze this version");
-  expect(onFrozen).not.toHaveBeenCalled();
-  expect(bridge.printToPDF).not.toHaveBeenCalled();
+  await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
+  expect(bridge.printToPDF).toHaveBeenCalledWith("version-1");
+  expect(fetch).not.toHaveBeenCalled();
+  expect(downloadClick.mock.instances[0]).toHaveAttribute("download", "张三_校园.pdf");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 });
 
 it.each(["print_failed", "load_failed", "timeout"])("reports render failure %s with retry", async (code) => {
@@ -126,10 +120,9 @@ it.each(["print_failed", "load_failed", "timeout"])("reports render failure %s w
   fireEvent.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent(code === "timeout" ? "timed out" : "Could not render");
   expect(screen.getByRole("button", { name: "Export PDF" })).toBeEnabled();
-  expect(fetch).not.toHaveBeenCalled();
 });
 
-it("reports save failure distinctly", async () => {
+it("reports persistent save failure distinctly", async () => {
   vi.mocked(fetch).mockResolvedValue({ ok: false } as Response);
   const { button } = control();
   fireEvent.click(button);
@@ -168,22 +161,21 @@ it("shows progress and locks double clicks through persistence", async () => {
   await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
 });
 
-it("keeps the workspace frozen after export fails and retries without a second freeze", async () => {
-  const graph = { id: "version-1", status: "DRAFT", headerSnapshot: null, resumeVariant: { id: "variant-1", name: "Campus", archivedAt: null }, submittedAttempts: [], sections: [] };
+it("keeps a failed draft export editable and retries without any freeze step", async () => {
+  const graph = { id: "version-1", status: "DRAFT", layoutConfig: null, headerSnapshot: null, resumeVariant: { id: "variant-1", name: "Campus", archivedAt: null }, submittedAttempts: [], sections: [] };
   vi.mocked(actions.getResumeVariant).mockResolvedValue({ success: true, data: { name: "Campus", currentVersionId: "version-1" } });
   vi.mocked(actions.listResumeVariantVersions).mockResolvedValue({ success: true, data: [{ id: "version-1", versionNumber: 1, status: "DRAFT", currentVersion: true }] });
   vi.mocked(actions.getResumeVariantVersion).mockResolvedValue({ success: true, data: graph });
-  bridge.printToPDF.mockResolvedValueOnce({ ok: false, code: "print_failed" });
+  bridge.printToPDF.mockResolvedValueOnce({ ok: false, code: "print_failed" }).mockResolvedValueOnce({ ok: true, bytes: pdf });
   render(<ResumeVariantWorkspace variantId="variant-1" />);
   fireEvent.click(await screen.findByRole("button", { name: "Export PDF" }));
-  fireEvent.click(screen.getByRole("button", { name: "Freeze and export" }));
   await screen.findByRole("alert");
-  expect(screen.getByRole("button", { name: "Create new draft" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Freeze version" })).not.toBeInTheDocument();
-  expect(screen.getAllByRole("textbox").filter((input) => input.getAttribute("aria-label") !== "Search materials or evidence").every((input) => (input as HTMLInputElement).disabled)).toBe(true);
+  expect(screen.getByRole("button", { name: "Save snapshot" })).toBeInTheDocument();
+  expect(actions.saveResumeVersionCheckpoint).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
   await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
-  expect(actions.freezeResumeVersion).toHaveBeenCalledOnce();
+  expect(bridge.printToPDF).toHaveBeenCalledTimes(2);
+  expect(actions.saveResumeVersionCheckpoint).not.toHaveBeenCalled();
 });
 
 const sections = [{ id: "section", title: "经历", items: [{ id: "item", materialTitleSnapshot: "编译器", careerMaterialItem: { title: "Live renamed title" }, expressions: [{ id: "expression", sortOrder: 0, content: "开发中文简历" }, { id: "empty", sortOrder: 1, content: "   " }] }] }];
@@ -220,19 +212,26 @@ it("signals readiness only after fonts resolve and clears it on unmount", async 
   expect(document.documentElement.dataset.resumePrintReady).toBeUndefined();
 });
 
-it("keeps the draft editable when saving before export fails", async () => {
-  const beforeExport = vi.fn(async () => false), onFrozen = vi.fn();
-  render(<ResumeExportControl versionId="version-1" status="DRAFT" archived={false} onFrozen={onFrozen} beforeExport={beforeExport} />);
+it("keeps the draft unexported when flushing edits before export fails", async () => {
+  const beforeExport = vi.fn(async () => false);
+  render(<ResumeExportControl versionId="version-1" status="DRAFT" archived={false} beforeExport={beforeExport} />);
   fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
-  fireEvent.click(screen.getByRole("button", { name: "Freeze and export" }));
   await waitFor(() => expect(beforeExport).toHaveBeenCalledOnce());
-  expect(actions.freezeResumeVersion).not.toHaveBeenCalled();
-  expect(bridge.printToPDF).not.toHaveBeenCalled(); expect(onFrozen).not.toHaveBeenCalled();
+  expect(bridge.printToPDF).not.toHaveBeenCalled();
 });
-it("exports DOCX through server generation without using the Electron PDF bridge", async () => {
-  control();
+
+it("exports draft DOCX through the ephemeral server endpoint without persistence", async () => {
+  control("DRAFT");
+  fireEvent.click(screen.getByRole("button", { name: "Export DOCX" }));
+  await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
+  expect(fetch).toHaveBeenCalledWith("/api/profile/resume-artifacts?versionId=version-1&format=DOCX&ephemeral=1", { method: "POST" });
+  expect(downloadClick.mock.instances[0]).toHaveAttribute("download", "张三_校园.docx");
+});
+
+it("exports immutable DOCX through the persistent artifact flow", async () => {
+  control("FROZEN");
   fireEvent.click(screen.getByRole("button", { name: "Export DOCX" }));
   await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
   expect(fetch).toHaveBeenNthCalledWith(1, "/api/profile/resume-artifacts?versionId=version-1&format=DOCX", { method: "POST" });
-  expect(bridge.printToPDF).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenNthCalledWith(2, "/api/profile/resume-artifacts/artifact-1", { cache: "no-store" });
 });

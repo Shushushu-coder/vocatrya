@@ -334,7 +334,7 @@ async function wipe(
   // a table the wipe is about to empty.
   await tx.user.update({
     where: { id: userId },
-    data: { defaultResumeId: null },
+    data: { defaultResumeId: null, defaultResumeVariantId: null },
   });
 
   // ChatConversation is backed up and wiped through the standard model
@@ -1199,7 +1199,13 @@ export async function importBackup(
         const defaultResumeId = data.user.defaultResumeId
           ? (idMap.get(data.user.defaultResumeId) ?? null)
           : null;
-        await tx.user.update({ where: { id: userId }, data: { defaultResumeId } });
+        const defaultResumeVariantId = data.user.defaultResumeVariantId
+          ? (idMap.get(data.user.defaultResumeVariantId) ?? null)
+          : null;
+        await tx.user.update({
+          where: { id: userId },
+          data: { defaultResumeId, defaultResumeVariantId },
+        });
       },
       { timeout: 120_000, maxWait: 15_000 },
     );

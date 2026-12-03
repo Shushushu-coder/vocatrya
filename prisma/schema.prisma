@@ -36,8 +36,10 @@ model User {
   Question         Question[]
   McpAccessToken   McpAccessToken[]
   ChatConversation ChatConversation[]
-  defaultResumeId  String?
-  defaultResume    Resume?            @relation("UserDefaultResume", fields: [defaultResumeId], references: [id], onDelete: SetNull)
+  defaultResumeId        String?
+  defaultResume          Resume?        @relation("UserDefaultResume", fields: [defaultResumeId], references: [id], onDelete: SetNull)
+  defaultResumeVariantId String?
+  defaultResumeVariant   ResumeVariant? @relation("UserDefaultResumeVariant", fields: [defaultResumeVariantId], references: [id], onDelete: SetNull)
 
   // Vocatrya A+B foundation (additive). Cross-user relation equality is a
   // service-layer invariant and cannot be fully guaranteed by Prisma FKs alone.
@@ -1689,6 +1691,7 @@ model ResumeVariant {
   targetJobOpportunity JobOpportunity?        @relation(fields: [targetJobOpportunityId], references: [id], onDelete: SetNull)
   currentVersion       ResumeVariantVersion?  @relation("ResumeVariantCurrentVersion", fields: [currentVersionId], references: [id], onDelete: SetNull)
   versions             ResumeVariantVersion[] @relation("ResumeVariantVersions")
+  defaultForUsers      User[]                 @relation("UserDefaultResumeVariant")
 
   @@index([userId, archivedAt])
 }
@@ -1710,6 +1713,7 @@ model ResumeVariantVersion {
   createdVia            String    @default("USER")
   createdAt             DateTime  @default(now())
   frozenAt              DateTime?
+  label                 String?
 
   // Phase B: nullable AI lock captured at resolution time. NO_GUESS_BACKFILL.
   // Immutable historical snapshot; never hosted entitlement authority.
@@ -1751,6 +1755,7 @@ model ResumeVariantSectionItem {
   hiddenAt DateTime?
   originRefId String?
   materialTitleSnapshot  String?
+  itemMetaSnapshot       String?
   id                     String  @id @default(uuid())
   resumeVariantSectionId String
   careerMaterialItemId   String?

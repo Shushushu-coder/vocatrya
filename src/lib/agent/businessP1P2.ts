@@ -576,26 +576,13 @@ export async function listResumeVariantsForAgent(userId: string, raw: Input = {}
   };
 }
 
-async function requireEditableResumeVersion(db: AgentBusinessDb, userId: string, versionId: string) {
-  const version = await db.resumeVariantVersion.findFirst({
-    where: { id: versionId, resumeVariant: { userId, archivedAt: null } },
-    include: { resumeVariant: { select: { id: true, name: true } } },
-  });
-  if (!version) throw new Error("Resume draft version not found. Read the variant again and use a current versionId.");
-  if (version.status !== "DRAFT") throw new Error("Only DRAFT resume versions can be edited; frozen, submitted, and archived versions are immutable.");
-  return version;
-}
-function assertDraft(version: { status: string }) {
-  if (version.status !== "DRAFT") throw new Error("Only DRAFT resume versions can be edited; frozen, submitted, and archived versions are immutable.");
-}
-
 export async function executeResumeVariantWrite(input: { userId: string; rawInput: Input; db?: AgentBusinessDb }) {
   const db = input.db ?? prisma;
   const raw = input.rawInput;
   const action = text(raw.action);
   try {
-    const { assertResumeV1Writable } = await import("@/lib/career/capabilities");
-    await assertResumeV1Writable(db);
+    const { ResumeVariantService } = await import("@/lib/career/resumeVariantService");
+    const service = new ResumeVariantService(db as PrismaClient, input.userId);
     if (action === "create") {
       const name = text(raw.name);
       if (!name) return validation("name is required for action='create'.");
@@ -604,85 +591,93 @@ export async function executeResumeVariantWrite(input: { userId: string; rawInpu
         const job = await db.jobOpportunity.findFirst({ where: { id: targetJobId, userId: input.userId, archivedAt: null }, select: { id: true } });
         if (!job) return fail("Target job opportunity not found. Use an id returned by list_jobs.", { targetJobId });
       }
-      const variant = await db.resumeVariant.create({ data: { userId: input.userId, name, targetJobOpportunityId: targetJobId ?? null } });
-      const version = await db.resumeVariantVersion.create({ data: { resumeVariantId: variant.id, versionNumber: 1, status: "DRAFT", createdVia: "AGENT" } });
-      await db.resumeVariant.update({ where: { id: variant.id }, data: { currentVersionId: version.id } });
-      return { status: "ok", action, saved: true, variantId: variant.id, name, draftCreated: true, versionId: version.id };
+      const created = await service.createVariant({
+        name,
+        targetJobOpportunityId: targetJobId ?? null,
+        createdVia: "AGENT",
+      });
+      return {
+        status: "ok",
+        action,
+        saved: true,
+        variantId: created.id,
+        name: created.name,
+        draftCreated: true,
+        versionId: created.currentVersionId,
+      };
     }
     if (action === "update_header") {
       const versionId = text(raw.versionId);
       if (!versionId) return validation("versionId is required for action='update_header'.");
-      const version = await requireEditableResumeVersion(db, input.userId, versionId);
+      const version = await db.resumeVariantVersion.findFirst({
+        where: { id: versionId, resumeVariant: { userId: input.userId, archivedAt: null } },
+        select: { headerSnapshot: true },
+      });
+      if (!version) return fail("Resume draft version not found. Read the variant again and use a current versionId.");
       let existingHeader: Record<string, unknown> = {};
       try { existingHeader = version.headerSnapshot ? JSON.parse(version.headerSnapshot) as Record<string, unknown> : {}; } catch { existingHeader = {}; }
       const links = raw.linksJson === undefined ? existingHeader.links ?? [] : (() => {
         try { return JSON.parse(String(raw.linksJson)) as unknown; } catch { return undefined; }
       })();
       if (links === undefined) return validation("linksJson must be a valid JSON array/object string.");
-      const { sanitizeResumeHeaderSnapshot } = await import("@/lib/career/resumeHeaderSnapshot");
-      const merged = { ...existingHeader };
+      const merged: Record<string, unknown> = { ...existingHeader };
       for (const key of ["fullName", "headline", "email", "phone", "address"] as const) {
         if (raw[key] !== undefined) merged[key] = nullableText(raw[key]);
       }
-      merged.links = links;
-      const headerSnapshot = sanitizeResumeHeaderSnapshot(JSON.stringify(merged));
-      await db.resumeVariantVersion.update({ where: { id: versionId }, data: { headerSnapshot } });
+      await service.updateHeaderSnapshot(versionId, {
+        fullName: typeof merged.fullName === "string" ? merged.fullName : null,
+        headline: typeof merged.headline === "string" ? merged.headline : null,
+        email: typeof merged.email === "string" ? merged.email : null,
+        phone: typeof merged.phone === "string" ? merged.phone : null,
+        address: typeof merged.address === "string" ? merged.address : null,
+        links,
+      });
       return { status: "ok", action, saved: true, versionId };
     }
     if (action === "create_section") {
       const versionId = text(raw.versionId);
       const title = text(raw.title);
       if (!versionId || !title) return validation("versionId and title are required for action='create_section'.");
-      await requireEditableResumeVersion(db, input.userId, versionId);
-      const max = await db.resumeVariantSection.aggregate({ where: { resumeVariantVersionId: versionId }, _max: { sortOrder: true } });
-      const row = await db.resumeVariantSection.create({ data: { resumeVariantVersionId: versionId, originRefId: randomUUID(), title, systemKind: text(raw.systemKind) ?? null, sortOrder: (max._max.sortOrder ?? -1) + 1 } });
+      const row = await service.createSection({
+        versionId,
+        title,
+        systemKind: text(raw.systemKind) ?? null,
+      });
       return { status: "ok", action, saved: true, versionId, sectionId: row.id, title: row.title };
     }
     if (action === "update_section") {
       const sectionId = text(raw.sectionId);
       if (!sectionId) return validation("sectionId is required for action='update_section'.");
-      const section = await db.resumeVariantSection.findFirst({ where: { id: sectionId, version: { resumeVariant: { userId: input.userId, archivedAt: null } } }, include: { version: true } });
-      if (!section) return fail("Resume section not found. Read the variant again and use a current sectionId.", { sectionId });
-      assertDraft(section.version);
-      const data: Input = {};
+      const updates: { sectionId: string; title?: string; systemKind?: string | null } = { sectionId };
       if (raw.title !== undefined) {
         const title = text(raw.title);
         if (!title) return validation("title must be non-empty when provided.");
-        data.title = title;
+        updates.title = title;
       }
-      if (raw.systemKind !== undefined) data.systemKind = text(raw.systemKind) ?? null;
-      if (!Object.keys(data).length) return validation("Pass title or systemKind for action='update_section'.");
-      const row = await db.resumeVariantSection.update({ where: { id: section.id }, data });
-      return { status: "ok", action, saved: true, sectionId: row.id, versionId: section.resumeVariantVersionId, title: row.title };
+      if (raw.systemKind !== undefined) updates.systemKind = text(raw.systemKind) ?? null;
+      if (updates.title === undefined && updates.systemKind === undefined) {
+        return validation("Pass title or systemKind for action='update_section'.");
+      }
+      const row = await service.updateSection(updates);
+      return { status: "ok", action, saved: true, sectionId: row.id, versionId: row.resumeVariantVersionId, title: row.title };
     }
     if (action === "create_item") {
       const sectionId = text(raw.sectionId);
       if (!sectionId) return validation("sectionId is required for action='create_item'.");
-      const section = await db.resumeVariantSection.findFirst({ where: { id: sectionId, version: { resumeVariant: { userId: input.userId, archivedAt: null } } }, include: { version: true } });
-      if (!section) return fail("Resume section not found. Read the variant again and use a current sectionId.", { sectionId });
-      assertDraft(section.version);
       const materialId = text(raw.careerMaterialItemId);
-      let snapshot: string | null = null;
-      if (materialId) {
-        const material = await db.careerMaterialItem.findFirst({ where: { id: materialId, userId: input.userId, archivedAt: null }, select: { id: true, title: true, type: true } });
-        if (!material) return fail("Career material not found. Use a current material id returned by get_application_profile.", { careerMaterialItemId: materialId });
-        snapshot = material.title;
-        const duplicate = await db.resumeVariantSectionItem.findFirst({ where: { resumeVariantSectionId: section.id, careerMaterialItemId: materialId }, select: { id: true } });
-        if (duplicate) return fail("This career material is already in the section.", { sectionId, careerMaterialItemId: materialId });
-      }
-      const max = await db.resumeVariantSectionItem.aggregate({ where: { resumeVariantSectionId: section.id }, _max: { sortOrder: true } });
-      const row = await db.resumeVariantSectionItem.create({ data: { resumeVariantSectionId: section.id, originRefId: randomUUID(), careerMaterialItemId: materialId ?? null, materialTitleSnapshot: snapshot, itemKind: text(raw.itemKind) ?? (materialId ? "CUSTOM" : "MANUAL"), sortOrder: (max._max.sortOrder ?? -1) + 1 } });
+      const row = await service.createSectionItem({
+        sectionId,
+        careerMaterialItemId: materialId ?? null,
+        itemKind: text(raw.itemKind) ?? (materialId ? "CUSTOM" : "MANUAL"),
+      });
       return { status: "ok", action, saved: true, sectionId, itemId: row.id };
     }
     if (action === "update_item") {
       const itemId = text(raw.itemId);
       const itemKind = text(raw.itemKind);
       if (!itemId || !itemKind) return validation("itemId and itemKind are required for action='update_item'.");
-      const item = await db.resumeVariantSectionItem.findFirst({ where: { id: itemId, section: { version: { resumeVariant: { userId: input.userId, archivedAt: null } } } }, include: { section: { include: { version: true } } } });
-      if (!item) return fail("Resume item not found. Read the variant again and use a current itemId.", { itemId });
-      assertDraft(item.section.version);
-      await db.resumeVariantSectionItem.update({ where: { id: item.id }, data: { itemKind } });
-      return { status: "ok", action, saved: true, itemId, sectionId: item.resumeVariantSectionId };
+      const row = await service.updateSectionItem({ itemId, itemKind });
+      return { status: "ok", action, saved: true, itemId: row.id, sectionId: row.resumeVariantSectionId };
     }
     if (action === "create_expression" || action === "update_expression") {
       const content = text(raw.content);
@@ -690,51 +685,32 @@ export async function executeResumeVariantWrite(input: { userId: string; rawInpu
       if (action === "create_expression") {
         const itemId = text(raw.itemId);
         if (!itemId) return validation("itemId is required for action='create_expression'.");
-        const item = await db.resumeVariantSectionItem.findFirst({ where: { id: itemId, section: { version: { resumeVariant: { userId: input.userId, archivedAt: null } } } }, include: { section: { include: { version: true } } } });
-        if (!item) return fail("Resume item not found. Read the variant again and use a current itemId.", { itemId });
-        assertDraft(item.section.version);
-        const max = await db.resumeExpression.aggregate({ where: { resumeVariantSectionItemId: item.id }, _max: { sortOrder: true } });
-        const row = await db.resumeExpression.create({ data: { resumeVariantSectionItemId: item.id, originRefId: randomUUID(), content, kind: text(raw.kind) ?? "BODY", sortOrder: (max._max.sortOrder ?? -1) + 1 } });
+        const row = await service.createExpression({
+          itemId,
+          content,
+          kind: text(raw.kind) ?? "BODY",
+        });
         return { status: "ok", action, saved: true, itemId, expressionId: row.id };
       }
       const expressionId = text(raw.expressionId);
       if (!expressionId) return validation("expressionId is required for action='update_expression'.");
-      const expression = await db.resumeExpression.findFirst({
-        where: {
-          id: expressionId,
-          sectionItem: {
-            section: {
-              version: {
-                resumeVariant: { userId: input.userId, archivedAt: null },
-              },
-            },
-          },
-        },
-        include: {
-          sectionItem: {
-            include: {
-              section: { include: { version: true } },
-            },
-          },
-        },
+      const row = await service.updateExpression({
+        expressionId,
+        content,
+        ...(raw.kind !== undefined ? { kind: text(raw.kind) ?? "BODY" } : {}),
       });
-      if (!expression) return fail("Resume expression not found. Read the variant again and use a current expressionId.", { expressionId });
-      assertDraft(expression.sectionItem.section.version);
-      const data: Input = { content };
-      if (raw.kind !== undefined) data.kind = text(raw.kind) ?? "BODY";
-      await db.resumeExpression.update({ where: { id: expression.id }, data });
-      return { status: "ok", action, saved: true, expressionId, itemId: expression.resumeVariantSectionItemId };
+      return { status: "ok", action, saved: true, expressionId: row.id, itemId: row.resumeVariantSectionItemId };
     }
     const variantId = text(raw.variantId);
     if (!variantId) return validation("variantId is required for this action.");
-    const existing = await db.resumeVariant.findFirst({ where: { id: variantId, userId: input.userId, archivedAt: null } });
-    if (!existing) return fail("Resume variant not found. Call list_resume_variants again and use a current id.", { variantId });
     if (action === "rename") {
       const name = text(raw.name);
       if (!name) return validation("name is required for action='rename'.");
-      const row = await db.resumeVariant.update({ where: { id: existing.id }, data: { name } });
+      const row = await service.renameVariant(variantId, name);
       return { status: "ok", action, saved: true, variantId: row.id, name: row.name };
     }
+    const existing = await db.resumeVariant.findFirst({ where: { id: variantId, userId: input.userId, archivedAt: null } });
+    if (!existing) return fail("Resume variant not found. Call list_resume_variants again and use a current id.", { variantId });
     if (action === "set_target_job") {
       const targetJobId = text(raw.targetJobId);
       if (targetJobId) {

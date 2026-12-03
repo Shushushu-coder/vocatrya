@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { sha256Utf8 } from "./hash";
 import { parseResumeLayoutConfig, serializeResumeLayoutConfig } from "./resumeLayoutConfig";
@@ -14,6 +15,10 @@ import {
 } from "./resumeVariantConstants";
 import { sanitizeResumeHeaderSnapshot } from "./resumeHeaderSnapshot";
 import { assertResumeV1Writable } from "./capabilities";
+import { removeResumeArtifactBytesAfterCommit } from "./resumeArtifactService";
+import { diffResumeVersions } from "./resumeVersionDiff";
+
+const artifactCleanupStorage = new AsyncLocalStorage<string[]>();
 
 const IMMUTABLE = new Set<string>([
   RESUME_VERSION_STATUS.FROZEN,
@@ -82,6 +87,7 @@ export class ResumeVariantService {
     private readonly db: PrismaClient,
     private readonly userId: string,
     private readonly env?: NodeJS.ProcessEnv,
+    private readonly uploadsRoot?: string,
   ) {}
 
   private async gate(): Promise<void> {
@@ -92,6 +98,8 @@ export class ResumeVariantService {
     name: string;
     targetJobOpportunityId?: string | null;
     headerSnapshot?: string | null;
+    seedDefaultSections?: boolean;
+    createdVia?: "USER" | "AGENT";
   }) {
     await this.gate();
     const name = input.name.trim();
@@ -119,10 +127,29 @@ export class ResumeVariantService {
           resumeVariantId: variant.id,
           versionNumber: 1,
           status: RESUME_VERSION_STATUS.DRAFT,
-          createdVia: "USER",
+          createdVia: input.createdVia ?? "USER",
           headerSnapshot,
         },
       });
+      if (input.seedDefaultSections === true) {
+        const defaults = [
+          ["教育经历", "EDUCATION"],
+          ["实习经历", "EXPERIENCE"],
+          ["项目经历", "PROJECTS"],
+          ["专业技能", "SKILLS"],
+        ] as const;
+        for (const [index, [title, systemKind]] of defaults.entries()) {
+          await tx.resumeVariantSection.create({
+            data: {
+              resumeVariantVersionId: version.id,
+              originRefId: randomUUID(),
+              title,
+              systemKind,
+              sortOrder: index,
+            },
+          });
+        }
+      }
       return tx.resumeVariant.update({
         where: { id: variant.id },
         data: { currentVersionId: version.id },
@@ -152,10 +179,14 @@ export class ResumeVariantService {
     }, { timeout: 30000 });
   }
 
-  async listVariants() {
+  async listVariants(options: { includeArchived?: boolean } = {}) {
     await this.gate();
+    const user = await this.db.user.findUnique({
+      where: { id: this.userId },
+      select: { defaultResumeVariantId: true },
+    });
     const rows = await this.db.resumeVariant.findMany({
-      where: { userId: this.userId, archivedAt: null },
+      where: { userId: this.userId, ...(options.includeArchived ? {} : { archivedAt: null }) },
       orderBy: [{ updatedAt: "desc" }, { name: "asc" }, { id: "asc" }],
       select: {
         id: true,
@@ -180,6 +211,7 @@ export class ResumeVariantService {
       targetJobOpportunityId: row.targetJobOpportunityId,
       targetJobTitle: row.targetJobOpportunity?.title ?? null,
       archivedAt: row.archivedAt,
+      isDefault: row.id === user?.defaultResumeVariantId,
       updatedAt: row.updatedAt,
       currentVersion: row.currentVersion,
     }));
@@ -245,10 +277,47 @@ export class ResumeVariantService {
     if (variant.archivedAt) {
       return variant;
     }
+    return this.db.$transaction(async (tx) => {
+      const archived = await tx.resumeVariant.update({
+        where: { id: variant.id },
+        data: { archivedAt: new Date() },
+      });
+      await tx.user.updateMany({
+        where: { id: this.userId, defaultResumeVariantId: variant.id },
+        data: { defaultResumeVariantId: null },
+      });
+      return archived;
+    });
+  }
+
+  async unarchiveVariant(variantId: string) {
+    await this.gate();
+    const variant = await this.requireOwnedVariant(variantId);
+    if (!variant.archivedAt) return variant;
     return this.db.resumeVariant.update({
       where: { id: variant.id },
-      data: { archivedAt: new Date() },
+      data: { archivedAt: null },
     });
+  }
+
+  async setDefaultVariant(variantId: string) {
+    await this.gate();
+    const variant = await this.requireOwnedVariant(variantId);
+    this.assertNotArchived(variant.archivedAt);
+    await this.db.user.update({
+      where: { id: this.userId },
+      data: { defaultResumeVariantId: variant.id },
+    });
+    return { id: variant.id, isDefault: true };
+  }
+
+  async clearDefaultVariant() {
+    await this.gate();
+    await this.db.user.update({
+      where: { id: this.userId },
+      data: { defaultResumeVariantId: null },
+    });
+    return { id: null, isDefault: false };
   }
 
   async listVariantVersions(variantId: string) {
@@ -262,6 +331,7 @@ export class ResumeVariantService {
         versionNumber: true,
         status: true,
         frozenAt: true,
+        label: true,
         createdAt: true,
         parentVersionId: true,
       },
@@ -364,7 +434,7 @@ export class ResumeVariantService {
 
   async updateDraft(versionId: string, fields: HeaderFields) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: versionId });
       await this.requireOwnedEditableVersion(versionId, tx);
       return tx.resumeVariantVersion.update({
@@ -386,7 +456,7 @@ export class ResumeVariantService {
     },
   ) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: versionId });
       await this.requireOwnedEditableVersion(versionId, tx);
       const headerSnapshot = sanitizeResumeHeaderSnapshot(
@@ -411,7 +481,7 @@ export class ResumeVariantService {
     if (typeof hidden !== "boolean" || !["section", "item", "expression"].includes(kind)) {
       throw new CareerRuntimeError("INVALID_INPUT", "Invalid visibility input");
     }
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       const target = kind === "section" ? { sections: { some: { id } } }
         : kind === "item" ? { sections: { some: { items: { some: { id } } } } }
         : { sections: { some: { items: { some: { expressions: { some: { id } } } } } } };
@@ -425,7 +495,7 @@ export class ResumeVariantService {
 
   async updateLayout(versionId: string, input: unknown) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: versionId });
       const version = await this.requireOwnedEditableVersion(versionId, tx);
       const config = parseResumeLayoutConfig(JSON.stringify(input));
@@ -452,7 +522,7 @@ export class ResumeVariantService {
 
   async syncMaterialTitle(itemId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: itemId } } } } });
       const item = await this.requireOwnedEditableItem(itemId, tx);
       if (!item.careerMaterialItemId) throw new CareerRuntimeError("MATERIAL_NOT_FOUND", "No linked material");
@@ -464,7 +534,7 @@ export class ResumeVariantService {
   /** Attach material and seed evidence snapshots atomically under the draft write lock. */
   async attachMaterialToSection(sectionId: string, materialId: string, evidenceId?: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { id: sectionId } } });
       const section = await this.requireOwnedEditableSection(sectionId, tx);
       const material = await this.requireOwnedActiveMaterial(materialId, tx);
@@ -484,7 +554,7 @@ export class ResumeVariantService {
 
   async addEvidenceAsExpression(itemId: string, evidenceId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: itemId } } } } });
       const item = await this.requireOwnedEditableItem(itemId, tx);
       if (!item.careerMaterialItemId) throw new CareerRuntimeError("MATERIAL_NOT_FOUND", "No linked material");
@@ -508,7 +578,7 @@ export class ResumeVariantService {
 
   async freeze(versionId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: versionId });
       const changed = await tx.resumeVariantVersion.updateMany({
         where: { id: versionId, status: RESUME_VERSION_STATUS.DRAFT },
@@ -537,6 +607,9 @@ export class ResumeVariantService {
       }
       if (await this.isSubmittedReference(versionId, tx)) {
         throw new CareerRuntimeError("SUBMITTED_RESUME_PROVENANCE", "Versions referenced by an application cannot change status");
+      }
+      if (status === RESUME_VERSION_STATUS.DRAFT) {
+        throw new CareerRuntimeError("VERSION_IMMUTABLE", "Frozen snapshots cannot become drafts in place");
       }
       if (status === RESUME_VERSION_STATUS.SUBMITTED) return this.markSubmittedInTransaction(tx, versionId);
       const changed = await tx.resumeVariantVersion.updateMany({
@@ -657,6 +730,45 @@ export class ResumeVariantService {
       await this.assertNotSubmittedReference(version.id, tx);
       throw new CareerRuntimeError("VERSION_IMMUTABLE", "Resume version changed concurrently");
     }
+    const version = await tx.resumeVariantVersion.findFirst({
+      where: { AND: [target, { resumeVariant: { userId: this.userId } }] },
+      select: { id: true, resumeVariant: { select: { currentVersionId: true } } },
+    });
+    if (version && version.resumeVariant.currentVersionId !== version.id) {
+      throw new CareerRuntimeError("VERSION_IMMUTABLE", "Only the current working draft can be edited");
+    }
+    if (version) {
+      await this.deleteUnreferencedArtifactsInTransaction(tx, version.id);
+    }
+  }
+
+  private async deleteUnreferencedArtifactsInTransaction(tx: Prisma.TransactionClient, versionId: string) {
+    const artifacts = await tx.resumeArtifact.findMany({
+      where: {
+        resumeVariantVersionId: versionId,
+        submittedAttempts: { none: {} },
+      },
+      select: { id: true, storageKey: true },
+    });
+    if (artifacts.length > 0) {
+      await tx.resumeArtifact.deleteMany({
+        where: { id: { in: artifacts.map((artifact) => artifact.id) } },
+      });
+      const collector = artifactCleanupStorage.getStore();
+      if (collector) {
+        collector.push(...artifacts.map((artifact) => artifact.storageKey));
+      }
+    }
+  }
+
+  /** Runs a draft mutation transaction and deletes orphaned export bytes only after commit. */
+  async withArtifactCleanup<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    const storageKeys: string[] = [];
+    const result = await artifactCleanupStorage.run(storageKeys, () =>
+      this.db.$transaction(operation),
+    );
+    await removeResumeArtifactBytesAfterCommit(storageKeys, this.uploadsRoot);
+    return result;
   }
 
   /**
@@ -765,6 +877,244 @@ export class ResumeVariantService {
     );
   }
 
+  /** Returns the variant's single editable working draft, cloning the latest snapshot when legacy data lacks one. */
+  async ensureWorkingDraft(variantId: string) {
+    await this.gate();
+    for (let attempt = 0; attempt <= VERSION_NUMBER_UNIQUE_RETRY; attempt += 1) {
+      try {
+        return await this.db.$transaction(async (tx) => {
+          const variant = await tx.resumeVariant.findFirst({
+            where: { id: variantId, userId: this.userId },
+            include: { currentVersion: { select: { id: true, status: true } } },
+          });
+          if (!variant) throw new CareerRuntimeError("VARIANT_NOT_FOUND", "Resume variant not found");
+          this.assertNotArchived(variant.archivedAt);
+          if (variant.currentVersion && (await this.isEditableDraft(variant.currentVersion.id, variant.currentVersion.status, tx))) {
+            return tx.resumeVariantVersion.findUniqueOrThrow({ where: { id: variant.currentVersion.id } });
+          }
+          const sourceId = variant.currentVersion?.id ?? (await tx.resumeVariantVersion.findFirst({
+            where: { resumeVariantId: variant.id },
+            orderBy: [{ versionNumber: "desc" }, { id: "asc" }],
+            select: { id: true },
+          }))?.id;
+          if (!sourceId) {
+            const version = await tx.resumeVariantVersion.create({
+              data: { resumeVariantId: variant.id, versionNumber: 1, status: RESUME_VERSION_STATUS.DRAFT, createdVia: "USER" },
+            });
+            await tx.resumeVariant.update({ where: { id: variant.id }, data: { currentVersionId: version.id } });
+            return version;
+          }
+          return this.copyVersionGraphInTransaction(tx, sourceId, {}, {});
+        });
+      } catch (error) {
+        if (attempt < VERSION_NUMBER_UNIQUE_RETRY && isResumeVersionNumberConflict(error)) continue;
+        throw error;
+      }
+    }
+    throw new CareerRuntimeError("VERSION_NUMBER_CONFLICT", "Could not allocate a resume version number");
+  }
+
+  /** Freezes the current draft as a labelled snapshot and immediately continues a fresh editable draft. */
+  async saveVersionCheckpoint(versionId: string, label?: string | null) {
+    await this.gate();
+    const trimmed = optionalTrimmed(label);
+    if (trimmed && trimmed.length > 120) {
+      throw new CareerRuntimeError("SNAPSHOT_LABEL_TOO_LONG", "Snapshot label must be at most 120 characters");
+    }
+    for (let attempt = 0; attempt <= VERSION_NUMBER_UNIQUE_RETRY; attempt += 1) {
+      try {
+        return await this.db.$transaction(async (tx) => {
+          const version = await this.requireOwnedVersion(versionId, tx);
+          this.assertNotArchived(version.resumeVariant.archivedAt);
+          this.assertDraft(version.status);
+          await this.assertNotSubmittedReference(versionId, tx);
+          if (version.resumeVariant.currentVersionId !== versionId) {
+            throw new CareerRuntimeError("VERSION_IMMUTABLE", "Only the current working draft can be checkpointed");
+          }
+          if (version.parentVersionId) {
+            const before = await this.loadVersionGraphInTransaction(tx, version.parentVersionId);
+            const after = await this.loadVersionGraphInTransaction(tx, versionId);
+            if (before && after && diffResumeVersions(before, after, "audit").length === 0) {
+              throw new CareerRuntimeError("VERSION_SNAPSHOT_EMPTY", "No content changed since the previous snapshot");
+            }
+          }
+          const changed = await tx.resumeVariantVersion.updateMany({
+            where: { id: versionId, status: RESUME_VERSION_STATUS.DRAFT },
+            data: { status: RESUME_VERSION_STATUS.FROZEN, frozenAt: new Date(), label: trimmed },
+          });
+          if (changed.count !== 1) throw new CareerRuntimeError("VERSION_IMMUTABLE", "Resume version changed concurrently");
+          const draft = await this.copyVersionGraphInTransaction(tx, versionId, {}, {});
+          return { snapshotId: versionId, workingDraftId: draft.id, workingDraftVersionNumber: draft.versionNumber };
+        });
+      } catch (error) {
+        if (attempt < VERSION_NUMBER_UNIQUE_RETRY && isResumeVersionNumberConflict(error)) continue;
+        throw error;
+      }
+    }
+    throw new CareerRuntimeError("VERSION_NUMBER_CONFLICT", "Could not allocate a resume version number");
+  }
+
+  /** Copies an immutable snapshot into the current working draft without mutating the snapshot itself. */
+  async restoreSnapshotToWorkingDraft(snapshotVersionId: string) {
+    await this.gate();
+    return this.withArtifactCleanup(async (tx) => {
+      const snapshotMeta = await this.requireOwnedVersion(snapshotVersionId, tx);
+      this.assertNotArchived(snapshotMeta.resumeVariant.archivedAt);
+      if (snapshotMeta.status !== RESUME_VERSION_STATUS.FROZEN && snapshotMeta.status !== RESUME_VERSION_STATUS.SUBMITTED) {
+        throw new CareerRuntimeError("VERSION_NOT_SNAPSHOT", "Only a frozen or submitted snapshot can be restored");
+      }
+      let workingId = snapshotMeta.resumeVariant.currentVersionId;
+      const current = workingId ? await tx.resumeVariantVersion.findUnique({ where: { id: workingId }, select: { id: true, status: true } }) : null;
+      if (!current || !(await this.isEditableDraft(current.id, current.status, tx))) {
+        const sourceId = current?.id ?? (await tx.resumeVariantVersion.findFirst({
+          where: { resumeVariantId: snapshotMeta.resumeVariantId },
+          orderBy: [{ versionNumber: "desc" }, { id: "asc" }],
+          select: { id: true },
+        }))?.id;
+        if (!sourceId) throw new CareerRuntimeError("VERSION_NOT_FOUND", "Resume version not found");
+        workingId = (await this.copyVersionGraphInTransaction(tx, sourceId, {}, {})).id;
+      }
+      if (!workingId) throw new CareerRuntimeError("VERSION_NOT_FOUND", "Resume version not found");
+      const targetWorkingId = workingId;
+
+      await this.guardDraftMutationInTransaction(tx, { id: targetWorkingId });
+      const snapshot = await this.loadVersionGraphInTransaction(tx, snapshotVersionId);
+      if (!snapshot) throw new CareerRuntimeError("VERSION_NOT_FOUND", "Resume version not found");
+      await tx.matchEvidenceLink.updateMany({
+        where: { resumeExpression: { sectionItem: { section: { resumeVariantVersionId: targetWorkingId } } } },
+        data: { resumeExpressionId: null },
+      });
+      await tx.resumeVariantSection.deleteMany({ where: { resumeVariantVersionId: targetWorkingId } });
+      await tx.resumeVariantVersion.update({
+        where: { id: targetWorkingId },
+        data: {
+          locale: snapshot.locale,
+          headerSnapshot: snapshot.headerSnapshot,
+          layoutConfig: snapshot.layoutConfig,
+        },
+      });
+      for (const section of snapshot.sections) {
+        const createdSection = await tx.resumeVariantSection.create({
+          data: {
+            resumeVariantVersionId: targetWorkingId,
+            title: section.title,
+            systemKind: section.systemKind,
+            sortOrder: section.sortOrder,
+            hiddenAt: section.hiddenAt,
+            originRefId: section.originRefId ?? section.id,
+          },
+        });
+        for (const item of section.items) {
+          const createdItem = await tx.resumeVariantSectionItem.create({
+            data: {
+              resumeVariantSectionId: createdSection.id,
+              careerMaterialItemId: item.careerMaterialItemId,
+              materialTitleSnapshot: item.materialTitleSnapshot,
+              itemMetaSnapshot: item.itemMetaSnapshot,
+              itemKind: item.itemKind,
+              sortOrder: item.sortOrder,
+              hiddenAt: item.hiddenAt,
+              originRefId: item.originRefId ?? item.id,
+            },
+          });
+          for (const expression of item.expressions) {
+            const createdExpression = await tx.resumeExpression.create({
+              data: {
+                resumeVariantSectionItemId: createdItem.id,
+                kind: expression.kind,
+                content: expression.content,
+                sortOrder: expression.sortOrder,
+                hiddenAt: expression.hiddenAt,
+                originRefId: expression.originRefId ?? expression.id,
+                evidenceStatus: expression.evidenceStatus,
+              },
+            });
+            for (const link of expression.evidenceLinks) {
+              await tx.resumeExpressionEvidence.create({
+                data: {
+                  resumeExpressionId: createdExpression.id,
+                  careerEvidenceId: link.careerEvidenceId,
+                  evidenceContentSnapshot: link.evidenceContentSnapshot,
+                  evidenceHashSnapshot: link.evidenceHashSnapshot,
+                  evidenceUpdatedAtSnapshot: link.evidenceUpdatedAtSnapshot,
+                },
+              });
+            }
+          }
+        }
+      }
+      return {
+        workingDraftId: targetWorkingId,
+        restoredFromVersionId: snapshotVersionId,
+        resumeVariantId: snapshotMeta.resumeVariantId,
+      };
+    });
+  }
+
+  /** Duplicates a complete resume variant as a new v1 working draft. */
+  async duplicateVariant(input: { sourceVariantId: string; name: string; targetJobOpportunityId?: string | null }) {
+    await this.gate();
+    const name = input.name.trim();
+    if (!name) throw new CareerRuntimeError("VARIANT_NAME_REQUIRED", "Resume variant name is required");
+    const sourceVariant = await this.requireOwnedVariant(input.sourceVariantId);
+    this.assertNotArchived(sourceVariant.archivedAt);
+    const targetJobOpportunityId = await this.requireOwnedTargetJob(
+      input.targetJobOpportunityId === undefined ? sourceVariant.targetJobOpportunityId : input.targetJobOpportunityId,
+    );
+    const sourceVersionId = sourceVariant.currentVersionId ?? (await this.db.resumeVariantVersion.findFirst({
+      where: { resumeVariantId: sourceVariant.id },
+      orderBy: [{ versionNumber: "desc" }, { id: "asc" }],
+      select: { id: true },
+    }))?.id;
+    if (!sourceVersionId) throw new CareerRuntimeError("VERSION_NOT_FOUND", "Resume version not found");
+    return this.db.$transaction(async (tx) => {
+      const variant = await tx.resumeVariant.create({
+        data: { userId: this.userId, name, targetJobOpportunityId },
+      });
+      await this.copyVersionGraphInTransaction(tx, sourceVersionId, {}, {
+        resumeVariantId: variant.id,
+        parentVersionId: null,
+      });
+      return tx.resumeVariant.findUniqueOrThrow({
+        where: { id: variant.id },
+        include: { currentVersion: true, versions: true },
+      });
+    });
+  }
+
+  /** Submission binding freezes the draft and immediately derives the next working draft. */
+  async markSubmittedWithAutoSnapshotInTransaction(
+    tx: Prisma.TransactionClient,
+    versionId: string,
+    submissionLabel?: string | null,
+  ) {
+    const version = await this.requireOwnedVersion(versionId, tx);
+    this.assertNotArchived(version.resumeVariant.archivedAt);
+    if (version.status !== RESUME_VERSION_STATUS.DRAFT) {
+      return this.markSubmittedInTransaction(tx, versionId);
+    }
+    await this.deleteUnreferencedArtifactsInTransaction(tx, versionId);
+    const trimmed = optionalTrimmed(submissionLabel);
+    // Acquires SQLite's RESERVED write lock before copyVersionGraphInTransaction allocates versionNumber.
+    const changed = await tx.resumeVariantVersion.updateMany({
+      where: {
+        id: versionId,
+        status: RESUME_VERSION_STATUS.DRAFT,
+        resumeVariant: { userId: this.userId, archivedAt: null },
+      },
+      data: {
+        status: RESUME_VERSION_STATUS.SUBMITTED,
+        frozenAt: new Date(),
+        ...(trimmed && !version.label ? { label: trimmed.slice(0, 120) } : {}),
+      },
+    });
+    if (changed.count !== 1) throw new CareerRuntimeError("VERSION_IMMUTABLE", "Resume version changed concurrently");
+    if (version.resumeVariant.currentVersionId === versionId) {
+      await this.copyVersionGraphInTransaction(tx, versionId, {}, {});
+    }
+    return this.requireOwnedVersion(versionId, tx);
+  }
+
   async createSection(input: {
     versionId: string;
     title: string;
@@ -772,7 +1122,7 @@ export class ResumeVariantService {
     sortOrder?: number;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: input.versionId });
       const version = await this.requireOwnedEditableVersion(input.versionId, tx);
       const title = input.title.trim();
@@ -806,7 +1156,7 @@ export class ResumeVariantService {
     systemKind?: string | null;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { id: input.sectionId } } }, "SECTION_NOT_FOUND");
       const section = await this.requireOwnedEditableSection(input.sectionId, tx);
       const data: Prisma.ResumeVariantSectionUpdateInput = {};
@@ -832,7 +1182,7 @@ export class ResumeVariantService {
 
   async deleteSection(sectionId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { id: sectionId } } }, "SECTION_NOT_FOUND");
       const section = await this.requireOwnedEditableSection(sectionId, tx);
       return tx.resumeVariantSection.delete({
@@ -843,7 +1193,7 @@ export class ResumeVariantService {
 
   async reorderSections(versionId: string, orderedIds: string[]) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { id: versionId });
       const version = await this.requireOwnedEditableVersion(versionId, tx);
       const sections = await tx.resumeVariantSection.findMany({
@@ -870,7 +1220,7 @@ export class ResumeVariantService {
     itemKind?: string | null;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { id: input.sectionId } } }, "SECTION_NOT_FOUND");
       const section = await this.requireOwnedEditableSection(input.sectionId, tx);
       const careerMaterialItemId = optionalTrimmed(input.careerMaterialItemId ?? null);
@@ -922,7 +1272,7 @@ export class ResumeVariantService {
     itemKind?: string;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: input.itemId } } } } }, "ITEM_NOT_FOUND");
       const item = await this.requireOwnedEditableItem(input.itemId, tx);
       const data: Prisma.ResumeVariantSectionItemUpdateInput = {};
@@ -938,7 +1288,7 @@ export class ResumeVariantService {
 
   async deleteSectionItem(itemId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: itemId } } } } }, "ITEM_NOT_FOUND");
       const item = await this.requireOwnedEditableItem(itemId, tx);
       return tx.resumeVariantSectionItem.delete({
@@ -949,7 +1299,7 @@ export class ResumeVariantService {
 
   async reorderSectionItems(sectionId: string, orderedIds: string[]) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { id: sectionId } } }, "SECTION_NOT_FOUND");
       const section = await this.requireOwnedEditableSection(sectionId, tx);
       const items = await tx.resumeVariantSectionItem.findMany({
@@ -972,7 +1322,7 @@ export class ResumeVariantService {
 
   async moveSectionItem(itemId: string, targetSectionId: string, beforeItemId?: string | null) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: itemId } } } } }, "ITEM_NOT_FOUND");
       const item = await this.requireOwnedEditableItem(itemId, tx);
       const target = await this.requireOwnedEditableSection(targetSectionId, tx);
@@ -1023,7 +1373,7 @@ export class ResumeVariantService {
     kind?: string | null;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: input.itemId } } } } }, "ITEM_NOT_FOUND");
       const item = await this.requireOwnedEditableItem(input.itemId, tx);
       const content = input.content.trim();
@@ -1034,7 +1384,7 @@ export class ResumeVariantService {
         );
       }
       const kind = this.assertExpressionKind(
-        input.kind?.trim() || RESUME_EXPRESSION_KIND.BODY,
+        input.kind?.trim() || RESUME_EXPRESSION_KIND.BULLET,
       );
       const sortOrder = await this.nextSortOrder("resumeExpression", {
         resumeVariantSectionItemId: item.id,
@@ -1058,7 +1408,7 @@ export class ResumeVariantService {
     kind?: string;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { expressions: { some: { id: input.expressionId } } } } } } }, "EXPRESSION_NOT_FOUND");
       const expression = await this.requireOwnedEditableExpression(input.expressionId, tx);
       const data: Prisma.ResumeExpressionUpdateInput = {};
@@ -1084,7 +1434,7 @@ export class ResumeVariantService {
 
   async deleteExpression(expressionId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { expressions: { some: { id: expressionId } } } } } } }, "EXPRESSION_NOT_FOUND");
       const expression = await this.requireOwnedEditableExpression(expressionId, tx);
       return tx.resumeExpression.delete({
@@ -1095,7 +1445,7 @@ export class ResumeVariantService {
 
   async reorderExpressions(itemId: string, orderedIds: string[]) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.withArtifactCleanup(async (tx) => {
       await this.guardDraftMutationInTransaction(tx, { sections: { some: { items: { some: { id: itemId } } } } }, "ITEM_NOT_FOUND");
       const item = await this.requireOwnedEditableItem(itemId, tx);
       const expressions = await tx.resumeExpression.findMany({
@@ -1380,7 +1730,15 @@ export class ResumeVariantService {
   }
 
   private async copyVersionGraph(sourceVersionId: string, fields: HeaderFields) {
-    return this.db.$transaction(async (tx) => {
+    return this.db.$transaction((tx) => this.copyVersionGraphInTransaction(tx, sourceVersionId, fields, {}));
+  }
+
+  private async copyVersionGraphInTransaction(
+    tx: Prisma.TransactionClient,
+    sourceVersionId: string,
+    fields: HeaderFields,
+    options: { resumeVariantId?: string; parentVersionId?: string | null },
+  ) {
       const locked = await tx.resumeVariantVersion.updateMany({
         where: { id: sourceVersionId, resumeVariant: { userId: this.userId, archivedAt: null } },
         data: { id: sourceVersionId },
@@ -1412,19 +1770,21 @@ export class ResumeVariantService {
         throw new CareerRuntimeError("VERSION_NOT_FOUND", "Resume version not found");
       }
 
+      const targetVariantId = options.resumeVariantId ?? source.resumeVariantId;
       const latest = await tx.resumeVariantVersion.findFirst({
-        where: { resumeVariantId: source.resumeVariantId },
+        where: { resumeVariantId: targetVariantId },
         orderBy: { versionNumber: "desc" },
         select: { versionNumber: true },
       });
 
       const version = await tx.resumeVariantVersion.create({
         data: {
-          resumeVariantId: source.resumeVariantId,
-          versionNumber: (latest?.versionNumber ?? source.versionNumber) + 1,
-          parentVersionId: source.id,
+          resumeVariantId: targetVariantId,
+          versionNumber: options.resumeVariantId ? 1 : (latest?.versionNumber ?? source.versionNumber) + 1,
+          parentVersionId: options.parentVersionId === undefined ? source.id : options.parentVersionId,
           status: RESUME_VERSION_STATUS.DRAFT,
           targetJdVersionId: source.targetJdVersionId,
+          sourceMatchAnalysisId: source.sourceMatchAnalysisId,
           locale: fields.locale !== undefined ? fields.locale : source.locale,
           headerSnapshot:
             fields.headerSnapshot !== undefined
@@ -1455,6 +1815,7 @@ export class ResumeVariantService {
               resumeVariantSectionId: createdSection.id,
               careerMaterialItemId: item.careerMaterialItemId,
               materialTitleSnapshot: item.materialTitleSnapshot,
+              itemMetaSnapshot: item.itemMetaSnapshot,
               itemKind: item.itemKind,
               sortOrder: item.sortOrder,
               hiddenAt: item.hiddenAt,
@@ -1489,11 +1850,32 @@ export class ResumeVariantService {
       }
 
       await tx.resumeVariant.update({
-        where: { id: source.resumeVariantId },
+        where: { id: targetVariantId },
         data: { currentVersionId: version.id },
       });
 
       return version;
+  }
+
+  private async loadVersionGraphInTransaction(tx: Prisma.TransactionClient, versionId: string) {
+    return tx.resumeVariantVersion.findFirst({
+      where: { id: versionId, resumeVariant: { userId: this.userId } },
+      include: {
+        sections: {
+          orderBy: { sortOrder: "asc" },
+          include: {
+            items: {
+              orderBy: { sortOrder: "asc" },
+              include: {
+                expressions: {
+                  orderBy: { sortOrder: "asc" },
+                  include: { evidenceLinks: { orderBy: { createdAt: "asc" } } },
+                },
+              },
+            },
+          },
+        },
+      },
     });
   }
 }

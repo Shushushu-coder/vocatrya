@@ -261,13 +261,11 @@ describe("resume builder persistence and boundaries", () => {
     await expect(service.moveSectionItem(item.id, section.id, null)).rejects.toMatchObject({ code: "VERSION_IMMUTABLE" });
   });
 
-  it("changes status after freeze and deletes frozen and draft versions", async () => {
+  it("never unfreezes a snapshot in place and still deletes frozen and draft versions", async () => {
     const { service, variant, versionId } = await seedGraph();
     const content = (await service.getVersion(versionId)).sections[0].items[0].expressions[0].content;
     await service.freeze(versionId);
-    const unfrozen = await service.setStatus(versionId, "DRAFT");
-    expect(unfrozen.status).toBe("DRAFT");
-    expect(unfrozen.frozenAt).not.toBeNull();
+    await expect(service.setStatus(versionId, "DRAFT")).rejects.toMatchObject({ code: "VERSION_IMMUTABLE" });
     expect((await service.getVersion(versionId)).sections[0].items[0].expressions[0].content).toBe(content);
     await service.setStatus(versionId, "SUBMITTED");
     await service.setStatus(versionId, "FROZEN");

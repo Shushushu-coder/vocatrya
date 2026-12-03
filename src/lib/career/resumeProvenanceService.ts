@@ -31,8 +31,9 @@ export class ResumeProvenanceService {
     evidenceId: string;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
-      await new ResumeVariantService(this.db, this.userId, this.env).guardDraftMutationInTransaction(tx, {
+    const variants = new ResumeVariantService(this.db, this.userId, this.env);
+    return variants.withArtifactCleanup(async (tx) => {
+      await variants.guardDraftMutationInTransaction(tx, {
         sections: { some: { items: { some: { expressions: { some: { id: input.expressionId } } } } } },
       }, "EXPRESSION_NOT_FOUND");
       const expression = await this.requireOwnedMutableExpression(input.expressionId, tx);
@@ -63,8 +64,9 @@ export class ResumeProvenanceService {
     evidenceId: string;
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
-      await new ResumeVariantService(this.db, this.userId, this.env).guardDraftMutationInTransaction(tx, {
+    const variants = new ResumeVariantService(this.db, this.userId, this.env);
+    return variants.withArtifactCleanup(async (tx) => {
+      await variants.guardDraftMutationInTransaction(tx, {
         sections: { some: { items: { some: { expressions: { some: { id: input.expressionId } } } } } },
       }, "EXPRESSION_NOT_FOUND");
       await this.requireOwnedMutableExpression(input.expressionId, tx);
@@ -83,8 +85,9 @@ export class ResumeProvenanceService {
     evidenceIds: string[];
   }) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
-      await new ResumeVariantService(this.db, this.userId, this.env).guardDraftMutationInTransaction(tx, {
+    const variants = new ResumeVariantService(this.db, this.userId, this.env);
+    return variants.withArtifactCleanup(async (tx) => {
+      await variants.guardDraftMutationInTransaction(tx, {
         sections: { some: { items: { some: { expressions: { some: { id: input.expressionId } } } } } },
       }, "EXPRESSION_NOT_FOUND");
       const expression = await this.requireOwnedMutableExpression(input.expressionId, tx);

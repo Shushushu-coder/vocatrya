@@ -2,14 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Archive,
+  ArchiveRestore,
   Clock3,
+  Copy,
   FileText,
   FileUp,
   MoreHorizontal,
   Pencil,
   Plus,
+  Star,
   Target,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -31,9 +35,13 @@ import { Input } from "@/components/ui/input";
 import { DeleteAlertDialog } from "@/components/DeleteAlertDialog";
 import {
   archiveResumeVariant,
+  clearDefaultResumeVariant,
   createResumeVariant,
+  duplicateResumeVariant,
   listResumeVariants,
   renameResumeVariant,
+  setDefaultResumeVariant,
+  unarchiveResumeVariant,
 } from "@/actions/resumeVariant.actions";
 import { toastError, toastSuccess } from "@/lib/toast";
 import { useI18n } from "@/i18n";
@@ -45,6 +53,8 @@ type VariantRow = {
   name: string;
   targetJobOpportunityId: string | null;
   targetJobTitle: string | null;
+  archivedAt: string | Date | null;
+  isDefault: boolean;
   updatedAt: string | Date;
   currentVersion: {
     id: string;
@@ -70,22 +80,24 @@ function statusBadgeClass(status: string): string {
 
 export function ResumeVariantList() {
   const { t, formatDateTime } = useI18n();
+  const router = useRouter();
   const [rows, setRows] = useState<VariantRow[]>([]);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [archiveId, setArchiveId] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
-    const result = await listResumeVariants();
+    const result = await listResumeVariants({ includeArchived: showArchived });
     if (!result.success) {
       toastError(result.message || t("resumeVariants.loadFailed"));
       return;
     }
     setRows((result.data as VariantRow[]) ?? []);
-  }, [t]);
+  }, [t, showArchived]);
 
   useEffect(() => {
     void load();
@@ -98,7 +110,7 @@ export function ResumeVariantList() {
       return;
     }
     setCreating(true);
-    const result = await createResumeVariant({ name: trimmed });
+    const result = await createResumeVariant({ name: trimmed, seedDefaultSections: true });
     setCreating(false);
     if (!result.success) {
       toastError(result.message);
@@ -106,6 +118,43 @@ export function ResumeVariantList() {
     }
     setName("");
     toastSuccess(t("resumeVariants.createSuccess"));
+    const created = result.data as { id?: string } | undefined;
+    if (created?.id) router.push(`/dashboard/profile/resumes/${created.id}`);
+    else await load();
+  };
+
+  const onDuplicate = async (row: VariantRow) => {
+    const result = await duplicateResumeVariant({
+      sourceVariantId: row.id,
+      name: `${row.name}${t("resumeVariants.copySuffix")}`,
+    });
+    if (!result.success) {
+      toastError(result.message);
+      return;
+    }
+    toastSuccess(t("resumeVariants.duplicateSuccess"));
+    const duplicated = result.data as { id?: string } | undefined;
+    if (duplicated?.id) router.push(`/dashboard/profile/resumes/${duplicated.id}`);
+    else await load();
+  };
+
+  const onSetDefault = async (row: VariantRow) => {
+    const result = row.isDefault ? await clearDefaultResumeVariant() : await setDefaultResumeVariant(row.id);
+    if (!result.success) {
+      toastError(result.message);
+      return;
+    }
+    toastSuccess(t(row.isDefault ? "resumeVariants.defaultCleared" : "resumeVariants.defaultSet"));
+    await load();
+  };
+
+  const onUnarchive = async (row: VariantRow) => {
+    const result = await unarchiveResumeVariant(row.id);
+    if (!result.success) {
+      toastError(result.message);
+      return;
+    }
+    toastSuccess(t("resumeVariants.unarchiveSuccess"));
     await load();
   };
 
@@ -194,61 +243,64 @@ export function ResumeVariantList() {
         </Card>
       </div>
 
-      {rows.length === 0 ? (
-        <Card data-testid="resume-variant-empty-state" className="border-dashed">
-          <CardContent className="flex flex-col items-center px-6 py-10 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <FileText className="h-6 w-6" />
-            </div>
-            <h2 className="mt-4 text-lg font-semibold">{t("resumeVariants.empty")}</h2>
-            <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-              {t("resumeVariants.emptyLead")}
-            </p>
-            <div className="mt-5 w-full max-w-md rounded-lg bg-muted/40 p-4 text-left">
-              <p className="text-sm font-medium">{t("resumeVariants.emptyHowTo")}</p>
-              <ol className="mt-3 space-y-2 text-sm text-muted-foreground">
-                {emptySteps.map((step, index) => (
-                  <li key={step} className="flex items-center gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-background text-xs font-medium">
-                      {index + 1}
-                    </span>
-                    <span>{step}</span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-            <p className="mt-4 text-sm text-muted-foreground">
-              {t("resumeVariants.emptyProfileHint")}
-            </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              <Button
-                onClick={() => {
-                  nameInputRef.current?.scrollIntoView({
-                    block: "center",
-                    behavior: "smooth",
-                  });
-                  nameInputRef.current?.focus();
-                }}
-              >
-                {t("resumeVariants.create")}
-              </Button>
-              <Button variant="outline" asChild>
-                <Link href="/dashboard/profile/application">
-                  {t("resumeVariants.completeApplicationProfile")}
-                </Link>
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-medium">{t("resumeVariants.listTitle")}</h2>
-            <span className="text-xs text-muted-foreground">
-              {t("resumeVariants.count", { count: rows.length })}
-            </span>
-          </div>
-          {rows.map((row) => (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-sm font-medium">{t("resumeVariants.listTitle")}</h2>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} />
+            {t("resumeVariants.showArchived")}
+            <span>{t("resumeVariants.count", { count: rows.length })}</span>
+          </label>
+        </div>
+
+        {rows.length === 0 ? (
+          <Card data-testid="resume-variant-empty-state" className="border-dashed">
+            <CardContent className="flex flex-col items-center px-6 py-10 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <FileText className="h-6 w-6" />
+              </div>
+              <h2 className="mt-4 text-lg font-semibold">{t("resumeVariants.empty")}</h2>
+              <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+                {t("resumeVariants.emptyLead")}
+              </p>
+              <div className="mt-5 w-full max-w-md rounded-lg bg-muted/40 p-4 text-left">
+                <p className="text-sm font-medium">{t("resumeVariants.emptyHowTo")}</p>
+                <ol className="mt-3 space-y-2 text-sm text-muted-foreground">
+                  {emptySteps.map((step, index) => (
+                    <li key={step} className="flex items-center gap-2">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-background text-xs font-medium">
+                        {index + 1}
+                      </span>
+                      <span>{step}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+              <p className="mt-4 text-sm text-muted-foreground">
+                {t("resumeVariants.emptyProfileHint")}
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <Button
+                  onClick={() => {
+                    nameInputRef.current?.scrollIntoView({
+                      block: "center",
+                      behavior: "smooth",
+                    });
+                    nameInputRef.current?.focus();
+                  }}
+                >
+                  {t("resumeVariants.create")}
+                </Button>
+                <Button variant="outline" asChild>
+                  <Link href="/dashboard/profile/application">
+                    {t("resumeVariants.completeApplicationProfile")}
+                  </Link>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        ) : (
+          rows.map((row) => (
             <Card key={row.id} data-testid="resume-variant-row">
               <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -282,6 +334,16 @@ export function ResumeVariantList() {
                         >
                           {row.name}
                         </Link>
+                        {row.isDefault && (
+                          <Badge variant="outline" className="border-primary/30 bg-primary/10 text-primary">
+                            {t("resumeVariants.defaultBadge")}
+                          </Badge>
+                        )}
+                        {row.archivedAt && (
+                          <Badge variant="outline" className="border-muted-foreground/30 bg-muted text-muted-foreground">
+                            {t("resumeVariants.archivedBadge")}
+                          </Badge>
+                        )}
                         {row.currentVersion && (
                           <>
                             <Badge variant="outline">
@@ -321,31 +383,57 @@ export function ResumeVariantList() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-44">
-                      <DropdownMenuItem
-                        className="cursor-pointer"
-                        onClick={() => {
-                          setRenamingId(row.id);
-                          setRenameValue(row.name);
-                        }}
-                      >
-                        <Pencil className="mr-2 h-4 w-4" />
-                        {t("resumeVariants.rename")}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        className="cursor-pointer text-muted-foreground"
-                        onClick={() => setArchiveId(row.id)}
-                      >
-                        <Archive className="mr-2 h-4 w-4" />
-                        {t("resumeVariants.archive")}
-                      </DropdownMenuItem>
+                      {row.archivedAt ? (
+                        <DropdownMenuItem
+                          className="cursor-pointer"
+                          onClick={() => void onUnarchive(row)}
+                        >
+                          <ArchiveRestore className="mr-2 h-4 w-4" />
+                          {t("resumeVariants.unarchive")}
+                        </DropdownMenuItem>
+                      ) : (
+                        <>
+                          <DropdownMenuItem
+                            className="cursor-pointer"
+                            onClick={() => {
+                              setRenamingId(row.id);
+                              setRenameValue(row.name);
+                            }}
+                          >
+                            <Pencil className="mr-2 h-4 w-4" />
+                            {t("resumeVariants.rename")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="cursor-pointer"
+                            onClick={() => void onDuplicate(row)}
+                          >
+                            <Copy className="mr-2 h-4 w-4" />
+                            {t("resumeVariants.duplicate")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="cursor-pointer"
+                            onClick={() => void onSetDefault(row)}
+                          >
+                            <Star className="mr-2 h-4 w-4" />
+                            {t(row.isDefault ? "resumeVariants.clearDefault" : "resumeVariants.setDefault")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="cursor-pointer text-muted-foreground"
+                            onClick={() => setArchiveId(row.id)}
+                          >
+                            <Archive className="mr-2 h-4 w-4" />
+                            {t("resumeVariants.archive")}
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
               </CardContent>
             </Card>
-          ))}
-        </div>
-      )}
+          ))
+        )}
+      </div>
 
       <DeleteAlertDialog
         pageTitle=""

@@ -82,6 +82,32 @@ it("accepts submitted versions", async () => {
   expect(await artifacts().createExport(versionId, bytes)).toMatchObject({ resumeVariantVersionId: versionId });
 });
 
+it("generates draft DOCX ephemerally without creating an artifact row", async () => {
+  const service = new ResumeVariantService(db, owner, env);
+  const draft = await service.createVariant({ name: "Draft", headerSnapshot: JSON.stringify({ fullName: "张三" }) });
+  const exported = await artifacts().createEphemeralDocxExport(draft.currentVersionId!);
+  expect(exported.fileName).toBe("张三_Draft.docx");
+  expect(exported.bytes.byteLength).toBeGreaterThan(100);
+  expect(await db.resumeArtifact.count({ where: { resumeVariantVersionId: draft.currentVersionId! } })).toBe(0);
+  await expect(artifacts().createEphemeralDocxExport(versionId)).rejects.toMatchObject({ code: "VERSION_NOT_DRAFT" });
+});
+
+it("deletes residual draft artifact rows in-transaction and bytes only after commit", async () => {
+  const service = new ResumeVariantService(db, owner, env, ctx.uploadsRoot);
+  const draft = await service.createVariant({ name: "Draft" });
+  const draftVersionId = draft.currentVersionId!;
+  await db.resumeVariantVersion.update({ where: { id: draftVersionId }, data: { status: "FROZEN" } });
+  const artifact = await artifacts().createExport(draftVersionId, bytes);
+  const filePath = resolveResumeArtifactStorageKey(artifact.storageKey, ctx.uploadsRoot);
+  expect(await fs.readFile(filePath)).toEqual(bytes);
+  await db.resumeVariantVersion.update({ where: { id: draftVersionId }, data: { status: "DRAFT" } });
+
+  await service.updateHeaderSnapshot(draftVersionId, { fullName: "Updated" });
+
+  expect(await db.resumeArtifact.count({ where: { id: artifact.id } })).toBe(0);
+  await expect(fs.access(filePath)).rejects.toThrow();
+});
+
 it("rejects high-bit lookalikes of the PDF signature before writing bytes or creating a row", async () => {
   const write = vi.spyOn(fs, "writeFile");
   await expect(artifacts().createExport(versionId, Buffer.from([0xa5, 0xd0, 0xc4, 0xc6, 0xad]))).rejects.toMatchObject({ code: "PDF_INVALID" });

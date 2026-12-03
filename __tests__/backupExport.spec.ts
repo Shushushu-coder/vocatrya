@@ -139,7 +139,7 @@ describe("collectBackupData", () => {
     (db as unknown as { user: { findUnique: ReturnType<typeof vi.fn> } })
       .user.findUnique.mockResolvedValueOnce({ defaultResumeId: "r1" });
     const data = await collectBackupData("user-1");
-    expect(data.user).toEqual({ defaultResumeId: "r1" });
+    expect(data.user).toEqual({ defaultResumeId: "r1", defaultResumeVariantId: null });
   });
 });
 

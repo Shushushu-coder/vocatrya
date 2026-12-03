@@ -55,6 +55,20 @@ export function resumeArtifactDTO(artifact: ResumeArtifact) {
 // so overlapping POSTs cannot write two artifacts for the same owned version.
 const pendingExports = new Map<string, Promise<ResumeArtifact>>();
 
+/** Best-effort byte cleanup for artifact rows already deleted inside a committed transaction. */
+export async function removeResumeArtifactBytesAfterCommit(
+  storageKeys: string[],
+  uploadsRoot = APP_CONSTANTS.UPLOADS_DIR,
+): Promise<void> {
+  for (const storageKey of new Set(storageKeys)) {
+    try {
+      await fs.rm(resolveResumeArtifactStorageKey(storageKey, uploadsRoot), { force: true });
+    } catch {
+      // The database row is already gone; orphaned bytes must not fail the edit.
+    }
+  }
+}
+
 export class ResumeArtifactService {
   constructor(
     private readonly db: PrismaClient,
@@ -146,6 +160,29 @@ export class ResumeArtifactService {
     pendingExports.set(key, operation);
     try { return await operation; }
     finally { pendingExports.delete(key); }
+  }
+
+  /** Generates a draft DOCX for immediate download without persisting a ResumeArtifact row. */
+  async createEphemeralDocxExport(versionId: string) {
+    await assertResumeV1Readable(this.db, this.env);
+    const version = await this.ownedVersion(versionId);
+    if (version.status !== "DRAFT") {
+      throw new CareerRuntimeError("VERSION_NOT_DRAFT", "Ephemeral export is only for working drafts");
+    }
+    if (version.resumeVariant.archivedAt) {
+      throw new CareerRuntimeError("VARIANT_ARCHIVED", "Archived resumes cannot create exports");
+    }
+    const { ResumeVariantService } = await import("./resumeVariantService");
+    const { buildResumeDocx } = await import("./resumeDocx");
+    const graph = await new ResumeVariantService(this.db, this.userId, this.env).getVersion(versionId);
+    const bytes = await buildResumeDocx(graph);
+    if (bytes.byteLength > MAX_RESUME_PDF_BYTES) {
+      throw new CareerRuntimeError("DOCX_TOO_LARGE", "Document exceeds the 20 MB limit");
+    }
+    return {
+      bytes,
+      fileName: resumeExportFileName(version.headerSnapshot, version.resumeVariant.name).replace(/\.pdf$/, ".docx"),
+    };
   }
 
   async createDocxExport(versionId: string) {

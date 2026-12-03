@@ -114,6 +114,7 @@ export async function resolveResumeForAgent(
 export function selectAbResume(
   titles: { id: string; title: string }[],
   opts: { title?: string; pageResumeId?: string },
+  defaultVariantId?: string | null,
 ):
   | { status: "ok"; id: string; source: AgentResumeSource; ambiguousTitle: boolean }
   | { status: "needs_selection"; resumes: { id: string; title: string }[] }
@@ -139,6 +140,10 @@ export function selectAbResume(
 
   if (opts.pageResumeId && titles.some((resume) => resume.id === opts.pageResumeId)) {
     return { status: "ok", id: opts.pageResumeId, source: "page", ambiguousTitle: false };
+  }
+
+  if (defaultVariantId && titles.some((resume) => resume.id === defaultVariantId)) {
+    return { status: "ok", id: defaultVariantId, source: "default", ambiguousTitle: false };
   }
 
   if (titles.length === 1) {
@@ -170,7 +175,11 @@ export async function resolveCanonicalResumeForAgent(
   }
 
   const titles = await listAbResumeChoices(prisma, userId);
-  const selected = selectAbResume(titles, opts);
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { defaultResumeVariantId: true },
+  });
+  const selected = selectAbResume(titles, opts, user?.defaultResumeVariantId);
   if (selected.status !== "ok") return selected;
 
   const resume = await readAbResumeVariant(prisma, userId, selected.id);
