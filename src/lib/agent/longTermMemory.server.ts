@@ -204,6 +204,201 @@ export async function upsertUserMemoryEntry(input: {
   return toDTO(row);
 }
 
+/** Result receipt shape for the synchronous §4.5 hot-path memory write. */
+export type HotPathUserMemoryWriteResult = {
+  status: "written" | "unchanged" | "missing" | "store_full" | "locked";
+  action: "upsert" | "delete";
+  saved: boolean;
+  deleted: boolean;
+  created: boolean;
+  memoryId?: string;
+  category?: string;
+  key?: string;
+  content?: string;
+  source?: string;
+  previousContent?: string;
+  previousSource?: string;
+};
+
+/**
+ * §4.5 hot-path write-through memory mutation. Unlike the background curator,
+ * this path is synchronous and returns enough pre-write state for the durable
+ * in-transcript undo receipt. New rows default to AI_EXTRACTED; overwriting a
+ * USER_MANUAL row is allowed only after the tool approval gate has been
+ * satisfied and deliberately preserves that row's manual lock provenance.
+ */
+export async function writeUserMemoryFromAgentInTx(
+  tx: Prisma.TransactionClient,
+  input: {
+    userId: string;
+    action: "upsert" | "delete";
+    category: string;
+    key: string;
+    content?: string;
+    sourceConversationId?: string | null;
+    /** True only inside the admitted approval turn for a USER_MANUAL slot. */
+    allowManualOverwrite?: boolean;
+  },
+): Promise<HotPathUserMemoryWriteResult> {
+  // Delete validates the same category/key slot; content is irrelevant there,
+  // so a harmless placeholder reuses the single validation/red-line contract.
+  const valid = validateUserMemoryEntry({
+    category: input.category,
+    key: input.key,
+    content: input.action === "upsert" ? input.content : "memory",
+  });
+  if (!valid.ok) throw new UserMemoryValidationError(valid.issue);
+
+  {
+    const where = {
+      userId_category_key: {
+        userId: input.userId,
+        category: valid.category,
+        key: valid.key,
+      },
+    };
+    const existing = await tx.userMemoryEntry.findUnique({ where });
+
+    if (input.action === "delete") {
+      if (!existing) {
+        return {
+          status: "missing",
+          action: "delete",
+          saved: false,
+          deleted: false,
+          created: false,
+          category: valid.category,
+          key: valid.key,
+        };
+      }
+      if (existing.source === "USER_MANUAL" && input.allowManualOverwrite !== true) {
+        return {
+          status: "locked",
+          action: "delete",
+          saved: false,
+          deleted: false,
+          created: false,
+          memoryId: existing.id,
+          category: existing.category,
+          key: existing.key,
+          content: existing.content,
+          source: existing.source,
+        };
+      }
+      await tx.userMemoryEntry.delete({ where: { id: existing.id } });
+      return {
+        status: "written",
+        action: "delete",
+        saved: true,
+        deleted: true,
+        created: false,
+        memoryId: existing.id,
+        category: existing.category,
+        key: existing.key,
+        content: existing.content,
+        source: existing.source,
+        previousContent: existing.content,
+        previousSource: existing.source,
+      };
+    }
+
+    if (existing?.content === valid.content) {
+      return {
+        status: "unchanged",
+        action: "upsert",
+        saved: false,
+        deleted: false,
+        created: false,
+        memoryId: existing.id,
+        category: existing.category,
+        key: existing.key,
+        content: existing.content,
+        source: existing.source,
+      };
+    }
+
+    if (existing?.source === "USER_MANUAL" && input.allowManualOverwrite !== true) {
+      return {
+        status: "locked",
+        action: "upsert",
+        saved: false,
+        deleted: false,
+        created: false,
+        memoryId: existing.id,
+        category: existing.category,
+        key: existing.key,
+        content: existing.content,
+        source: existing.source,
+      };
+    }
+
+    if (!existing) {
+      const total = await tx.userMemoryEntry.count({ where: { userId: input.userId } });
+      if (total >= USER_MEMORY_MAX_ENTRIES) {
+        // Refuse rather than evict an unseen AI row: the one-click undo receipt
+        // must be able to reverse exactly what this synchronous write did.
+        return {
+          status: "store_full",
+          action: "upsert",
+          saved: false,
+          deleted: false,
+          created: false,
+          category: valid.category,
+          key: valid.key,
+        };
+      }
+    }
+
+    const row = await tx.userMemoryEntry.upsert({
+      where,
+      create: {
+        userId: input.userId,
+        category: valid.category,
+        key: valid.key,
+        content: valid.content,
+        source: "AI_EXTRACTED",
+        sourceConversationId: input.sourceConversationId ?? null,
+      },
+      update: {
+        content: valid.content,
+        // Preserve USER_MANUAL provenance on an approved protected overwrite;
+        // hot-path rows are AI_EXTRACTED only when the tool itself created them.
+        ...(input.sourceConversationId !== undefined
+          ? { sourceConversationId: input.sourceConversationId }
+          : {}),
+      },
+    });
+
+    return {
+      status: "written",
+      action: "upsert",
+      saved: true,
+      deleted: false,
+      created: !existing,
+      memoryId: row.id,
+      category: row.category,
+      key: row.key,
+      content: row.content,
+      source: row.source,
+      ...(existing
+        ? { previousContent: existing.content, previousSource: existing.source }
+        : {}),
+    };
+  }
+}
+
+export async function writeUserMemoryFromAgent(input: {
+  userId: string;
+  action: "upsert" | "delete";
+  category: string;
+  key: string;
+  content?: string;
+  sourceConversationId?: string | null;
+  allowManualOverwrite?: boolean;
+}): Promise<HotPathUserMemoryWriteResult> {
+  return prisma.$transaction((tx) => writeUserMemoryFromAgentInTx(tx, input));
+}
+
 /**
  * The AI curation write path (M2.1). Applies one extractor action against
  * the store with the lock contract enforced in code, not just in the

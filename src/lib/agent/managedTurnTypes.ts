@@ -91,6 +91,7 @@ export type NativeAgentTurnInput = {
   forceTodayPlanSuggestOnly?: boolean;
   messageMetadata?: UnifiedMessageMetadata;
   pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
   /** Injected for tests; production uses the default clients. */
   deps?: NativeTurnDeps;
 };

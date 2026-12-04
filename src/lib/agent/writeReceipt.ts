@@ -23,6 +23,7 @@ const writeTools = new Set([
   "feishu_create_doc",
   "feishu_append_content",
   "feishu_update_content",
+  "user_memory",
 ]);
 
 export function hasWriteReceipt(message: UIMessage) {

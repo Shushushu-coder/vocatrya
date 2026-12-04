@@ -138,6 +138,33 @@ const MAX_TRACKED_CONVERSATIONS = 500;
 export const WEAK_SIGNAL_TURN_THRESHOLD = 3;
 export const WEAK_SIGNAL_DEBOUNCE_MS = 90_000;
 
+type MemoryExtractionMessagePart = {
+  type?: string;
+  text?: string;
+  state?: string;
+  output?: unknown;
+  approval?: { approved?: boolean; reason?: string } | null;
+};
+
+/**
+ * §4.5 cursor mutex: true only for a confirmed hot-path user_memory write
+ * receipt inside the not-yet-extracted transcript interval. Approval requests,
+ * validation refusals and protected no-ops do not count as writes.
+ */
+export function hasMemoryWritesSince(
+  messages: ReadonlyArray<{ parts?: MemoryExtractionMessagePart[] }>,
+): boolean {
+  return messages.some((message) =>
+    (message.parts ?? []).some((part) => {
+      if (part.type !== "tool-user_memory" || part.state !== "output-available") return false;
+      const output = part.output && typeof part.output === "object" && !Array.isArray(part.output)
+        ? (part.output as { saved?: unknown; deleted?: unknown })
+        : null;
+      return output?.saved === true || output?.deleted === true;
+    }),
+  );
+}
+
 function failureKey(userId: string, conversationId: string): string {
   return `${userId}:${conversationId}`;
 }
@@ -316,7 +343,7 @@ export async function runLongTermMemoryExtraction(
     const messages = Array.isArray(snapshot.messages)
       ? (snapshot.messages as ReadonlyArray<{
           role?: string;
-          parts?: Array<{ type?: string; text?: string; approval?: { approved?: boolean; reason?: string } | null }>;
+          parts?: MemoryExtractionMessagePart[];
         }>)
       : [];
 
@@ -341,6 +368,16 @@ export async function runLongTermMemoryExtraction(
         gate.weakTurns = Math.max(0, gate.weakTurns - deltaWeakTurns);
       }
     };
+
+    // §4.5 hot/cold mutex: an explicit user_memory receipt in this interval
+    // already wrote the preference synchronously. Advance the extraction
+    // cursor and skip the duplicate cold-path model call entirely.
+    if (hasMemoryWritesSince(delta)) {
+      disarmIdleTimer();
+      consumeDelta();
+      gate.weakTurns = 0;
+      return finish({ status: "skipped", reason: "hot_path_memory_write" });
+    }
 
     if (
       !forced &&

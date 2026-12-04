@@ -214,6 +214,7 @@ async function accountChatResponse({
   taskSession,
   managed,
   pastConversationsSearchEnabled,
+  longTermMemoryEnabled,
   lastAssistantTimestampMs,
 }: {
   permissionMode: import("@/lib/agent/preferences").PermissionMode;
@@ -253,6 +254,8 @@ async function accountChatResponse({
   managed?: import("@/lib/agent/managedTurnTypes").ManagedTurnContext;
   /** M3 settings switch (3C) — routed from the persisted agent preferences. */
   pastConversationsSearchEnabled?: boolean;
+  /** M2/§4.5 settings switch — routed from the persisted agent preferences. */
+  longTermMemoryEnabled?: boolean;
   /** Timestamp of latest assistant activity before this turn (for TTL cold-start MC). */
   lastAssistantTimestampMs?: number | null;
 }) {
@@ -473,6 +476,7 @@ async function accountChatResponse({
           handoffLine: taskSession?.handoffLine,
           taskExtraTools: taskSession?.extraTools,
           pastConversationsSearchEnabled,
+          longTermMemoryEnabled,
         });
         contextSize = result.contextSize;
         // The budgeter's estimate for the turn that just ran, streamed back
@@ -731,6 +735,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       feishuTools: unifiedFeishuTools,
       taskSession: unifiedTaskSession,
       pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
+      longTermMemoryEnabled: preferences.longTermMemoryEnabled,
       lastAssistantTimestampMs,
     });
   }
@@ -871,6 +876,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       taskSession,
       managed: managedTurn,
       pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
+      longTermMemoryEnabled: preferences.longTermMemoryEnabled,
       lastAssistantTimestampMs,
     });
   }
@@ -1149,6 +1155,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
           permissionMode,
           taskExtraTools: taskSession?.extraTools,
           pastConversationsSearchEnabled: preferences.pastConversationsSearchEnabled,
+          longTermMemoryEnabled: preferences.longTermMemoryEnabled,
         });
         prefixMetrics = measureTurnPrefix({
           userId,

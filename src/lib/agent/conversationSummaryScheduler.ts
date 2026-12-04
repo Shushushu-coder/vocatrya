@@ -2,7 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import type { ManagedAiProvenanceV1 } from "@/lib/ai/managed-provenance";
 
-import type { UIMessage } from "ai";
+import { convertToModelMessages, type UIMessage } from "ai";
 import { AIBusinessError } from "@/lib/ai/connections";
 import { AI_EXECUTION_DEFAULT_TIMEOUT_MS, executeAIConnectionText } from "@/lib/ai/execution";
 import { log } from "@/lib/telemetry";
@@ -37,6 +37,16 @@ import {
   createPrismaSummaryRepository,
   type SummaryRepository,
 } from "./conversationSummaryStore";
+import {
+  executeCacheSharingForkedSummary,
+  type ForkedSummaryExecutionInput,
+} from "./conversationSummaryFork.server";
+import {
+  conversationSummaryForkSnapshot,
+  conversationSummaryForkSourceHash,
+  forgetConversationSummaryForkSnapshot,
+} from "./conversationSummaryForkCache";
+import { ensureToolResultPairing } from "./nativeContextBuilder";
 import { refreshManagedMemoryBlockForConversation } from "./longTermMemory.server";
 
 export type SummaryTaskResult = {
@@ -66,6 +76,11 @@ export type SummarySchedulerDeps = {
     operationId?: string;
     attemptIndex?: number;
   }) => Promise<{ text: string }>;
+  /**
+   * §4.4 cache-sharing fork executor. Optional so existing tests/custom
+   * schedulers keep the independent-channel behavior unless they opt in.
+   */
+  executeForkedText?: (input: ForkedSummaryExecutionInput) => Promise<{ text: string }>;
   onGenerationStart?: () => void;
   onResult?: (result: SummaryTaskResult) => void;
   /**
@@ -116,6 +131,63 @@ export function acquireConversationCompactionSlot<T>(
 
 export function resetConversationSummaryInFlightForTests(): void {
   inFlight.clear();
+}
+
+type SummarySnapshot = NonNullable<Awaited<ReturnType<SummaryRepository["load"]>>>;
+
+/**
+ * Materialize the fork request only when the process-local hot-prefix snapshot
+ * still describes the same connection/model and the same unchanged transcript
+ * prefix byte-for-byte. Every doubt returns null — absence of a fork is a
+ * deterministic independent-channel fallback, never a compaction failure.
+ */
+async function buildCacheSharingForkInput(input: {
+  userId: string;
+  conversationId: string;
+  snapshot: SummarySnapshot;
+  prompt: string;
+  maxOutputTokens: number;
+  operationId: string;
+}): Promise<ForkedSummaryExecutionInput | null> {
+  const fork = conversationSummaryForkSnapshot(input.conversationId);
+  if (!fork) return null;
+  if (
+    fork.connectionId !== input.snapshot.resolvedConnectionId ||
+    fork.modelName !== input.snapshot.resolvedModel ||
+    fork.backendKind !== input.snapshot.backendKind
+  ) {
+    return null;
+  }
+  if (fork.sourceMessageCount > input.snapshot.messages.length) return null;
+  const sourcePrefix = input.snapshot.messages.slice(0, fork.sourceMessageCount);
+  if (conversationSummaryForkSourceHash(sourcePrefix) !== fork.sourceMessagesHash) {
+    return null;
+  }
+
+  const suffix = input.snapshot.messages.slice(fork.sourceMessageCount);
+  const convertedSuffix = suffix.length > 0 ? await convertToModelMessages(suffix) : [];
+  const messages = ensureToolResultPairing([...fork.modelMessages, ...convertedSuffix]);
+  return {
+    userId: input.userId,
+    connectionId: fork.connectionId,
+    provider: fork.provider,
+    backendKind: fork.backendKind,
+    model: fork.modelName,
+    system: fork.system,
+    messages,
+    tools: fork.tools,
+    prompt: input.prompt,
+    maxOutputTokens: input.maxOutputTokens,
+    ...(input.snapshot.managed
+      ? {
+          managed: {
+            provenance: input.snapshot.managed.provenance,
+            resourceKey: `conversation:${input.conversationId}`,
+            operationId: input.operationId,
+          },
+        }
+      : {}),
+  };
 }
 
 export function scheduleCareerDialogueSummary(
@@ -422,30 +494,60 @@ export async function condenseCareerDialogueSummary(
         : `dialogue:${input.conversationId}:summary:${target.coverageHash.slice(0, 16)}`;
 
     try {
-      const executed = await deps.executeText({
-        userId: input.userId,
-        connectionId: snapshot.resolvedConnectionId,
-        model: snapshot.resolvedModel,
-        prompt: buildCareerDialogueSummaryPrompt(projection, previousSummary, {
-          focusNote,
-          targetMaxTokens: budgets.summaryTokens,
-        }),
-        // M4: the summary is a business operation of the conversation's
-        // binding — identity is deterministic per coverage delta, so a
-        // retried summary of the same coverage replays.
-        ...(snapshot.managed
-          ? {
-              managedAiProvenance: snapshot.managed.provenance,
-              managedResource: {
-                business: "CAREER_DIALOGUE",
-                resourceKey: `conversation:${input.conversationId}`,
-              },
-              operationId,
-              attemptIndex: 0,
-            }
-          : {}),
+      const prompt = buildCareerDialogueSummaryPrompt(projection, previousSummary, {
+        focusNote,
+        targetMaxTokens: budgets.summaryTokens,
       });
-      raw = executed.text ?? "";
+      let forked = false;
+      if (deps.executeForkedText) {
+        const forkInput = await buildCacheSharingForkInput({
+          userId: input.userId,
+          conversationId: input.conversationId,
+          snapshot,
+          prompt,
+          maxOutputTokens: budgets.summaryTokens,
+          operationId,
+        }).catch(() => null);
+        if (forkInput) {
+          try {
+            const executedFork = await deps.executeForkedText(forkInput);
+            if ((executedFork.text ?? "").trim()) {
+              raw = executedFork.text;
+              forked = true;
+            }
+          } catch (error) {
+            // §4.4 fallback contract: unsupported upstream features and fork
+            // provider errors never become compaction failures by themselves.
+            log.info("[agent-chat] summary", {
+              summaryStatus: "fork_fallback",
+              reason: error instanceof AIBusinessError ? error.code : "provider",
+            });
+          }
+        }
+      }
+      if (!forked) {
+        const executed = await deps.executeText({
+          userId: input.userId,
+          connectionId: snapshot.resolvedConnectionId,
+          model: snapshot.resolvedModel,
+          prompt,
+          // M4: the summary is a business operation of the conversation's
+          // binding — identity is deterministic per coverage delta, so a
+          // retried summary of the same coverage replays.
+          ...(snapshot.managed
+            ? {
+                managedAiProvenance: snapshot.managed.provenance,
+                managedResource: {
+                  business: "CAREER_DIALOGUE",
+                  resourceKey: `conversation:${input.conversationId}`,
+                },
+                operationId,
+                attemptIndex: 0,
+              }
+            : {}),
+        });
+        raw = executed.text ?? "";
+      }
     } catch (error) {
       const nextFailureCount = await recordFailure(deps, input);
       logSummary({
@@ -512,6 +614,7 @@ export async function condenseCareerDialogueSummary(
       maxSummaryTokens: budgets.summaryTokens,
     });
     if (outcome === "committed") {
+      forgetConversationSummaryForkSnapshot(input.conversationId);
       await deps.refreshMemorySnapshot?.(input).catch(() => undefined);
     }
     logSummary({
@@ -565,6 +668,7 @@ export function defaultSummarySchedulerDeps(): SummarySchedulerDeps {
       });
       return { text: result.text };
     },
+    executeForkedText: (input) => executeCacheSharingForkedSummary(input),
     refreshMemorySnapshot: (input) =>
       refreshManagedMemoryBlockForConversation(input.userId, input.conversationId),
   };

@@ -32,6 +32,7 @@ import {
   refreshManagedMemoryBlocksForUser,
   updateUserMemoryEntry,
   upsertUserMemoryEntry,
+  writeUserMemoryFromAgent,
   UserMemoryConflictError,
   UserMemoryStoreFullError,
 } from "@/lib/agent/longTermMemory.server";
@@ -326,6 +327,144 @@ describe("memory provenance and locks (M2.1)", () => {
       action: { action: "remove", category: "industry_preference", key: "avoid" },
     });
     expect(missing).toEqual({ applied: false, reason: "missing" });
+  });
+});
+
+describe("hot-path user_memory writes (M2.2 §4.5)", () => {
+  afterEach(async () => {
+    await clearUserMemoryEntries(userId);
+    await prisma.chatConversation.deleteMany({ where: { userId } });
+  });
+
+  it("upserts AI_EXTRACTED rows and returns exact pre-write state for undo", async () => {
+    const created = await writeUserMemoryFromAgent({
+      userId,
+      action: "upsert",
+      category: "career_goal",
+      key: "Target Cities",
+      content: " Shanghai remote ",
+      sourceConversationId: "conv-hot",
+    });
+    expect(created).toMatchObject({
+      status: "written",
+      saved: true,
+      created: true,
+      category: "career_goal",
+      key: "target_cities",
+      source: "AI_EXTRACTED",
+    });
+    let row = await prisma.userMemoryEntry.findUniqueOrThrow({
+      where: { userId_category_key: { userId, category: "career_goal", key: "target_cities" } },
+    });
+    expect(row.source).toBe("AI_EXTRACTED");
+    expect(row.sourceConversationId).toBe("conv-hot");
+
+    const updated = await writeUserMemoryFromAgent({
+      userId,
+      action: "upsert",
+      category: "career_goal",
+      key: "target_cities",
+      content: "Shanghai only",
+    });
+    expect(updated).toMatchObject({
+      status: "written",
+      created: false,
+      previousContent: row.content,
+      previousSource: "AI_EXTRACTED",
+    });
+
+    const deleted = await writeUserMemoryFromAgent({
+      userId,
+      action: "delete",
+      category: "career_goal",
+      key: "target_cities",
+    });
+    expect(deleted).toMatchObject({
+      status: "written",
+      saved: true,
+      deleted: true,
+      previousContent: "Shanghai only",
+      previousSource: "AI_EXTRACTED",
+    });
+    expect(await prisma.userMemoryEntry.count({ where: { userId } })).toBe(0);
+  });
+
+  it("preserves USER_MANUAL provenance on an approved protected overwrite", async () => {
+    await upsertUserMemoryEntry({
+      userId,
+      category: "collaboration_habit",
+      key: "reply_style",
+      content: "concise",
+    });
+    const locked = await writeUserMemoryFromAgent({
+      userId,
+      action: "upsert",
+      category: "collaboration_habit",
+      key: "reply_style",
+      content: "silent overwrite",
+    });
+    expect(locked).toMatchObject({ status: "locked", saved: false, source: "USER_MANUAL" });
+    expect(
+      (await prisma.userMemoryEntry.findUniqueOrThrow({
+        where: { userId_category_key: { userId, category: "collaboration_habit", key: "reply_style" } },
+      })).content,
+    ).toBe("concise");
+
+    const overwritten = await writeUserMemoryFromAgent({
+      userId,
+      action: "upsert",
+      category: "collaboration_habit",
+      key: "reply_style",
+      content: "very concise",
+      allowManualOverwrite: true,
+    });
+    expect(overwritten).toMatchObject({
+      status: "written",
+      source: "USER_MANUAL",
+      previousContent: "concise",
+      previousSource: "USER_MANUAL",
+    });
+    const row = await prisma.userMemoryEntry.findUniqueOrThrow({
+      where: { userId_category_key: { userId, category: "collaboration_habit", key: "reply_style" } },
+    });
+    expect(row.source).toBe("USER_MANUAL");
+    expect(row.content).toBe("very concise");
+  });
+
+  it("does not rewrite the current conversation's frozen managedMemoryBlock", async () => {
+    const conversation = await prisma.chatConversation.create({
+      data: { userId, messages: "[]" },
+    });
+    const frozen = await managedMemoryBlockForConversation(userId, conversation.id);
+    expect(frozen).toBe("");
+
+    await writeUserMemoryFromAgent({
+      userId,
+      action: "upsert",
+      category: "career_goal",
+      key: "cities",
+      content: "Shanghai",
+    });
+    expect(await managedMemoryBlockForConversation(userId, conversation.id)).toBe("");
+    expect(
+      (await prisma.chatConversation.findUniqueOrThrow({
+        where: { id: conversation.id },
+        select: { managedMemoryBlock: true },
+      })).managedMemoryBlock,
+    ).toBe("");
+  });
+
+  it("reuses deterministic red-line validation before writing", async () => {
+    await expect(
+      writeUserMemoryFromAgent({
+        userId,
+        action: "upsert",
+        category: "career_goal",
+        key: "secret",
+        content: "sk-abcdef123456",
+      }),
+    ).rejects.toThrow(/forbidden-content/);
+    expect(await prisma.userMemoryEntry.count({ where: { userId } })).toBe(0);
   });
 });
 

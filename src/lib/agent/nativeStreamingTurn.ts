@@ -31,6 +31,7 @@ import {
 } from "@/models/agent.model";
 import { createAccountRuntimeLanguageModel } from "./accountLanguageModel";
 import { ConversationRequestError } from "./conversationRequest";
+import { rememberConversationSummaryForkSnapshot } from "./conversationSummaryForkCache";
 import { isToolsUnsupportedError } from "./errors";
 import {
   AGENT_PROTOCOL_ERROR_CODES,
@@ -280,6 +281,7 @@ export async function runNativeStreamingTurn(
             unified: input.unified,
             forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
             pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
+            longTermMemoryEnabled: input.longTermMemoryEnabled,
             backgroundTasks: {
               connectionId,
               provider: resolvedProvider,
@@ -325,6 +327,22 @@ export async function runNativeStreamingTurn(
     freshNativeFull: input.freshNativeFull,
     agentRole: input.agentRole,
     request: input.request,
+  });
+
+  // §4.4 hot-prefix snapshot: remember the exact system, sorted tool schema
+  // and pre-cache-breakpoint messages for a near-term forked compaction. The
+  // snapshot is process-local only and is never written into the transcript.
+  rememberConversationSummaryForkSnapshot({
+    conversationId,
+    connectionId,
+    provider: resolvedProvider,
+    backendKind,
+    modelName,
+    system,
+    tools: rawTools,
+    modelMessages: built.modelMessages,
+    sourceMessages: messages,
+    nowMs: input.nowMs,
   });
 
   const anthropicRouted = isAnthropicRoutedModel({

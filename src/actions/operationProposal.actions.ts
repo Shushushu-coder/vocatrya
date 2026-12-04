@@ -270,6 +270,75 @@ export async function undoOptimisticAgentWriteAction(input: {
           data: { isActive: false, deletedAt: new Date() },
         });
         rollbackStatus = updated.count > 0 ? "ok" : "already_undone";
+      } else if (
+        undo.toolName === "user_memory" &&
+        undo.entityId &&
+        undo.category &&
+        undo.key &&
+        undo.content
+      ) {
+        const current = await tx.userMemoryEntry.findFirst({
+          where: { id: undo.entityId, userId: user.id },
+        });
+        if (undo.action === "delete") {
+          if (current) {
+            rollbackStatus = "conflict";
+            detail = "The memory entry changed after this write; undo was not applied.";
+          } else {
+            const slotConflict = await tx.userMemoryEntry.findFirst({
+              where: { userId: user.id, category: undo.category, key: undo.key },
+              select: { id: true },
+            });
+            if (slotConflict) {
+              rollbackStatus = "conflict";
+              detail = "The memory slot changed after this write; undo was not applied.";
+            } else {
+              await tx.userMemoryEntry.create({
+                data: {
+                  id: undo.entityId,
+                  userId: user.id,
+                  category: undo.category,
+                  key: undo.key,
+                  content: undo.previousContent ?? undo.content,
+                  source: undo.previousSource ?? undo.source ?? "AI_EXTRACTED",
+                },
+              });
+              rollbackStatus = "ok";
+            }
+          }
+        } else if (undo.created === true) {
+          if (!current) rollbackStatus = "already_undone";
+          else if (
+            current.category !== undo.category ||
+            current.key !== undo.key ||
+            current.content !== undo.content
+          ) {
+            rollbackStatus = "conflict";
+            detail = "The memory entry changed after this write; undo was not applied.";
+          } else {
+            await tx.userMemoryEntry.delete({ where: { id: current.id } });
+            rollbackStatus = "ok";
+          }
+        } else {
+          if (
+            !current ||
+            current.category !== undo.category ||
+            current.key !== undo.key ||
+            current.content !== undo.content
+          ) {
+            rollbackStatus = "conflict";
+            detail = "The memory entry changed after this write; undo was not applied.";
+          } else {
+            await tx.userMemoryEntry.update({
+              where: { id: current.id },
+              data: {
+                content: undo.previousContent ?? undo.content,
+                source: undo.previousSource ?? undo.source ?? current.source,
+              },
+            });
+            rollbackStatus = "ok";
+          }
+        }
       } else {
         throw new OperationProposalError("UNDO_NOT_AVAILABLE");
       }

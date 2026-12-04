@@ -2,6 +2,7 @@
 vi.mock("@/lib/db", () => ({ default: {} }));
 import {
   resetLongTermMemoryExtractionForTests,
+  runLongTermMemoryExtraction,
   scheduleLongTermMemoryExtraction,
   WEAK_SIGNAL_TURN_THRESHOLD,
   type MemoryExtractionConversation,
@@ -35,6 +36,19 @@ function rejection(reason?: string): unknown {
       {
         type: "tool-add_job",
         approval: { id: "ap-1", approved: false, ...(reason ? { reason } : {}) },
+      },
+    ],
+  };
+}
+
+function memoryWriteReceipt(output: Record<string, unknown> = { saved: true }): unknown {
+  return {
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-user_memory",
+        state: "output-available",
+        output,
       },
     ],
   };
@@ -378,5 +392,50 @@ describe("long-term memory extraction", () => {
     const op1 = ((executeText.mock.calls[0] as unknown[])[0] as Record<string, unknown>).operationId;
     const op2 = ((executeText.mock.calls[1] as unknown[])[0] as Record<string, unknown>).operationId;
     expect(op1).not.toBe(op2);
+  });
+
+  it("advances the cursor and short-circuits extraction when the interval already has a user_memory write", async () => {
+    const { deps, executeText, fixture } = makeDeps();
+    const messages: unknown[] = [...turn("记住我 preference"), memoryWriteReceipt()];
+    fixture.conversation = conversation(messages);
+
+    const first = await runLongTermMemoryExtraction(
+      { userId: "u1", conversationId: "mem-hot" },
+      deps,
+      true,
+    );
+    expect(first).toMatchObject({ status: "skipped", reason: "hot_path_memory_write" });
+    expect(executeText).not.toHaveBeenCalled();
+
+    // The mutex consumed the write interval: a later strong signal is extracted
+    // normally instead of being suppressed forever by the old receipt.
+    messages.push(...turn("我不要大厂"));
+    fixture.conversation = conversation(messages);
+    const second = await runLongTermMemoryExtraction(
+      { userId: "u1", conversationId: "mem-hot" },
+      deps,
+      true,
+    );
+    expect(second.status).toBe("committed");
+    expect(executeText).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat validation refusals or pending approvals as memory writes", async () => {
+    const { deps, executeText, fixture } = makeDeps();
+    fixture.conversation = conversation([
+      ...turn("我不要大厂"),
+      memoryWriteReceipt({ saved: false, status: "invalid" }),
+      {
+        role: "assistant",
+        parts: [{ type: "tool-user_memory", state: "approval-requested" }],
+      },
+    ]);
+    const result = await runLongTermMemoryExtraction(
+      { userId: "u1", conversationId: "mem-cold" },
+      deps,
+      true,
+    );
+    expect(result.status).toBe("committed");
+    expect(executeText).toHaveBeenCalledTimes(1);
   });
 });

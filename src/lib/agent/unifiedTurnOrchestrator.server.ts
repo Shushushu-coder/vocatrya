@@ -305,6 +305,8 @@ export async function unifiedChatResponse(input: {
   taskSession: TaskSessionContext | null;
   /** M3 settings switch (3C) — routed from the persisted agent preferences. */
   pastConversationsSearchEnabled?: boolean;
+  /** M2/§4.5 settings switch — routed from the persisted agent preferences. */
+  longTermMemoryEnabled?: boolean;
   /** Timestamp of the latest assistant activity before this turn (for TTL cold-start MC). */
   lastAssistantTimestampMs?: number | null;
 }) {
@@ -326,6 +328,7 @@ export async function unifiedChatResponse(input: {
     feishuTools,
     taskSession,
     pastConversationsSearchEnabled,
+    longTermMemoryEnabled,
   } = input;
 
   const locale = normalizeLocale(req.cookies?.get?.(LOCALE_COOKIE_NAME)?.value);
@@ -1056,6 +1059,7 @@ export async function unifiedChatResponse(input: {
               forceTodayPlanSuggestOnly: isStep2,
               messageMetadata: stepMetadata,
               pastConversationsSearchEnabled,
+              longTermMemoryEnabled,
             });
 
             stepContextSize = result.contextSize;

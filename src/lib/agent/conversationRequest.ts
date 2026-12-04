@@ -254,6 +254,9 @@ const APPROVAL_BOUND_TOOL_RECEIPTS = new Set([
   "today_plan",
   // Interview writes execute only inside their own admitted approval turn.
   "interview_write",
+  // USER_MANUAL memory overwrites/deletes execute only inside their own
+  // admitted approval turn; non-manual rules-mode upserts never reach here.
+  "user_memory",
   // EXT-NOTION writes execute only inside their own admitted approval.
   "notion_create_page",
   "notion_append_content",
@@ -584,7 +587,10 @@ export async function checkpointConversationTool<T>(request: ConversationRequest
     // not inherit the earlier approval.
     if (request.operation === "approval" && APPROVAL_BOUND_TOOL_RECEIPTS.has(receipt.toolName) && !admittedApprovalToolCallIds(request).includes(receipt.toolCallId)) return fail("CONVERSATION_TURN_CONFLICT");
     const rawOutput = await mutate(tx);
-    const undo = request.permissionMode === "rules" && isLowRiskOptimisticWriteInput(receipt.toolName, receipt.input, "rules")
+    const undo = (
+      receipt.toolName === "user_memory" ||
+      (request.permissionMode === "rules" && isLowRiskOptimisticWriteInput(receipt.toolName, receipt.input, "rules"))
+    )
       ? optimisticUndoMetaOf(receipt.toolName, receipt.input, rawOutput)
       : null;
     const output = undo && rawOutput && typeof rawOutput === "object" && !Array.isArray(rawOutput)
