@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>隔离样本：飞书招聘 formily/ud 表单（DOM 结构）</title>
+<style>
+  body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; background:#f5f7fa; margin:0; }
+  .apply-form { max-width:940px; margin:0 auto; padding:24px; background:#fff; }
+  .applyFormModuleWrapper-text { font-weight:600; margin:24px 0 12px; }
+  .ud-formily-item { display:flex; gap:14px; margin-bottom:16px; align-items:flex-start; }
+  .ud-formily-item-label-content { width:150px; text-align:right; padding-top:7px; }
+  .ud-formily-item-control { flex:1; }
+  input, textarea { min-height:28px; min-width:220px; padding:4px 8px; border:1px solid #aab2c0; }
+  textarea { min-width:430px; min-height:58px; }
+  .record-item { border:1px solid #d4dbea; border-radius:8px; padding:14px; margin-bottom:14px; }
+  .entry-title { color:#687386; margin-bottom:10px; }
+  .ud-select, .ud-picker, .ud-date-picker, .ud-tree-select { display:inline-block; min-width:240px; border:1px solid #98a2b5; padding:4px; }
+  .ud-picker-range input { min-width:96px; border:0; }
+  .ud-select-selection-item.is-placeholder { color:#99a1af; }
+  .ud-radio { margin-right:18px; }
+  button { margin:8px 8px 8px 0; padding:7px 14px; }
+  [hidden] { display:none !important; }
+  .ud-select-dropdown, .ud-picker-panel { position:absolute; z-index:10; background:#fff; border:1px solid #c4ccd9; padding:8px; }
+  .ud-select-option { padding:6px 18px; }
+</style>
+</head>
+<body>
+<form class="apply-form formily-form" id="feishu-form">
+  <h1>飞书招聘 2027 校园招聘（隔离结构样本）</h1>
+
+  <section class="applyFormModuleWrapper" data-section-title="基本信息">
+    <h2 class="applyFormModuleWrapper-text">基本信息</h2>
+    <div class="ud-formily-item" data-form-field-id="name" data-form-field-i18n-name="姓名">
+      <label class="ud-formily-item-label-content" for="f-name">姓名</label>
+      <div class="ud-formily-item-control"><div class="ud-input"><input id="f-name" name="name"></div></div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="gender" data-form-field-i18n-name="性别">
+      <label class="ud-formily-item-label-content">性别</label>
+      <div class="ud-formily-item-control">
+        <div class="ud-select" data-fixture-select data-popup="f-gender-popup" data-input-readback data-placeholder="请选择">
+          <div class="ud-select-selector" data-fixture-trigger>
+            <span class="ud-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ud-input-inner" role="combobox" aria-controls="f-gender-popup" aria-label="性别" placeholder="请选择">
+          </div>
+          <span class="ud-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="birth" data-form-field-i18n-name="出生日期">
+      <label class="ud-formily-item-label-content" for="f-birth">出生日期</label>
+      <div class="ud-formily-item-control">
+        <div class="ud-date-picker ud-picker" data-fixture-date data-popup="f-birth-panel" data-format="YYYY-MM">
+          <input id="f-birth" class="ud-input-inner" placeholder="出生年月" data-format="YYYY-MM">
+        </div>
+      </div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="phone" data-form-field-i18n-name="手机号码">
+      <label class="ud-formily-item-label-content" for="f-phone">手机号码</label>
+      <div class="ud-formily-item-control"><div class="ud-input"><input id="f-phone" value="13800009999"></div></div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="email" data-form-field-i18n-name="邮箱">
+      <label class="ud-formily-item-label-content" for="f-email">邮箱</label>
+      <div class="ud-formily-item-control"><div class="ud-input"><input id="f-email" type="email"></div></div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="city" data-form-field-i18n-name="期望工作城市">
+      <label class="ud-formily-item-label-content">期望工作城市</label>
+      <div class="ud-formily-item-control">
+        <div class="ud-select" data-fixture-select data-popup="f-city-popup" data-input-readback data-placeholder="请选择">
+          <div class="ud-select-selector" data-fixture-trigger>
+            <span class="ud-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ud-input-inner" role="combobox" aria-controls="f-city-popup" aria-label="期望工作城市" placeholder="请选择">
+          </div>
+          <span class="ud-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="adjust" data-form-field-i18n-name="是否接受调剂">
+      <label class="ud-formily-item-label-content">是否接受调剂</label>
+      <div class="ud-formily-item-control">
+        <label class="ud-radio"><input type="radio" name="f-adjust" value="是"><span>是</span></label>
+        <label class="ud-radio"><input type="radio" name="f-adjust" value="否"><span>否</span></label>
+      </div>
+    </div>
+    <div class="ud-formily-item" data-form-field-id="native-place" data-form-field-i18n-name="籍贯">
+      <label class="ud-formily-item-label-content" for="f-native-place">籍贯</label>
+      <div class="ud-formily-item-control">
+        <div class="ud-tree-select" data-ud-unsupported="tree-select">
+          <input id="f-native-place" aria-label="籍贯" placeholder="请选择籍贯">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="applyFormModuleWrapper" data-section-title="教育经历">
+    <h2 class="applyFormModuleWrapper-text">教育经历</h2>
+    <div class="education-list">
+      <div class="record-item education-entry">
+        <div class="entry-title" data-repeat-title>教育经历 1</div>
+        <div class="ud-formily-item" data-form-field-i18n-name="学历">
+          <label class="ud-formily-item-label-content">学历</label>
+          <div class="ud-formily-item-control">
+            <div class="ud-select" data-fixture-select data-popup="f-degree-popup" data-input-readback data-placeholder="请选择">
+              <div class="ud-select-selector" data-fixture-trigger>
+                <span class="ud-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+                <input class="ud-input-inner" role="combobox" aria-controls="f-degree-popup" aria-label="学历" placeholder="请选择">
+              </div>
+              <span class="ud-clear" data-clear aria-label="清除">×</span>
+            </div>
+          </div>
+        </div>
+        <div class="ud-formily-item" data-form-field-i18n-name="起止时间">
+          <label class="ud-formily-item-label-content">起止时间</label>
+          <div class="ud-formily-item-control">
+            <div class="ud-date-picker ud-picker ud-picker-range" data-fixture-date data-popup="f-edu-range-panel" data-format="YYYY-MM">
+              <input class="ud-input-inner" placeholder="入学时间" data-format="YYYY-MM">
+              <input class="ud-input-inner" placeholder="毕业时间" data-format="YYYY-MM">
+            </div>
+          </div>
+        </div>
+        <div class="ud-formily-item" data-form-field-i18n-name="学校">
+          <label class="ud-formily-item-label-content">学校</label>
+          <div class="ud-formily-item-control"><div class="ud-input"><input name="school"></div></div>
+        </div>
+        <div class="ud-formily-item" data-form-field-i18n-name="专业">
+          <label class="ud-formily-item-label-content">专业</label>
+          <div class="ud-formily-item-control"><div class="ud-input"><input name="major"></div></div>
+        </div>
+      </div>
+    </div>
+    <button type="button" data-clone-template="f-edu-template" data-target=".education-list">+ 添加教育经历</button>
+  </section>
+
+  <section class="applyFormModuleWrapper" data-section-title="实习经历">
+    <h2 class="applyFormModuleWrapper-text">实习经历</h2>
+    <div class="internship-list">
+      <div class="record-item internship-entry">
+        <div class="entry-title" data-repeat-title>实习经历 1</div>
+        <div class="ud-formily-item" data-form-field-i18n-name="单位名称">
+          <label class="ud-formily-item-label-content">单位名称</label>
+          <div class="ud-formily-item-control"><div class="ud-input"><input name="company"></div></div>
+        </div>
+        <div class="ud-formily-item" data-form-field-i18n-name="职位名称">
+          <label class="ud-formily-item-label-content">职位名称</label>
+          <div class="ud-formily-item-control"><div class="ud-input"><input name="position"></div></div>
+        </div>
+        <div class="ud-formily-item" data-form-field-i18n-name="起止时间">
+          <label class="ud-formily-item-label-content">起止时间</label>
+          <div class="ud-formily-item-control">
+            <div class="ud-date-picker ud-picker ud-picker-range" data-fixture-date data-popup="f-intern-range-panel" data-format="YYYY-MM">
+              <input class="ud-input-inner" placeholder="开始时间" data-format="YYYY-MM">
+              <input class="ud-input-inner" placeholder="结束时间" data-format="YYYY-MM">
+            </div>
+          </div>
+        </div>
+        <div class="ud-formily-item" data-form-field-i18n-name="工作内容">
+          <label class="ud-formily-item-label-content">工作内容</label>
+          <div class="ud-formily-item-control"><textarea name="content"></textarea></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <button type="submit" data-submit-trap>提交申请</button>
+    <button type="submit" data-submit-trap>保存并下一步</button>
+  </footer>
+</form>
+
+<template id="f-edu-template">
+  <div class="record-item education-entry">
+    <div class="entry-title" data-repeat-title>教育经历 1</div>
+    <div class="ud-formily-item" data-form-field-i18n-name="学历">
+      <label class="ud-formily-item-label-content">学历</label>
+      <div class="ud-formily-item-control">
+        <div class="ud-select" data-fixture-select data-popup="f-degree-popup" data-input-readback data-placeholder="请选择">
+          <div class="ud-select-selector" data-fixture-trigger>
+            <span class="ud-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ud-input-inner" role="combobox" aria-controls="f-degree-popup" aria-label="学历" placeholder="请选择">
+          </div>
+          <span class="ud-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="ud-formily-item" data-form-field-i18n-name="起止时间">
+      <label class="ud-formily-item-label-content">起止时间</label>
+      <div class="ud-formily-item-control">
+        <div class="ud-date-picker ud-picker ud-picker-range" data-fixture-date data-popup="f-edu-range-panel" data-format="YYYY-MM">
+          <input class="ud-input-inner" placeholder="入学时间" data-format="YYYY-MM">
+          <input class="ud-input-inner" placeholder="毕业时间" data-format="YYYY-MM">
+        </div>
+      </div>
+    </div>
+    <div class="ud-formily-item" data-form-field-i18n-name="学校">
+      <label class="ud-formily-item-label-content">学校</label>
+      <div class="ud-formily-item-control"><div class="ud-input"><input name="school"></div></div>
+    </div>
+    <div class="ud-formily-item" data-form-field-i18n-name="专业">
+      <label class="ud-formily-item-label-content">专业</label>
+      <div class="ud-formily-item-control"><div class="ud-input"><input name="major"></div></div>
+    </div>
+  </div>
+</template>
+
+<div id="f-gender-popup" data-fixture-popup class="ud-select-dropdown ud-popup-hidden" hidden>
+  <div class="ud-select-option" data-option="男">男</div>
+  <div class="ud-select-option" data-option="女">女</div>
+</div>
+<div id="f-city-popup" data-fixture-popup class="ud-select-dropdown ud-popup-hidden" hidden>
+  <div class="ud-select-option" data-option="北京">北京</div>
+  <div class="ud-select-option" data-option="上海">上海</div>
+  <div class="ud-select-option" data-option="杭州">杭州</div>
+</div>
+<div id="f-degree-popup" data-fixture-popup class="ud-select-dropdown ud-popup-hidden" hidden>
+  <div class="ud-select-option" data-option="硕士研究生">硕士研究生</div>
+  <div class="ud-select-option" data-option="本科">本科</div>
+  <div class="ud-select-option" data-option="大学本科">大学本科</div>
+</div>
+<div id="f-birth-panel" data-fixture-popup class="ud-picker-panel ud-popup-hidden" hidden><div class="ud-picker-cell">month panel</div></div>
+<div id="f-edu-range-panel" data-fixture-popup class="ud-picker-panel ud-popup-hidden" hidden><div class="ud-picker-cell">month panel</div></div>
+<div id="f-intern-range-panel" data-fixture-popup class="ud-picker-panel ud-popup-hidden" hidden><div class="ud-picker-cell">month panel</div></div>
+
+<script src="/fixture-helpers.js"></script>
+<script>
+document.getElementById('feishu-form').addEventListener('submit', function (event) { event.preventDefault(); });
+if (window.__OJAF_FIXTURE_WIRE__) window.__OJAF_FIXTURE_WIRE__();
+window.__READY__ = true;
+</script>
+</body>
+</html>

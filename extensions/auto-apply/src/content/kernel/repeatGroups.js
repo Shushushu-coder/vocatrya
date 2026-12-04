@@ -127,8 +127,8 @@ import { appState } from "../state.js";
       }
     }
 
-    // 单块回退：无孪生兄弟时复用最外层重复块容器，
-    // 保证同一块内的字段绑定到同一条资料记录。
+    // 单块回退：无孪生兄弟时复用最近的语义化重复块容器，
+    // 保证同一块内的字段绑定到同一条资料记录，同时避免吞并整个表单/分区。
     const fallbackRoot = findRepeatItemRoot(element);
     if (fallbackRoot && getRepeatItemSignature(fallbackRoot).size >= 2) {
       return fallbackRoot;
@@ -158,6 +158,39 @@ import { appState } from "../state.js";
   }
 
 
+  export function hasRepeatItemSemanticSignature(root) {
+    const signature = getRepeatItemSignature(root);
+    if (!signature?.size) {
+      return false;
+    }
+
+    let domainHints = 0;
+    let dateHints = 0;
+    for (const key of signature) {
+      if (/学校|院校|专业|学历|学位|公司|单位|部门|职位|岗位|工作内容|离职|项目名称|项目内容|本人职责|证书|技能|语言|奖惩|奖励|关系|亲属|家庭成员/.test(key)) {
+        domainHints += 1;
+      }
+      if (/开始时间|结束时间|入学时间|毕业时间|起止时间|时间|日期/.test(key)) {
+        dateHints += 1;
+      }
+    }
+
+    // 普通“基本信息”分区内也有多个输入和日期，但它不是可重复资料块。
+    // 只有出现教育/实习/项目/证书/家庭等领域标签，并通常伴随时间端点时，
+    // 通用单块回退才把容器视为重复块。
+    return domainHints >= 2 || (domainHints >= 1 && dateHints >= 1);
+  }
+
+
+  function hasNestedRepeatSemanticRoot(root) {
+    const descendants = Array.from(root?.querySelectorAll?.("div,section,article,li,fieldset") || []).slice(0, 240);
+    return descendants.some((child) =>
+      isRepeatItemRootCandidateCached(child) &&
+      hasRepeatItemSemanticSignature(child)
+    );
+  }
+
+
   export function findRepeatItemRoot(element) {
     if (!element) {
       return null;
@@ -179,7 +212,12 @@ import { appState } from "../state.js";
       }
 
       const text = getTextWithoutControls(current);
-      if (isRepeatItemRootCandidate(current)) {
+      if (
+        !best &&
+        isRepeatItemRootCandidate(current) &&
+        hasRepeatItemSemanticSignature(current) &&
+        !hasNestedRepeatSemanticRoot(current)
+      ) {
         best = current;
       }
       if (/家庭|社会关系|亲属/.test(text) && isRepeatItemRootCandidate(current)) {

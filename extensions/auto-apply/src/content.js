@@ -685,7 +685,7 @@
       containerSelector: ".ud-formily-item,[class*='applyFormModuleWrapper'],[class*='form-item'],[class*='field']",
       labelSelector: ".ud-formily-item-label-content,label,[class*='label'],[data-form-field-i18n-name]",
       sectionSelector: ".applyFormModuleWrapper-text,[class*='module-title'],[class*='section-title'],h2,h3,h4",
-      repeatItemSelector: "[class*='applyFormModuleWrapper'],[class*='list-item'],[class*='record-item'],[class*='card-item']",
+      repeatItemSelector: "[class*='list-item'],[class*='record-item'],[class*='card-item']",
       saveLabels: ["保存", "确定", "下一步", "完成"],
       editLabels: ["编辑", "修改", "完善"],
       writerHints: ["ud", "antd"]
@@ -1317,6 +1317,29 @@
     const text = getTextWithoutControls(root);
     return Boolean(text && text.length <= 2600);
   }
+  function hasRepeatItemSemanticSignature(root) {
+    const signature = getRepeatItemSignature(root);
+    if (!signature?.size) {
+      return false;
+    }
+    let domainHints = 0;
+    let dateHints = 0;
+    for (const key of signature) {
+      if (/学校|院校|专业|学历|学位|公司|单位|部门|职位|岗位|工作内容|离职|项目名称|项目内容|本人职责|证书|技能|语言|奖惩|奖励|关系|亲属|家庭成员/.test(key)) {
+        domainHints += 1;
+      }
+      if (/开始时间|结束时间|入学时间|毕业时间|起止时间|时间|日期/.test(key)) {
+        dateHints += 1;
+      }
+    }
+    return domainHints >= 2 || domainHints >= 1 && dateHints >= 1;
+  }
+  function hasNestedRepeatSemanticRoot(root) {
+    const descendants = Array.from(root?.querySelectorAll?.("div,section,article,li,fieldset") || []).slice(0, 240);
+    return descendants.some(
+      (child) => isRepeatItemRootCandidateCached(child) && hasRepeatItemSemanticSignature(child)
+    );
+  }
   function findRepeatItemRoot(element) {
     if (!element) {
       return null;
@@ -1335,7 +1358,7 @@
         break;
       }
       const text = getTextWithoutControls(current);
-      if (isRepeatItemRootCandidate(current)) {
+      if (!best && isRepeatItemRootCandidate(current) && hasRepeatItemSemanticSignature(current) && !hasNestedRepeatSemanticRoot(current)) {
         best = current;
       }
       if (/家庭|社会关系|亲属/.test(text) && isRepeatItemRootCandidate(current)) {
@@ -2012,9 +2035,31 @@
   function findFieldContainer(element) {
     const adapterSelectors = getAdapterSelectors();
     if (adapterSelectors.containerSelector) {
-      const container = element.closest(adapterSelectors.containerSelector);
-      if (container) {
-        return container;
+      const matches = [];
+      let current2 = element;
+      for (let depth = 0; current2 && depth < 8; depth += 1, current2 = current2.parentElement) {
+        if (!(current2 instanceof Element)) {
+          continue;
+        }
+        if (current2.matches(adapterSelectors.containerSelector)) {
+          matches.push(current2);
+        }
+      }
+      const primaryLabelSelector = String(adapterSelectors.labelSelector || "").split(",")[0]?.trim();
+      if (primaryLabelSelector) {
+        const labeled = matches.find((candidate) => {
+          try {
+            return Boolean(candidate.querySelector(primaryLabelSelector));
+          } catch {
+            return false;
+          }
+        });
+        if (labeled) {
+          return labeled;
+        }
+      }
+      if (matches[0]) {
+        return matches[0];
       }
     }
     let current = element.parentElement;
@@ -2326,7 +2371,28 @@
       return "";
     }
     try {
-      const labels = Array.from(container.querySelectorAll(labelSelector)).slice(0, 4).map((label) => getElementText(label)).filter(Boolean);
+      const primaryLabelSelector = String(labelSelector).split(",")[0]?.trim();
+      let nodes = [];
+      if (primaryLabelSelector) {
+        try {
+          nodes = Array.from(container.querySelectorAll(primaryLabelSelector));
+        } catch {
+          nodes = [];
+        }
+      }
+      if (!nodes.length) {
+        nodes = Array.from(container.querySelectorAll(labelSelector));
+      }
+      const labels = [];
+      for (const label of nodes.slice(0, 8)) {
+        const text = getElementText(label);
+        if (text && !labels.includes(text)) {
+          labels.push(text);
+        }
+        if (labels.length >= 4) {
+          break;
+        }
+      }
       return normalizeText(labels.join(" | "), 160);
     } catch {
       return "";
@@ -5963,10 +6029,11 @@
     },
     readback(element, detected) {
       const host = detected?.host || element?.closest?.(".ant-select,.ant-picker") || element;
-      return normalizeText(
+      const text = normalizeText(
         host.querySelector?.(".ant-select-selection-item")?.textContent || element?.value || "",
         120
       );
+      return /^(请选择|please select)$/i.test(text) ? "" : text;
     },
     validate(element) {
       const error = getFieldValidationError(element);
@@ -6068,28 +6135,67 @@
     }
     return { ok: true };
   }
+  function resolveFrameworkDateFormat(element, host, spec) {
+    const explicit = [element?.getAttribute?.("data-format"), host?.getAttribute?.("data-format")].map((value) => normalizeText(value, 20).toUpperCase()).find((value) => ["YYYY-MM-DD", "YYYY-MM", "YYYY"].includes(value));
+    if (explicit) {
+      return explicit;
+    }
+    const classText = `${element?.className || ""} ${host?.className || ""}`;
+    if (/--month(?:range)?\b|monthrange|month-picker|picker-month/i.test(classText)) {
+      return "YYYY-MM";
+    }
+    if (/--year\b|year-picker|picker-year/i.test(classText)) {
+      return "YYYY";
+    }
+    const panel = spec?.panelSelector ? Array.from(document.querySelectorAll(spec.panelSelector)).filter(isVisible).pop() : null;
+    const panelClass = String(panel?.className || "");
+    if (panel?.querySelector?.(".el-month-table,[class*='month-table'],[class*='month-panel']") || /month-panel|monthrange/i.test(panelClass)) {
+      return "YYYY-MM";
+    }
+    if (panel?.querySelector?.(".el-year-table,[class*='year-table'],[class*='year-panel']") || /year-panel/i.test(panelClass)) {
+      return "YYYY";
+    }
+    const placeholder = normalizeText(element?.getAttribute?.("placeholder") || "", 60);
+    if (/年月|月份|month/i.test(placeholder) && !/日期|日\b|day/i.test(placeholder)) {
+      return "YYYY-MM";
+    }
+    return spec?.dateFormat || "YYYY-MM-DD";
+  }
   async function fillFrameworkDateInput(element, host, value, field, candidate, spec) {
     const parts = parseProfileDateParts(value);
     if (!parts.year && !parts.special) {
       return { ok: false, reason: `无法解析资料日期「${normalizeText(value, 60)}」` };
     }
     const input = (element instanceof HTMLInputElement ? element : null) || host?.querySelector?.("input") || null;
-    const format = spec?.dateFormat || "YYYY-MM-DD";
+    const rangeInputs = host ? Array.from(host.querySelectorAll?.("input") || []) : [];
+    const isRangeInput = rangeInputs.length >= 2 || /daterange|monthrange|timerange|picker-range|range-picker/i.test(String(host?.className || ""));
+    const ownRangeOpen = isRangeInput && spec?.panelSelector && Boolean(Array.from(document.querySelectorAll(spec.panelSelector)).filter(isVisible).length);
+    let format = spec?.dateFormat || "YYYY-MM-DD";
+    if (input) {
+      if (!ownRangeOpen) {
+        closeOverlaysViaOutsideClick();
+        await sleep(60);
+      }
+      input.focus();
+      clickActionElement(input);
+      await sleep(80);
+      format = resolveFrameworkDateFormat(input, host, spec);
+    }
     const formatted = parts.special === "present" ? normalizeDateValue(value) : formatDatePartsForPicker(parts, format);
     if (!formatted) {
       const need = format === "YYYY-MM-DD" ? "完整日期" : format === "YYYY-MM" ? "年月" : "年份";
       return { ok: false, reason: `控件需要${need}格式，资料值「${normalizeText(value, 60)}」精度不足，未擅自补造` };
     }
     if (input) {
-      closeOverlaysViaOutsideClick();
-      await sleep(60);
-      input.focus();
       setNativeValue(input, formatted);
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       await sleep(200);
-      closeActiveOverlay();
-      await sleep(80);
+      const rangeComplete = !isRangeInput || rangeInputs.every((rangeInput) => normalizeText(rangeInput.value || "", 80));
+      if (rangeComplete) {
+        closeActiveOverlay();
+        await sleep(80);
+      }
       const shown = normalizeText(input.value || "", 80);
       if (shown && (datesDisplayEquivalent(shown, formatted, format) || shown === formatted)) {
         const error = getFieldValidationError(element);
@@ -6243,10 +6349,12 @@
       return fillFrameworkDropdown(element, host, value, field, candidate, SELECT_SPEC2);
     },
     readback(element, detected) {
+      if (detected?.kind === "date" && element instanceof HTMLInputElement) {
+        return normalizeText(element.value || "", 120);
+      }
       const host = detected?.host || element?.closest?.(".el-select,.el-date-editor,.el-cascader") || element;
       const spec = detected?.kind === "cascader" ? CASCADER_SPEC2 : SELECT_SPEC2;
-      const text = readFrameworkSelected(host, spec);
-      return text || getElementText(host);
+      return readFrameworkSelected(host, spec);
     },
     validate(element) {
       const error = getFieldValidationError(element);
@@ -6344,6 +6452,10 @@
       if (!element || typeof element.closest !== "function") {
         return null;
       }
+      const unsupportedTree = element.closest(".ud-tree-select,[class*='ud-tree-select'],[class*='ud-select-tree']");
+      if (unsupportedTree) {
+        return { host: unsupportedTree, kind: "unsupported" };
+      }
       const cascader = element.closest(".ud-cascader,[class*='ud-cascader']");
       if (cascader) {
         return { host: cascader, kind: "cascader" };
@@ -6352,7 +6464,20 @@
       if (picker) {
         return { host: picker, kind: "date" };
       }
-      const select = element.closest(".ud-select,[class*='ud-select']");
+      const selectCandidates = [];
+      const closestSelect = element.closest(".ud-select,[class*='ud-select']");
+      if (closestSelect) {
+        selectCandidates.push(closestSelect);
+      }
+      let current = element;
+      for (let depth = 0; current && depth < 6; depth += 1, current = current.parentElement) {
+        if (current instanceof Element && current.matches(".ud-select,[class*='ud-select']")) {
+          selectCandidates.push(current);
+        }
+      }
+      const select = selectCandidates.find(
+        (candidate) => candidate.matches(".ud-select") || !/selector|trigger|input|clear/i.test(String(candidate.className || ""))
+      ) || selectCandidates[0];
       if (select) {
         return { host: select, kind: "select" };
       }
@@ -6369,6 +6494,9 @@
     async write(element, value, field, candidate, detected) {
       const kind = detected?.kind || "select";
       const host = detected?.host || element;
+      if (kind === "unsupported") {
+        return { ok: false, reason: "ud tree-select 结构暂不支持，未写入，需人工填写" };
+      }
       if (kind === "date") {
         return fillFrameworkDateInput(element, host, value, field, candidate, DATE_SPEC4);
       }
@@ -6378,10 +6506,12 @@
       return fillFrameworkDropdown(element, host, value, field, candidate, SELECT_SPEC4);
     },
     readback(element, detected) {
+      if (detected?.kind === "date" && element instanceof HTMLInputElement) {
+        return normalizeText(element.value || "", 120);
+      }
       const host = detected?.host || element?.closest?.(UD_HOST_SELECTOR) || element;
       const spec = detected?.kind === "cascader" ? CASCADER_SPEC4 : SELECT_SPEC4;
-      const text = readFrameworkSelected(host, spec);
-      return text || getElementText(host);
+      return readFrameworkSelected(host, spec);
     },
     validate(element) {
       const error = getFieldValidationError(element);
@@ -6553,6 +6683,20 @@
     }
     return false;
   }
+  function clearFrameworkInputValue(entry, writer) {
+    const host = entry.host || entry.element;
+    const input = (entry.element instanceof HTMLInputElement ? entry.element : null) || host?.querySelector?.("input") || null;
+    if (!input) {
+      return false;
+    }
+    input.focus();
+    setNativeValue(input, "");
+    const readback = normalizeText(
+      writer?.readback?.(entry.element, { host: entry.host, kind: entry.detectedKind }) || "",
+      160
+    );
+    return !readback;
+  }
   async function restoreJournalEntry(entry) {
     const element = entry.element;
     if (!element || !(element instanceof Element) || !element.isConnected) {
@@ -6619,6 +6763,9 @@
           if (clickClearControl(entry)) {
             return { restored: true };
           }
+          if (clearFrameworkInputValue(entry, writer)) {
+            return { restored: true };
+          }
           const res = await writer.write(element, "", null, null, {
             host: entry.host,
             kind: entry.detectedKind
@@ -6666,6 +6813,16 @@
     }
     if (title) {
       element.setAttribute("title", title);
+    }
+  }
+  function clearElementMark(element) {
+    if (!element) {
+      return;
+    }
+    element.removeAttribute(MARK_ATTR);
+    const host = getFrameworkHiddenControlHost(element);
+    if (host && host !== element) {
+      host.removeAttribute(MARK_ATTR);
     }
   }
   function clearMarks() {
@@ -6843,7 +7000,7 @@
       results.push(result);
       if (element) resultByElement.set(element, result);
     }
-    const expandResult = await runAdapterFillExpansion(plan, runId, journal);
+    const expandResult = options.allowExpansion === false ? { results: [], filled: 0, created: 0, notes: [], elements: /* @__PURE__ */ new Set() } : await runAdapterFillExpansion(plan, runId, journal);
     for (const extraResult of expandResult.results) {
       results.push(extraResult);
     }
@@ -7210,7 +7367,7 @@
     const result = await undoAutofillJournal(journal, options);
     for (const entry of journal.entries) {
       if (entry.undone && entry.element?.isConnected) {
-        markElement(entry.element, "uncertain", `已撤销自动填写: ${entry.label || entry.fieldId || entry.candidateId}`);
+        clearElementMark(entry.element);
       }
     }
     if (appState.profilePanelVisible) {
@@ -7312,11 +7469,21 @@
       preview: buildAutofillPreview(pending.plan, pending.autoFillIds)
     };
   }
-  async function confirmAutofillPreview() {
+  async function confirmAutofillPreview(options = {}) {
     const pending = appState.pendingAutofill;
     if (!pending?.plan || !(pending.autoFillIds instanceof Set) || pending.autoFillIds.size === 0) {
       appState.pendingAutofill = null;
       return { ok: false, reason: "no pending preview" };
+    }
+    const hasExplicitSelection = Array.isArray(options.selectedCandidateIds);
+    let confirmedIds = pending.autoFillIds;
+    if (hasExplicitSelection) {
+      confirmedIds = new Set(
+        options.selectedCandidateIds.map((id) => String(id || "")).filter((id) => id && pending.autoFillIds.has(id))
+      );
+      if (!confirmedIds.size) {
+        return { ok: false, reason: "empty selected candidates" };
+      }
     }
     appState.pendingAutofill = null;
     const runId = startAutofillRun("确认填写");
@@ -7324,7 +7491,10 @@
       return { ok: false, reason: "busy" };
     }
     try {
-      const fillResult = await applyAutofillPlan(pending.plan, pending.autoFillIds, { runId });
+      const fillResult = await applyAutofillPlan(pending.plan, confirmedIds, {
+        runId,
+        allowExpansion: !hasExplicitSelection
+      });
       if (!fillResult?.ok) {
         return fillResult || { ok: false, reason: "fill failed" };
       }
@@ -7460,7 +7630,9 @@
         return runAutofillPreview();
       }
       if (message.type === "OJAF_CONFIRM_AUTOFILL") {
-        return confirmAutofillPreview();
+        return confirmAutofillPreview({
+          selectedCandidateIds: message.selectedCandidateIds || message.candidateIds
+        });
       }
       if (message.type === "OJAF_UNDO_AUTOFILL") {
         return undoAutofill({ runId: message.runId, fieldIds: message.fieldIds });

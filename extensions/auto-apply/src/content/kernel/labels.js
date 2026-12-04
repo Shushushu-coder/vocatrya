@@ -108,9 +108,34 @@ import { compactText, getElementText, getTextWithoutControls, isVisible, normali
   export function findFieldContainer(element) {
     const adapterSelectors = getAdapterSelectors();
     if (adapterSelectors.containerSelector) {
-      const container = element.closest(adapterSelectors.containerSelector);
-      if (container) {
-        return container;
+      const matches = [];
+      let current = element;
+      for (let depth = 0; current && depth < 8; depth += 1, current = current.parentElement) {
+        if (!(current instanceof Element)) {
+          continue;
+        }
+        if (current.matches(adapterSelectors.containerSelector)) {
+          matches.push(current);
+        }
+      }
+
+      // 宽泛的 [class*='form-item'] 也会命中 .ant-form-item-control 这类控制层。
+      // 优先使用包含适配器主标签节点的祖先，避免把控制层误认为完整字段容器。
+      const primaryLabelSelector = String(adapterSelectors.labelSelector || "").split(",")[0]?.trim();
+      if (primaryLabelSelector) {
+        const labeled = matches.find((candidate) => {
+          try {
+            return Boolean(candidate.querySelector(primaryLabelSelector));
+          } catch {
+            return false;
+          }
+        });
+        if (labeled) {
+          return labeled;
+        }
+      }
+      if (matches[0]) {
+        return matches[0];
       }
     }
 
@@ -529,10 +554,28 @@ import { compactText, getElementText, getTextWithoutControls, isVisible, normali
     }
 
     try {
-      const labels = Array.from(container.querySelectorAll(labelSelector))
-        .slice(0, 4)
-        .map((label) => getElementText(label))
-        .filter(Boolean);
+      const primaryLabelSelector = String(labelSelector).split(",")[0]?.trim();
+      let nodes = [];
+      if (primaryLabelSelector) {
+        try {
+          nodes = Array.from(container.querySelectorAll(primaryLabelSelector));
+        } catch {
+          nodes = [];
+        }
+      }
+      if (!nodes.length) {
+        nodes = Array.from(container.querySelectorAll(labelSelector));
+      }
+      const labels = [];
+      for (const label of nodes.slice(0, 8)) {
+        const text = getElementText(label);
+        if (text && !labels.includes(text)) {
+          labels.push(text);
+        }
+        if (labels.length >= 4) {
+          break;
+        }
+      }
       return normalizeText(labels.join(" | "), 160);
     } catch {
       return "";

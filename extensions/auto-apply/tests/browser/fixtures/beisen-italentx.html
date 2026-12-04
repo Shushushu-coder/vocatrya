@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>隔离样本：北森 iTalentX 混合表单（DOM 结构）</title>
+<style>
+  body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; background:#f3f5f8; margin:0; }
+  .resume-form { max-width:940px; margin:0 auto; padding:24px; background:#fff; }
+  .section-title, .el-card__header { font-weight:600; margin:24px 0 12px; }
+  .el-form-item, .ant-form-item { display:flex; gap:14px; margin-bottom:16px; align-items:flex-start; }
+  .el-form-item__label, .ant-form-item-label { width:150px; text-align:right; padding-top:7px; }
+  .el-form-item__content, .ant-form-item-control { flex:1; }
+  input, textarea { min-height:28px; min-width:220px; padding:4px 8px; border:1px solid #aeb6c6; }
+  textarea { min-width:430px; min-height:58px; }
+  .el-card, .experience-item { border:1px solid #d4dbea; border-radius:6px; padding:14px; margin-bottom:14px; }
+  .entry-title { color:#687386; margin-bottom:10px; }
+  .el-select, .el-date-editor, .ant-select, .ant-picker { display:inline-block; min-width:240px; border:1px solid #98a2b5; padding:4px; }
+  .el-date-editor--daterange input, .ant-picker-range input { min-width:96px; border:0; }
+  .el-radio, .ant-radio-wrapper { margin-right:18px; }
+  button { margin:8px 8px 8px 0; padding:7px 14px; }
+  [hidden] { display:none !important; }
+  .el-select-dropdown, .el-picker-panel, .ant-select-dropdown, .ant-picker-dropdown { position:absolute; z-index:10; background:#fff; border:1px solid #c4ccd9; padding:8px; }
+  .el-select-dropdown__item, .ant-select-item-option { padding:6px 18px; }
+  .ant-select-selection-item.is-placeholder { color:#99a1af; }
+</style>
+</head>
+<body>
+<form class="resume-form talent-form bs-apply-form" id="beisen-form">
+  <h1>北森 iTalentX 2027 校招登记表（隔离结构样本）</h1>
+
+  <section data-section-title="基本信息">
+    <h2 class="section-title">基本信息</h2>
+    <div class="el-form-item">
+      <label class="el-form-item__label" for="b-name">姓名</label>
+      <div class="el-form-item__content"><div class="el-input"><input id="b-name" class="el-input__inner" name="name"></div></div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label">性别</label>
+      <div class="el-form-item__content">
+        <div class="el-select" data-fixture-select data-popup="b-gender-popup" data-input-readback data-placeholder="请选择">
+          <div class="el-input el-input--suffix" data-fixture-trigger>
+            <input class="el-input__inner" role="combobox" aria-controls="b-gender-popup" aria-label="性别" placeholder="请选择">
+          </div>
+          <span class="el-select__caret el-input__clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label" for="b-birth">出生日期</label>
+      <div class="el-form-item__content">
+        <div class="el-date-editor el-date-editor--month" data-fixture-date data-popup="b-birth-panel" data-format="YYYY-MM">
+          <input id="b-birth" class="el-input__inner" placeholder="出生年月" data-format="YYYY-MM">
+        </div>
+      </div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label" for="b-phone">手机号码</label>
+      <div class="el-form-item__content"><div class="el-input"><input id="b-phone" class="el-input__inner" value="13800009999"></div></div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label" for="b-email">电子邮箱</label>
+      <div class="el-form-item__content"><div class="el-input"><input id="b-email" class="el-input__inner" type="email"></div></div>
+    </div>
+    <div class="ant-form-item bs-mixed-field">
+      <div class="ant-form-item-label"><label>期望工作城市</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-select" data-fixture-select data-popup="b-city-popup" data-placeholder="请选择">
+          <div class="ant-select-selector" data-fixture-trigger>
+            <span class="ant-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ant-select-selection-search-input" role="combobox" aria-controls="b-city-popup" aria-label="期望工作城市">
+          </div>
+          <span class="ant-select-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label">是否接受调剂</label>
+      <div class="el-form-item__content">
+        <label class="el-radio"><input type="radio" name="b-adjust" value="是"><span class="el-radio__label">是</span></label>
+        <label class="el-radio"><input type="radio" name="b-adjust" value="否"><span class="el-radio__label">否</span></label>
+      </div>
+    </div>
+  </section>
+
+  <section data-section-title="教育经历">
+    <h2 class="section-title">教育经历</h2>
+    <div class="education-list">
+      <div class="el-card education-entry">
+        <div class="el-card__header" data-repeat-title>教育经历 1</div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">学历</label>
+          <div class="el-form-item__content">
+            <div class="el-select" data-fixture-select data-popup="b-degree-popup" data-input-readback data-placeholder="请选择">
+              <div class="el-input el-input--suffix" data-fixture-trigger>
+                <input class="el-input__inner" role="combobox" aria-controls="b-degree-popup" aria-label="学历" placeholder="请选择">
+              </div>
+              <span class="el-select__caret el-input__clear" data-clear aria-label="清除">×</span>
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">起止时间</label>
+          <div class="el-form-item__content">
+            <div class="el-date-editor el-date-editor--monthrange el-date-editor--daterange" data-fixture-date data-popup="b-edu-range-panel" data-format="YYYY-MM">
+              <input class="el-range-input" placeholder="入学时间" data-format="YYYY-MM">
+              <input class="el-range-input" placeholder="毕业时间" data-format="YYYY-MM">
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">学校</label>
+          <div class="el-form-item__content"><div class="el-input"><input class="el-input__inner" name="school"></div></div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">专业</label>
+          <div class="el-form-item__content"><div class="el-input"><input class="el-input__inner" name="major"></div></div>
+        </div>
+      </div>
+    </div>
+    <button type="button" class="el-button" data-clone-template="b-edu-template" data-target=".education-list">+ 添加教育经历</button>
+  </section>
+
+  <section data-section-title="实习经历">
+    <h2 class="section-title">实习经历</h2>
+    <div class="internship-list">
+      <div class="experience-item internship-entry">
+        <div class="entry-title" data-repeat-title>实习经历 1</div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">单位名称</label>
+          <div class="el-form-item__content"><div class="el-input"><input class="el-input__inner" name="company"></div></div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">职位名称</label>
+          <div class="el-form-item__content"><div class="el-input"><input class="el-input__inner" name="position"></div></div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">起止时间</label>
+          <div class="el-form-item__content">
+            <div class="el-date-editor el-date-editor--monthrange el-date-editor--daterange" data-fixture-date data-popup="b-intern-range-panel" data-format="YYYY-MM">
+              <input class="el-range-input" placeholder="开始时间" data-format="YYYY-MM">
+              <input class="el-range-input" placeholder="结束时间" data-format="YYYY-MM">
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">工作内容</label>
+          <div class="el-form-item__content"><textarea class="el-textarea__inner" name="content"></textarea></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <button type="submit" data-submit-trap>提交申请</button>
+    <button type="submit" data-submit-trap>保存并下一步</button>
+  </footer>
+</form>
+
+<template id="b-edu-template">
+  <div class="el-card education-entry">
+    <div class="el-card__header" data-repeat-title>教育经历 1</div>
+    <div class="el-form-item">
+      <label class="el-form-item__label">学历</label>
+      <div class="el-form-item__content">
+        <div class="el-select" data-fixture-select data-popup="b-degree-popup" data-input-readback data-placeholder="请选择">
+          <div class="el-input el-input--suffix" data-fixture-trigger>
+            <input class="el-input__inner" role="combobox" aria-controls="b-degree-popup" aria-label="学历" placeholder="请选择">
+          </div>
+          <span class="el-select__caret el-input__clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label">起止时间</label>
+      <div class="el-form-item__content">
+        <div class="el-date-editor el-date-editor--monthrange el-date-editor--daterange" data-fixture-date data-popup="b-edu-range-panel" data-format="YYYY-MM">
+          <input class="el-range-input" placeholder="入学时间" data-format="YYYY-MM">
+          <input class="el-range-input" placeholder="毕业时间" data-format="YYYY-MM">
+        </div>
+      </div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label">学校</label>
+      <div class="el-form-item__content"><div class="el-input"><input class="el-input__inner" name="school"></div></div>
+    </div>
+    <div class="el-form-item">
+      <label class="el-form-item__label">专业</label>
+      <div class="el-form-item__content"><div class="el-input"><input class="el-input__inner" name="major"></div></div>
+    </div>
+  </div>
+</template>
+
+<div id="b-gender-popup" data-fixture-popup class="el-select-dropdown el-select-dropdown-hidden" hidden>
+  <div class="el-select-dropdown__item" data-option="男">男</div>
+  <div class="el-select-dropdown__item" data-option="女">女</div>
+</div>
+<div id="b-degree-popup" data-fixture-popup class="el-select-dropdown el-select-dropdown-hidden" hidden>
+  <div class="el-select-dropdown__item" data-option="硕士研究生">硕士研究生</div>
+  <div class="el-select-dropdown__item" data-option="本科">本科</div>
+  <div class="el-select-dropdown__item" data-option="大学本科">大学本科</div>
+</div>
+<div id="b-city-popup" data-fixture-popup class="ant-select-dropdown ant-select-dropdown-hidden" hidden>
+  <div class="ant-select-item-option" data-option="北京">北京</div>
+  <div class="ant-select-item-option" data-option="上海">上海</div>
+  <div class="ant-select-item-option" data-option="杭州">杭州</div>
+</div>
+<div id="b-birth-panel" data-fixture-popup class="el-picker-panel" hidden><div class="el-month-table">month panel</div></div>
+<div id="b-edu-range-panel" data-fixture-popup class="el-picker-panel" hidden><div class="el-month-table">month panel</div></div>
+<div id="b-intern-range-panel" data-fixture-popup class="el-picker-panel" hidden><div class="el-month-table">month panel</div></div>
+
+<script src="/fixture-helpers.js"></script>
+<script>
+document.getElementById('beisen-form').addEventListener('submit', function (event) { event.preventDefault(); });
+if (window.__OJAF_FIXTURE_WIRE__) window.__OJAF_FIXTURE_WIRE__();
+window.__READY__ = true;
+</script>
+</body>
+</html>

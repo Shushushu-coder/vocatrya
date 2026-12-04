@@ -45,7 +45,9 @@ import { renderProfilePanel, restoreProfilePanelState, showProfilePanel } from "
     }
 
     if (message.type === "OJAF_CONFIRM_AUTOFILL") {
-      return confirmAutofillPreview();
+      return confirmAutofillPreview({
+        selectedCandidateIds: message.selectedCandidateIds || message.candidateIds
+      });
     }
 
     if (message.type === "OJAF_UNDO_AUTOFILL") {
