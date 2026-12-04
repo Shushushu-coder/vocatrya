@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BookOpen, ClipboardList, ExternalLink, Mic, Notebook } from "lucide-react";
+import { BookOpen, ClipboardList, ExternalLink, Mail, Mic, Notebook } from "lucide-react";
 import { getServerI18n } from "@/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,11 +10,13 @@ import prisma from "@/lib/db";
 import { getAutoApplyExtensionStatus } from "@/lib/extensions/autoApply/status";
 import { getNotionExtensionState } from "@/lib/extensions/notion/service";
 import { getFeishuExtensionState } from "@/lib/extensions/feishu/service";
+import { getEmailExtensionState } from "@/lib/extensions/email/service";
 import ExtensionsTabs from "./ExtensionsTabs";
 import { resolveExtensionsTab } from "./extensionsTab";
 import SkillsPanel from "./SkillsPanel";
 import { notionT } from "@/lib/extensions/notion/copy";
 import { feishuT } from "@/lib/extensions/feishu/copy";
+import { emailT } from "@/lib/extensions/email/copy";
 import { NotionStatusNotice } from "@/components/extensions/NotionStatusNotice";
 import { FeishuStatusNotice } from "@/components/extensions/FeishuStatusNotice";
 
@@ -36,11 +38,12 @@ export default async function ExtensionsPage({
   const { t, locale } = await getServerI18n();
   const interviewPracticeUrl = getInterviewPracticeUrl();
   const user = await getCurrentUser();
-  const [autoApply, notion, feishu] = user
+  const [autoApply, notion, feishu, email] = user
     ? await Promise.allSettled([
         getAutoApplyExtensionStatus(prisma, user.id),
         getNotionExtensionState(user.id),
         getFeishuExtensionState(user.id),
+        getEmailExtensionState(user.id),
       ])
     : [];
   const autoApplyStatus =
@@ -74,6 +77,24 @@ export default async function ExtensionsPage({
           | "status.reauth_required",
       )
     : t("extensions.feishu.statusError");
+  const emailState = email?.status === "fulfilled" ? email.value : null;
+  const emailConnected = Boolean(
+    emailState?.connections.some((c) => c.status === "CONNECTED"),
+  );
+  const emailNeedsReauth = Boolean(
+    !emailConnected &&
+      emailState?.connections.some((c) => c.status === "REAUTH_REQUIRED"),
+  );
+  const emailStatus = emailState
+    ? emailT(
+        locale,
+        emailConnected
+          ? "status.connected"
+          : emailNeedsReauth
+            ? "status.reauth_required"
+            : "status.disconnected",
+      )
+    : t("extensions.email.statusError");
 
   const connectionsPanel = (
     <div
@@ -145,6 +166,41 @@ export default async function ExtensionsPage({
                   feishuState?.status === "CONNECTED"
                     ? "extensions.feishu.manageCta"
                     : "extensions.feishu.cta",
+                )}
+              </Link>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card data-testid="extensions-card-email" className="h-full">
+        <CardContent className="flex h-full flex-col gap-3 px-4 py-4">
+          <div className="flex items-center gap-2">
+            <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">
+              {t("extensions.email.cardTitle")}
+            </h2>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("extensions.email.cardDescription")}
+          </p>
+          <Badge
+            variant="secondary"
+            className="w-fit"
+            data-testid="extensions-email-status"
+          >
+            {emailStatus}
+          </Badge>
+          <div className="mt-auto">
+            <Button asChild>
+              <Link
+                href="/dashboard/extensions/email"
+                data-testid="extensions-email-cta"
+              >
+                {t(
+                  emailConnected
+                    ? "extensions.email.manageCta"
+                    : "extensions.email.cta",
                 )}
               </Link>
             </Button>

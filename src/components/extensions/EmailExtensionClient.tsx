@@ -1,0 +1,317 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { ArrowLeft, Loader2, RefreshCw, Unplug } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useI18n } from "@/i18n";
+import { emailCopy, type EmailCopyKey } from "@/lib/extensions/email/copy";
+import type { EmailExtensionState } from "@/lib/extensions/email/service";
+import type { ProposalListItem } from "@/lib/extensions/email/proposal";
+import {
+  confirmEmailIntakeProposalAction,
+  connectNeteaseAction,
+  disconnectEmailConnectionAction,
+  dismissEmailIntakeProposalAction,
+  getEmailExtensionStateAction,
+  syncEmailConnectionAction,
+} from "@/actions/emailExtension.actions";
+
+type Copy = Record<string, string>;
+
+function errorKey(code: string | undefined, t: Copy): string {
+  if (!code) return t["error.generic"];
+  const key = `error.${code}`;
+  return t[key] ?? t["error.generic"];
+}
+
+export function EmailExtensionClient() {
+  const { locale, formatDateTime } = useI18n();
+  const t = useMemo(() => emailCopy(locale) as Copy, [locale]);
+  const [state, setState] = useState<EmailExtensionState | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const [authCode, setAuthCode] = useState("");
+  const [matchChoice, setMatchChoice] = useState<Record<string, string>>({});
+
+  const refresh = useCallback(async () => {
+    const result = await getEmailExtensionStateAction();
+    if (result.success) setState(result.data);
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const connect = async () => {
+    setBusy("connect");
+    setActionError(null);
+    try {
+      const result = await connectNeteaseAction({ accountEmail: email, authCode });
+      if (result.success) {
+        setState(result.data);
+        setAuthCode("");
+      } else setActionError(errorKey(result.code, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async (connectionId: string) => {
+    setBusy(`disconnect:${connectionId}`);
+    setActionError(null);
+    try {
+      const result = await disconnectEmailConnectionAction({ connectionId });
+      if (result.success) setState(result.data);
+      else setActionError(errorKey(result.code, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const sync = async (connectionId: string) => {
+    setBusy(`sync:${connectionId}`);
+    setActionError(null);
+    setSyncNotice(null);
+    try {
+      const result = await syncEmailConnectionAction({ connectionId });
+      if (result.success) {
+        setState(result.data.state);
+        const s = result.data.summary;
+        setSyncNotice(
+          `${t["sync.summary"]}: ${s.fetched} ${t["sync.fetched"]}, ${s.proposalsCreated} ${t["sync.proposals"]}, ${s.skippedNoise} ${t["sync.skipped"]}, ${s.errors} ${t["sync.errors"]}${s.aiUnavailable ? " — " + t["sync.aiUnavailable"] : ""}`,
+        );
+      } else setActionError(errorKey(result.code, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const confirm = async (proposal: ProposalListItem) => {
+    setBusy(`confirm:${proposal.id}`);
+    setActionError(null);
+    try {
+      const choice = matchChoice[proposal.id];
+      const useMatch =
+        choice && choice !== "draft" ? { jobOpportunityId: choice } : { createDraft: true };
+      const result = await confirmEmailIntakeProposalAction({
+        proposalId: proposal.id,
+        confirm: useMatch,
+      });
+      if (result.success) await refresh();
+      else setActionError(errorKey(result.code, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const dismiss = async (proposalId: string) => {
+    setBusy(`dismiss:${proposalId}`);
+    try {
+      const result = await dismissEmailIntakeProposalAction({ proposalId });
+      if (result.success) await refresh();
+      else setActionError(errorKey(result.code, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const connections = state?.connections ?? [];
+  const proposals = state?.pendingProposals ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <Link
+          href="/dashboard/extensions"
+          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          {t["page.back"]}
+        </Link>
+        <h1 className="mt-2 text-xl font-semibold">{t["page.title"]}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{t["page.subtitle"]}</p>
+      </div>
+
+      {actionError ? (
+        <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {actionError}
+        </p>
+      ) : null}
+      {syncNotice ? (
+        <p className="rounded-md border px-3 py-2 text-sm text-muted-foreground">{syncNotice}</p>
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{t["connect.title"]}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">{t["connect.subtitle"]}</p>
+          <div className="space-y-1.5">
+            <Label htmlFor="email-address">{t["connect.email"]}</Label>
+            <Input
+              id="email-address"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder={t["connect.emailPlaceholder"]}
+              autoComplete="off"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="email-auth-code">{t["connect.authCode"]}</Label>
+            <Input
+              id="email-auth-code"
+              type="password"
+              value={authCode}
+              onChange={(event) => setAuthCode(event.target.value)}
+              placeholder={t["connect.authCodePlaceholder"]}
+              autoComplete="off"
+            />
+          </div>
+          <Button
+            onClick={() => void connect()}
+            disabled={busy !== null || email.trim() === "" || authCode.trim() === ""}
+          >
+            {busy === "connect" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            {t["connect.submit"]}
+          </Button>
+          <p className="text-xs text-muted-foreground">{t["connect.hint"]}</p>
+          <p className="text-xs text-muted-foreground">{t["connect.outlookGmail"]}</p>
+        </CardContent>
+      </Card>
+
+      {connections.map((connection) => (
+        <Card key={connection.id}>
+          <CardHeader className="flex-row items-center justify-between space-y-0">
+            <CardTitle className="text-base">{connection.accountEmail}</CardTitle>
+            <Badge variant={connection.status === "CONNECTED" ? "default" : "secondary"}>
+              {t[`status.${connection.status === "REAUTH_REQUIRED" ? "reauth_required" : connection.status.toLowerCase()}`] ??
+                connection.status}
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="text-sm text-muted-foreground">
+              {t["status.lastSync"]}:{" "}
+              {connection.lastSyncAt ? formatDateTime(connection.lastSyncAt) : "—"}
+            </div>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void sync(connection.id)}
+                disabled={busy !== null || connection.status !== "CONNECTED"}
+              >
+                {busy === `sync:${connection.id}` ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                )}
+                {busy === `sync:${connection.id}` ? t["connection.syncing"] : t["connection.sync"]}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void disconnect(connection.id)}
+                disabled={busy !== null}
+              >
+                <Unplug className="mr-2 h-4 w-4" />
+                {t["connection.disconnect"]}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">{t["connection.disconnectHint"]}</p>
+          </CardContent>
+        </Card>
+      ))}
+
+      <div className="space-y-3">
+        <h2 className="text-base font-semibold">{t["proposals.title"]}</h2>
+        {proposals.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t["proposals.empty"]}</p>
+        ) : (
+          proposals.map((proposal) => (
+            <Card key={proposal.id}>
+              <CardHeader className="flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-base">
+                  {proposal.source.subject ?? "—"}
+                </CardTitle>
+                <Badge variant="outline">
+                  {(t[`kind.${proposal.kind}`] as string | undefined) ?? proposal.kind} ·{" "}
+                  {t["proposals.confidence"]} {proposal.confidence}
+                </Badge>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {proposal.extraction.summary ? (
+                  <p className="text-sm">{proposal.extraction.summary}</p>
+                ) : null}
+                <div className="grid grid-cols-2 gap-2 text-sm">
+                  <div>
+                    <span className="text-muted-foreground">{t["proposals.company"]}: </span>
+                    {proposal.extraction.companyName ?? "—"}
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">{t["proposals.jobTitle"]}: </span>
+                    {proposal.extraction.jobTitle ?? "—"}
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-muted-foreground">{t["proposals.eventTime"]}: </span>
+                    {proposal.extraction.eventTime ?? "—"}
+                  </div>
+                </div>
+
+                {proposal.matches.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <p className="text-sm text-muted-foreground">{t["proposals.matchTitle"]}</p>
+                    <select
+                      className="w-full rounded-md border bg-background px-2 py-1.5 text-sm"
+                      value={matchChoice[proposal.id] ?? (proposal.matches[0]?.jobOpportunityId ?? "draft")}
+                      onChange={(event) =>
+                        setMatchChoice((prev) => ({ ...prev, [proposal.id]: event.target.value }))
+                      }
+                    >
+                      {proposal.matches.map((match) => (
+                        <option key={match.jobOpportunityId} value={match.jobOpportunityId}>
+                          {match.companyName} · {match.title} ({match.score})
+                        </option>
+                      ))}
+                      <option value="draft">{t["proposals.createDraft"]}</option>
+                    </select>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">{t["proposals.noMatch"]}</p>
+                )}
+
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => void confirm(proposal)}
+                    disabled={busy !== null}
+                  >
+                    {busy === `confirm:${proposal.id}` ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : null}
+                    {t["proposals.confirm"]}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void dismiss(proposal.id)}
+                    disabled={busy !== null}
+                  >
+                    {t["proposals.dismiss"]}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

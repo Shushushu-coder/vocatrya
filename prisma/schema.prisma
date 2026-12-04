@@ -102,6 +102,10 @@ model User {
   // Unified multi-agent chat turns & steps (D08, additive backrelations only).
   chatTurns           ChatTurn[]
   chatTurnSteps       ChatTurnStep[]
+
+  // EXT-EMAIL read-only recruiting-mail intake (additive backrelations only).
+  emailConnections     EmailConnection[]
+  emailIntakeProposals EmailIntakeProposal[]
 }
 
 /// Instance-level A+B readiness marker. Runtime enablement reads this row
@@ -3029,4 +3033,153 @@ model TodayPlanOperation {
   conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   @@index([userId, conversationId])
+}
+
+/// EXT-EMAIL read-only recruiting-mail connection (6C). One row per connected
+/// external mailbox account. OAuth token bundles and the NetEase IMAP
+/// authorization code live only inside the sealed credential bundle
+/// (safeStorage/OS-envelope via sealApiKeySecret); plaintext metadata stays
+/// readable for UI binding. CONNECTING is derived from a live pending flow,
+/// never stored. EXCLUDED from the product backup: sealed credentials are
+/// bound to this install's OS user and cannot travel.
+model EmailConnection {
+  id                  String   @id @default(uuid())
+  userId              String
+  // OUTLOOK | GMAIL | NETEASE
+  provider            String
+  // normalized lowercase; OAuth pending rows use pending:<uuid> placeholder
+  accountEmail        String
+  // Microsoft oid / Google sub; null for NetEase
+  providerAccountId   String?
+  displayName         String?
+  // CONNECTED | REAUTH_REQUIRED | DISCONNECTED
+  status              String   @default("DISCONNECTED")
+  revision            Int      @default(0)
+  grantedScope        String?
+  // Sealed credential bundle (v1 typed JSON): OAuth access/refresh tokens
+  // or the NetEase authorization code. Never logged, never backed up.
+  encryptedCredential String?
+  credentialIv        String?
+  // Sealed in-flight OAuth flow: {state, codeVerifier, redirectUri, expiresAt}.
+  pendingCipher       String?
+  pendingIv           String?
+  // sha256 hex of the pending state for loopback callback lookup.
+  pendingStateHash    String?
+  lastVerifiedAt      DateTime?
+  connectedAt         DateTime?
+  lastSyncAt          DateTime?
+  lastError           String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  syncStates   EmailSyncState[]
+  messageScans EmailMessageScan[]
+
+  @@unique([userId, provider, accountEmail])
+  @@index([pendingStateHash])
+  @@index([userId, status])
+}
+
+/// EXT-EMAIL opaque provider sync cursor (Graph deltaLink / Gmail historyId /
+/// IMAP uidvalidity+lastUid). Local derived sync state, meaningless after a
+/// backup restore because the credential is reset — EXCLUDED from backup.
+/// v1 syncs INBOX only: one row per connection (connectionId unique).
+model EmailSyncState {
+  id                    String    @id @default(uuid())
+  connectionId          String    @unique
+  userId                String
+  cursorJson            String?
+  folderKey             String    @default("INBOX")
+  initialSyncCompletedAt DateTime?
+  syncWindowStartAt     DateTime?
+  lastAttemptAt         DateTime?
+  lastSuccessAt         DateTime?
+  failureCount          Int       @default(0)
+  lastError             String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  connection EmailConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// EXT-EMAIL per-message scan/dedupe cache. Prevents rescanning and repeat
+/// model spend across sync runs. Derived cache — EXCLUDED from backup. Never
+/// stores raw MIME, body text, or attachments; the body exists only in memory
+/// for the one-shot TEXT_ONLY extraction call.
+model EmailMessageScan {
+  id                    String   @id @default(uuid())
+  userId                String
+  connectionId          String
+  providerMessageId     String
+  // sha256 of the RFC822 Message-ID (weak cross-account correlation only;
+  // the raw id may embed sender domain information and is not kept).
+  internetMessageIdHash String?
+  threadKey             String?
+  folderKey             String
+  subject               String
+  fromAddress           String
+  fromDisplayName       String?
+  receivedAt            DateTime
+  // sha256 of normalized subject/from/receivedAt/truncated text — change
+  // detection for reclassification, not a collision-proof identity.
+  contentHash           String
+  // PENDING | NOT_HR | PROPOSED | SKIPPED | FAILED
+  scanStatus            String
+  // ASSESSMENT_INVITE | INTERVIEW_INVITE | RESCHEDULE | PROGRESS_UPDATE |
+  // OFFER | REJECTION | OTHER_HR | NOT_HR
+  classification        String?
+  scanModel             String?
+  scanErrorCode         String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  connection EmailConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, providerMessageId])
+  @@index([userId, scanStatus])
+  @@index([connectionId, receivedAt])
+}
+
+/// EXT-EMAIL persistent user-facing intake proposal: the durable authority
+/// for what was extracted, matched, and decided. BACKED UP with minimized
+/// metadata only — sourceJson/extractionJson must never contain full body
+/// text, attachments, or credentials. No FK to EmailMessageScan because scan
+/// rows are backup-excluded derived cache and must not gate restore.
+model EmailIntakeProposal {
+  id               String    @id @default(uuid())
+  userId           String
+  provider         String
+  accountEmail     String
+  // sha256(provider|accountEmail|providerMessageId|kind|contentHash)
+  dedupeKey        String
+  // ASSESSMENT_INVITE | INTERVIEW_INVITE | RESCHEDULE | PROGRESS_UPDATE |
+  // OFFER | REJECTION | OTHER_HR
+  kind             String
+  // PENDING | CONFIRMED | DISMISSED | SUPERSEDED | FAILED
+  status           String    @default("PENDING")
+  confidence       Int       @default(0)
+  // Minimal source metadata: providerMessageIdHash, subject, from,
+  // receivedAt, folder. No body, no raw MIME, no attachments.
+  sourceJson       String
+  // Strict-schema extraction result (user-editable draft facts).
+  extractionJson   String
+  // Local deterministic job-match candidates + the user selection snapshot.
+  matchJson        String?
+  confirmInputHash String?
+  // Write outcome snapshot: jobOpportunityId/attemptId/processStepId/
+  // reminderId/taskId — replayed on duplicate confirm.
+  resultJson       String?
+  errorCode        String?
+  decidedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, status])
+  @@index([userId, createdAt])
 }
