@@ -150,6 +150,36 @@ button.ghost.full {
   white-space: pre-wrap;
 }
 
+.preview-fields {
+  max-height: 178px;
+  margin: 8px 0;
+  padding: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.preview-field-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 6px 0;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.preview-field-option input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.preview-field-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .update-status {
   margin-bottom: 8px;
   color: var(--muted);

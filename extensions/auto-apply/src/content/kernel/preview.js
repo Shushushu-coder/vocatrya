@@ -112,11 +112,24 @@ export function getPendingAutofillPreview() {
 }
 
 
-export async function confirmAutofillPreview() {
+export async function confirmAutofillPreview(options = {}) {
   const pending = appState.pendingAutofill;
   if (!pending?.plan || !(pending.autoFillIds instanceof Set) || pending.autoFillIds.size === 0) {
     appState.pendingAutofill = null;
     return { ok: false, reason: "no pending preview" };
+  }
+
+  const hasExplicitSelection = Array.isArray(options.selectedCandidateIds);
+  let confirmedIds = pending.autoFillIds;
+  if (hasExplicitSelection) {
+    confirmedIds = new Set(
+      options.selectedCandidateIds
+        .map((id) => String(id || ""))
+        .filter((id) => id && pending.autoFillIds.has(id))
+    );
+    if (!confirmedIds.size) {
+      return { ok: false, reason: "empty selected candidates" };
+    }
   }
 
   appState.pendingAutofill = null;
@@ -126,7 +139,10 @@ export async function confirmAutofillPreview() {
   }
 
   try {
-    const fillResult = await applyAutofillPlan(pending.plan, pending.autoFillIds, { runId });
+    const fillResult = await applyAutofillPlan(pending.plan, confirmedIds, {
+      runId,
+      allowExpansion: !hasExplicitSelection
+    });
     if (!fillResult?.ok) {
       return fillResult || { ok: false, reason: "fill failed" };
     }

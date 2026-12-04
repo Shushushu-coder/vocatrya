@@ -10,7 +10,7 @@ import { clickActionElement, getElementText, isVisible, normalizeText, sleep } f
 import { closeOverlaysViaOutsideClick, getFieldValidationError, resolveEditableTarget } from "./writers/common.js";
 import { detectFrameworkWriter, nativeWriter } from "./writers/index.js";
 import { appState, clearAutofillProgress, getAutofillAiSnapshot, getProfilePanelStateSnapshot, isCurrentAutofillRun, sanitizeAutofillAiUsage, setAutofillProgress, setAutofillSummary, startAutofillRun } from "../state.js";
-import { clearMarks, markElement } from "../ui/marks.js";
+import { clearElementMark, clearMarks, markElement } from "../ui/marks.js";
 import { persistProfilePanelState, renderProfilePanel, setProfilePanelStatus } from "../ui/profilePanel.js";
 
 
@@ -200,8 +200,11 @@ import { persistProfilePanelState, renderProfilePanel, setProfilePanelStatus } f
       if (element) resultByElement.set(element, result);
     }
 
-    // 资料条目多于页面块时，尝试点击经识别的新增块按钮补齐，再填写新块
-    const expandResult = await runAdapterFillExpansion(plan, runId, journal);
+    // 资料条目多于页面块时，尝试点击经识别的新增块按钮补齐，再填写新块；
+    // 预览显式勾选子集时必须严格按勾选范围执行，不能扩写未勾选的重复块。
+    const expandResult = options.allowExpansion === false
+      ? { results: [], filled: 0, created: 0, notes: [], elements: new Set() }
+      : await runAdapterFillExpansion(plan, runId, journal);
     for (const extraResult of expandResult.results) {
       results.push(extraResult);
     }
@@ -627,7 +630,7 @@ import { persistProfilePanelState, renderProfilePanel, setProfilePanelStatus } f
 
 
   // 撤销最近一次（或按 runId / fieldIds 指定）自动填写：按写前快照还原原值，
-  // 已还原的字段改回“待处理”标记。仅触碰本 journal 记录的写入。
+  // 已还原的字段清除自动填写标记。仅触碰本 journal 记录的写入。
   export async function undoAutofill(options = {}) {
     const journal = options.runId != null ? getAutofillJournal(options.runId) : getLatestAutofillJournal();
     if (!journal) {
@@ -636,7 +639,7 @@ import { persistProfilePanelState, renderProfilePanel, setProfilePanelStatus } f
     const result = await undoAutofillJournal(journal, options);
     for (const entry of journal.entries) {
       if (entry.undone && entry.element?.isConnected) {
-        markElement(entry.element, "uncertain", `已撤销自动填写: ${entry.label || entry.fieldId || entry.candidateId}`);
+        clearElementMark(entry.element);
       }
     }
     if (appState.profilePanelVisible) {

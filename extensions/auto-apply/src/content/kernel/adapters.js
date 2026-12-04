@@ -105,7 +105,7 @@ import { appState } from "../state.js";
       containerSelector: ".ud-formily-item,[class*='applyFormModuleWrapper'],[class*='form-item'],[class*='field']",
       labelSelector: ".ud-formily-item-label-content,label,[class*='label'],[data-form-field-i18n-name]",
       sectionSelector: ".applyFormModuleWrapper-text,[class*='module-title'],[class*='section-title'],h2,h3,h4",
-      repeatItemSelector: "[class*='applyFormModuleWrapper'],[class*='list-item'],[class*='record-item'],[class*='card-item']",
+      repeatItemSelector: "[class*='list-item'],[class*='record-item'],[class*='card-item']",
       saveLabels: ["保存", "确定", "下一步", "完成"],
       editLabels: ["编辑", "修改", "完善"],
       writerHints: ["ud", "antd"]

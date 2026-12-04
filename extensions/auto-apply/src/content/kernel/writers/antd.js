@@ -304,10 +304,11 @@ export const antdWriter = {
 
   readback(element, detected) {
     const host = detected?.host || element?.closest?.(".ant-select,.ant-picker") || element;
-    return normalizeText(
+    const text = normalizeText(
       host.querySelector?.(".ant-select-selection-item")?.textContent || element?.value || "",
       120
     );
+    return /^(请选择|please select)$/i.test(text) ? "" : text;
   },
 
   validate(element) {

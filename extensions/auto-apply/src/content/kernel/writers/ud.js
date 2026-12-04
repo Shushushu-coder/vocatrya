@@ -1,4 +1,4 @@
-import { getElementText } from "../utils.js";
+import { normalizeText } from "../utils.js";
 import { closeActiveOverlay, closeOverlaysViaOutsideClick, getFieldValidationError } from "./common.js";
 import { fillFrameworkCascader, fillFrameworkDateInput, fillFrameworkDropdown, readFrameworkSelected } from "./framework.js";
 
@@ -43,6 +43,10 @@ export const udWriter = {
     if (!element || typeof element.closest !== "function") {
       return null;
     }
+    const unsupportedTree = element.closest(".ud-tree-select,[class*='ud-tree-select'],[class*='ud-select-tree']");
+    if (unsupportedTree) {
+      return { host: unsupportedTree, kind: "unsupported" };
+    }
     const cascader = element.closest(".ud-cascader,[class*='ud-cascader']");
     if (cascader) {
       return { host: cascader, kind: "cascader" };
@@ -51,7 +55,20 @@ export const udWriter = {
     if (picker) {
       return { host: picker, kind: "date" };
     }
-    const select = element.closest(".ud-select,[class*='ud-select']");
+    const selectCandidates = [];
+    const closestSelect = element.closest(".ud-select,[class*='ud-select']");
+    if (closestSelect) {
+      selectCandidates.push(closestSelect);
+    }
+    let current = element;
+    for (let depth = 0; current && depth < 6; depth += 1, current = current.parentElement) {
+      if (current instanceof Element && current.matches(".ud-select,[class*='ud-select']")) {
+        selectCandidates.push(current);
+      }
+    }
+    const select = selectCandidates.find((candidate) =>
+      candidate.matches(".ud-select") || !/selector|trigger|input|clear/i.test(String(candidate.className || ""))
+    ) || selectCandidates[0];
     if (select) {
       return { host: select, kind: "select" };
     }
@@ -76,6 +93,9 @@ export const udWriter = {
   async write(element, value, field, candidate, detected) {
     const kind = detected?.kind || "select";
     const host = detected?.host || element;
+    if (kind === "unsupported") {
+      return { ok: false, reason: "ud tree-select 结构暂不支持，未写入，需人工填写" };
+    }
     if (kind === "date") {
       return fillFrameworkDateInput(element, host, value, field, candidate, DATE_SPEC);
     }
@@ -86,10 +106,12 @@ export const udWriter = {
   },
 
   readback(element, detected) {
+    if (detected?.kind === "date" && element instanceof HTMLInputElement) {
+      return normalizeText(element.value || "", 120);
+    }
     const host = detected?.host || element?.closest?.(UD_HOST_SELECTOR) || element;
     const spec = detected?.kind === "cascader" ? CASCADER_SPEC : SELECT_SPEC;
-    const text = readFrameworkSelected(host, spec);
-    return text || getElementText(host);
+    return readFrameworkSelected(host, spec);
   },
 
   validate(element) {

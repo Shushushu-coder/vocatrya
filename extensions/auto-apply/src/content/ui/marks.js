@@ -18,6 +18,18 @@ import { injectStyle } from "./styles.js";
   }
 
 
+  export function clearElementMark(element) {
+    if (!element) {
+      return;
+    }
+    element.removeAttribute(MARK_ATTR);
+    const host = getFrameworkHiddenControlHost(element);
+    if (host && host !== element) {
+      host.removeAttribute(MARK_ATTR);
+    }
+  }
+
+
   export function clearMarks() {
     document.querySelectorAll(`[${MARK_ATTR}]`).forEach((element) => {
       element.removeAttribute(MARK_ATTR);

@@ -127,6 +127,41 @@ export async function fillFrameworkDropdown(element, host, value, field, candida
 }
 
 
+export function resolveFrameworkDateFormat(element, host, spec) {
+  const explicit = [element?.getAttribute?.("data-format"), host?.getAttribute?.("data-format")]
+    .map((value) => normalizeText(value, 20).toUpperCase())
+    .find((value) => ["YYYY-MM-DD", "YYYY-MM", "YYYY"].includes(value));
+  if (explicit) {
+    return explicit;
+  }
+
+  const classText = `${element?.className || ""} ${host?.className || ""}`;
+  if (/--month(?:range)?\b|monthrange|month-picker|picker-month/i.test(classText)) {
+    return "YYYY-MM";
+  }
+  if (/--year\b|year-picker|picker-year/i.test(classText)) {
+    return "YYYY";
+  }
+
+  const panel = spec?.panelSelector
+    ? Array.from(document.querySelectorAll(spec.panelSelector)).filter(isVisible).pop()
+    : null;
+  const panelClass = String(panel?.className || "");
+  if (panel?.querySelector?.(".el-month-table,[class*='month-table'],[class*='month-panel']") || /month-panel|monthrange/i.test(panelClass)) {
+    return "YYYY-MM";
+  }
+  if (panel?.querySelector?.(".el-year-table,[class*='year-table'],[class*='year-panel']") || /year-panel/i.test(panelClass)) {
+    return "YYYY";
+  }
+
+  const placeholder = normalizeText(element?.getAttribute?.("placeholder") || "", 60);
+  if (/年月|月份|month/i.test(placeholder) && !/日期|日\b|day/i.test(placeholder)) {
+    return "YYYY-MM";
+  }
+  return spec?.dateFormat || "YYYY-MM-DD";
+}
+
+
 export async function fillFrameworkDateInput(element, host, value, field, candidate, spec) {
   const parts = parseProfileDateParts(value);
   if (!parts.year && !parts.special) {
@@ -137,7 +172,30 @@ export async function fillFrameworkDateInput(element, host, value, field, candid
     (element instanceof HTMLInputElement ? element : null) ||
     host?.querySelector?.("input") ||
     null;
-  const format = spec?.dateFormat || "YYYY-MM-DD";
+
+  const rangeInputs = host ? Array.from(host.querySelectorAll?.("input") || []) : [];
+  const isRangeInput =
+    rangeInputs.length >= 2 ||
+    /daterange|monthrange|timerange|picker-range|range-picker/i.test(String(host?.className || ""));
+  const ownRangeOpen =
+    isRangeInput &&
+    spec?.panelSelector &&
+    Boolean(Array.from(document.querySelectorAll(spec.panelSelector)).filter(isVisible).length);
+
+  let format = spec?.dateFormat || "YYYY-MM-DD";
+  if (input) {
+    // 区间双端连续填写时，第一个端点打开的面板就是当前控件的面板；
+    // 不要在下一次写入前按“外部点击”把它关掉，否则受控区间组件可能重置未提交值。
+    if (!ownRangeOpen) {
+      closeOverlaysViaOutsideClick();
+      await sleep(60);
+    }
+    input.focus();
+    clickActionElement(input);
+    await sleep(80);
+    format = resolveFrameworkDateFormat(input, host, spec);
+  }
+
   const formatted = parts.special === "present" ? normalizeDateValue(value) : formatDatePartsForPicker(parts, format);
   if (!formatted) {
     const need = format === "YYYY-MM-DD" ? "完整日期" : format === "YYYY-MM" ? "年月" : "年份";
@@ -145,15 +203,15 @@ export async function fillFrameworkDateInput(element, host, value, field, candid
   }
 
   if (input) {
-    closeOverlaysViaOutsideClick();
-    await sleep(60);
-    input.focus();
     setNativeValue(input, formatted);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     await sleep(200);
-    closeActiveOverlay();
-    await sleep(80);
+    const rangeComplete = !isRangeInput || rangeInputs.every((rangeInput) => normalizeText(rangeInput.value || "", 80));
+    if (rangeComplete) {
+      closeActiveOverlay();
+      await sleep(80);
+    }
 
     const shown = normalizeText(input.value || "", 80);
     if (shown && (datesDisplayEquivalent(shown, formatted, format) || shown === formatted)) {

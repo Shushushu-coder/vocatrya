@@ -167,6 +167,25 @@ function clickClearControl(entry) {
 }
 
 
+function clearFrameworkInputValue(entry, writer) {
+  const host = entry.host || entry.element;
+  const input =
+    (entry.element instanceof HTMLInputElement ? entry.element : null) ||
+    host?.querySelector?.("input") ||
+    null;
+  if (!input) {
+    return false;
+  }
+  input.focus();
+  setNativeValue(input, "");
+  const readback = normalizeText(
+    writer?.readback?.(entry.element, { host: entry.host, kind: entry.detectedKind }) || "",
+    160
+  );
+  return !readback;
+}
+
+
 export async function restoreJournalEntry(entry) {
   const element = entry.element;
   if (!element || !(element instanceof Element) || !element.isConnected) {
@@ -232,8 +251,11 @@ export async function restoreJournalEntry(entry) {
           }
           return { restored: false, reason: res?.reason || "原值写回失败" };
         }
-        // 原值为空：优先点清空钮，其次尝试写回空值
+        // 原值为空：优先点清空钮；无清空钮的日期/输入型框架控件则清空可见输入并回读核验。
         if (clickClearControl(entry)) {
+          return { restored: true };
+        }
+        if (clearFrameworkInputValue(entry, writer)) {
           return { restored: true };
         }
         const res = await writer.write(element, "", null, null, {

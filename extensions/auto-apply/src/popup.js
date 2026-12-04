@@ -3,6 +3,7 @@ const els = {
   openOptions: document.getElementById("openOptions"),
   startAutofillBtn: document.getElementById("startAutofillBtn"),
   previewAutofillBtn: document.getElementById("previewAutofillBtn"),
+  previewFields: document.getElementById("previewFields"),
   confirmAutofillBtn: document.getElementById("confirmAutofillBtn"),
   undoAutofillBtn: document.getElementById("undoAutofillBtn"),
   showProfilePanelBtn: document.getElementById("showProfilePanelBtn"),
@@ -138,11 +139,50 @@ function formatPreviewFieldLine(field) {
   return current ? `${label}：${current} → ${value}` : `${label}：→ ${value}`;
 }
 
+function hidePreviewChecklist() {
+  els.previewFields.hidden = true;
+  els.previewFields.replaceChildren();
+}
+
+function getSelectedPreviewCandidateIds() {
+  return Array.from(els.previewFields.querySelectorAll("input[type='checkbox']"))
+    .filter((input) => input.checked)
+    .map((input) => input.dataset.candidateId)
+    .filter(Boolean);
+}
+
+function updateConfirmSelectionLabel() {
+  const total = els.previewFields.querySelectorAll("input[type='checkbox']").length;
+  const selected = getSelectedPreviewCandidateIds().length;
+  els.confirmAutofillBtn.textContent = total ? `确认填写（已选 ${selected}/${total} 项）` : "确认填写";
+}
+
+function renderPreviewChecklist(fields) {
+  els.previewFields.replaceChildren();
+  for (const field of fields) {
+    const option = document.createElement("label");
+    option.className = "preview-field-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = true;
+    checkbox.dataset.candidateId = field.candidateId || "";
+    checkbox.addEventListener("change", updateConfirmSelectionLabel);
+    const text = document.createElement("span");
+    text.className = "preview-field-text";
+    text.textContent = formatPreviewFieldLine(field);
+    option.append(checkbox, text);
+    els.previewFields.append(option);
+  }
+  els.previewFields.hidden = fields.length === 0;
+  updateConfirmSelectionLabel();
+}
+
 async function previewAutofill() {
   try {
     els.previewAutofillBtn.disabled = true;
     els.previewAutofillBtn.textContent = "预览中...";
     els.confirmAutofillBtn.hidden = true;
+    hidePreviewChecklist();
     setStatus("正在本地生成填写预览，不会写入页面。");
     const response = await sendToActiveTab({ type: "OJAF_PREVIEW_AUTOFILL" });
     const data = response?.data || {};
@@ -159,7 +199,8 @@ async function previewAutofill() {
       }
       const lines = willFill.slice(0, 6).map(formatPreviewFieldLine);
       const more = willFill.length > lines.length ? ` 等 ${willFill.length} 项` : ` 共 ${willFill.length} 项`;
-      setStatus(`预览${more}：${lines.join("；")}。点击“确认填写”后才会写入页面。`);
+      setStatus(`预览${more}：${lines.join("；")}。可取消勾选不需要的字段，点击“确认填写”后才会写入页面。`);
+      renderPreviewChecklist(willFill);
       els.confirmAutofillBtn.hidden = false;
       return;
     }
@@ -182,7 +223,16 @@ async function confirmAutofill() {
     els.confirmAutofillBtn.disabled = true;
     els.confirmAutofillBtn.textContent = "填写中...";
     setStatus("正在把预览内容写入页面。");
-    const response = await sendToActiveTab({ type: "OJAF_CONFIRM_AUTOFILL" });
+    const total = els.previewFields.querySelectorAll("input[type='checkbox']").length;
+    const selectedCandidateIds = getSelectedPreviewCandidateIds();
+    if (total && !selectedCandidateIds.length) {
+      setStatus("请至少勾选一个预览字段后再确认填写。", true);
+      return;
+    }
+    const response = await sendToActiveTab({
+      type: "OJAF_CONFIRM_AUTOFILL",
+      selectedCandidateIds: total ? selectedCandidateIds : undefined
+    });
     const data = response?.data || {};
     if (data.ok) {
       setStatus(`已完成确认填写：已填写 ${data.filled || 0} 项，待处理 ${getPendingCount(data)} 项。${formatUnmatchedNote(data)}${formatAiCompletionNote(data.aiUsage || {})}`);
@@ -199,6 +249,7 @@ async function confirmAutofill() {
     els.confirmAutofillBtn.hidden = true;
     els.confirmAutofillBtn.disabled = false;
     els.confirmAutofillBtn.textContent = "确认填写";
+    hidePreviewChecklist();
     await syncRuntimeState({ updateStatus: false });
   }
 }
@@ -211,7 +262,7 @@ async function undoAutofill() {
     const data = response?.data || {};
     if (data.ok) {
       const skippedNote = data.skipped ? `，${data.skipped} 项需人工核对` : "";
-      setStatus(`已撤销上次填写：还原 ${data.restored || 0} 项${skippedNote}。橙色标记需重新处理。`);
+      setStatus(`已撤销上次填写：还原 ${data.restored || 0} 项${skippedNote}，已还原字段的自动填写标记已清除。`);
     } else {
       setStatus(data.reason || "没有可撤销的填写记录。", true);
     }

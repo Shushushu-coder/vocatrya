@@ -1,4 +1,4 @@
-import { getElementText } from "../utils.js";
+import { normalizeText } from "../utils.js";
 import { closeActiveOverlay, closeOverlaysViaOutsideClick, getFieldValidationError } from "./common.js";
 import { fillFrameworkCascader, fillFrameworkDateInput, fillFrameworkDropdown, readFrameworkSelected } from "./framework.js";
 
@@ -54,10 +54,12 @@ export const elementWriter = {
   },
 
   readback(element, detected) {
+    if (detected?.kind === "date" && element instanceof HTMLInputElement) {
+      return normalizeText(element.value || "", 120);
+    }
     const host = detected?.host || element?.closest?.(".el-select,.el-date-editor,.el-cascader") || element;
     const spec = detected?.kind === "cascader" ? CASCADER_SPEC : SELECT_SPEC;
-    const text = readFrameworkSelected(host, spec);
-    return text || getElementText(host);
+    return readFrameworkSelected(host, spec);
   },
 
   validate(element) {

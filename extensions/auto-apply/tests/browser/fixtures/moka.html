@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>隔离样本：Moka 校招申请表（DOM 结构）</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", sans-serif; background:#f6f7f9; margin:0; }
+  .application-form { max-width:920px; margin:0 auto; padding:24px; background:#fff; }
+  .module-title { border-left:4px solid #3867f6; padding-left:8px; margin:26px 0 14px; }
+  .ant-form-item { display:flex; gap:16px; margin:0 0 16px; align-items:flex-start; }
+  .ant-form-item-label { width:150px; text-align:right; padding-top:7px; color:#333; }
+  .ant-form-item-control { flex:1; }
+  input, textarea { min-height:28px; min-width:220px; padding:4px 8px; border:1px solid #b7bcc7; }
+  textarea { min-width:420px; min-height:58px; }
+  .ant-card, .experience-item { border:1px solid #d9dee8; border-radius:8px; padding:14px; margin:0 0 14px; }
+  .entry-title { color:#6b7280; margin-bottom:10px; }
+  .ant-select, .ant-picker { display:inline-block; min-width:240px; border:1px solid #9aa3b2; padding:4px; }
+  .ant-select-selection-item.is-placeholder { color:#9aa3b2; }
+  .ant-picker-range input { min-width:96px; border:0; }
+  .ant-radio-wrapper { margin-right:18px; }
+  button { margin:8px 8px 8px 0; padding:7px 14px; }
+  [hidden] { display:none !important; }
+  .ant-select-dropdown, .ant-picker-dropdown { position:absolute; z-index:10; background:#fff; border:1px solid #c8cfdb; padding:8px; }
+  .ant-select-item-option { padding:6px 18px; }
+</style>
+</head>
+<body>
+<form class="application-form schema-form questionnaire-form" id="moka-form">
+  <h1>Moka 2027 校园招聘申请表（隔离结构样本）</h1>
+
+  <section data-section-title="基本信息">
+    <h2 class="module-title">基本信息</h2>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label for="m-name">姓名</label></div>
+      <div class="ant-form-item-control"><input id="m-name" name="name" autocomplete="name"></div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>性别</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-select" data-fixture-select data-popup="m-gender-popup" data-placeholder="请选择">
+          <div class="ant-select-selector" data-fixture-trigger>
+            <span class="ant-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ant-select-selection-search-input" role="combobox" aria-controls="m-gender-popup" aria-label="性别">
+          </div>
+          <span class="ant-select-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label for="m-birth">出生年月</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-picker" data-fixture-date data-popup="m-birth-panel" data-format="YYYY-MM">
+          <input id="m-birth" name="birth" placeholder="请选择出生年月" data-format="YYYY-MM">
+        </div>
+      </div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label for="m-phone">手机号码</label></div>
+      <div class="ant-form-item-control"><input id="m-phone" name="phone" value="13800009999"></div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label for="m-email">邮箱</label></div>
+      <div class="ant-form-item-control"><input id="m-email" name="email" type="email"></div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>期望工作城市</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-select" data-fixture-select data-popup="m-city-popup" data-placeholder="请选择">
+          <div class="ant-select-selector" data-fixture-trigger>
+            <span class="ant-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ant-select-selection-search-input" role="combobox" aria-controls="m-city-popup" aria-label="期望工作城市">
+          </div>
+          <span class="ant-select-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>是否接受调剂</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-radio-group">
+          <label class="ant-radio-wrapper"><input type="radio" name="m-adjust" value="是"><span>是</span></label>
+          <label class="ant-radio-wrapper"><input type="radio" name="m-adjust" value="否"><span>否</span></label>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section data-section-title="教育经历">
+    <h2 class="module-title">教育经历</h2>
+    <div class="education-list">
+      <div class="ant-card education-entry">
+        <div class="entry-title" data-repeat-title>教育经历 1</div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>学历</label></div>
+          <div class="ant-form-item-control">
+            <div class="ant-select" data-fixture-select data-popup="m-degree-popup" data-placeholder="请选择">
+              <div class="ant-select-selector" data-fixture-trigger>
+                <span class="ant-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+                <input class="ant-select-selection-search-input" role="combobox" aria-controls="m-degree-popup" aria-label="学历">
+              </div>
+              <span class="ant-select-clear" data-clear aria-label="清除">×</span>
+            </div>
+          </div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>起止时间</label></div>
+          <div class="ant-form-item-control">
+            <div class="ant-picker ant-picker-range" data-fixture-date data-popup="m-edu-range-panel" data-format="YYYY-MM">
+              <input placeholder="入学时间" data-format="YYYY-MM">
+              <input placeholder="毕业时间" data-format="YYYY-MM">
+            </div>
+          </div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>学校</label></div>
+          <div class="ant-form-item-control"><input name="school" placeholder="请输入学校全称"></div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>专业</label></div>
+          <div class="ant-form-item-control"><input name="major" placeholder="请输入专业"></div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>学校所在城市</label></div>
+          <div class="ant-form-item-control"><input name="schoolCity" placeholder="请输入城市"></div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>成绩排名</label></div>
+          <div class="ant-form-item-control">
+            <div class="ant-select" data-fixture-select data-popup="m-rank-popup" data-placeholder="请选择">
+              <div class="ant-select-selector" data-fixture-trigger>
+                <span class="ant-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+                <input class="ant-select-selection-search-input" role="combobox" aria-controls="m-rank-popup" aria-label="成绩排名">
+              </div>
+              <span class="ant-select-clear" data-clear aria-label="清除">×</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button type="button" data-clone-template="m-edu-template" data-target=".education-list">+ 添加教育经历</button>
+  </section>
+
+  <section data-section-title="实习经历">
+    <h2 class="module-title">实习经历</h2>
+    <div class="internship-list">
+      <div class="experience-item internship-entry">
+        <div class="entry-title" data-repeat-title>实习经历 1</div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>单位名称</label></div>
+          <div class="ant-form-item-control"><input name="company"></div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>职位名称</label></div>
+          <div class="ant-form-item-control"><input name="position"></div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>起止时间</label></div>
+          <div class="ant-form-item-control">
+            <div class="ant-picker ant-picker-range" data-fixture-date data-popup="m-intern-range-panel" data-format="YYYY-MM">
+              <input placeholder="开始时间" data-format="YYYY-MM">
+              <input placeholder="结束时间" data-format="YYYY-MM">
+            </div>
+          </div>
+        </div>
+        <div class="ant-form-item question-item">
+          <div class="ant-form-item-label"><label>工作内容</label></div>
+          <div class="ant-form-item-control"><textarea name="content"></textarea></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <button type="submit" data-submit-trap>提交申请</button>
+    <button type="submit" data-submit-trap>保存并下一步</button>
+  </footer>
+</form>
+
+<template id="m-edu-template">
+  <div class="ant-card education-entry">
+    <div class="entry-title" data-repeat-title>教育经历 1</div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>学历</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-select" data-fixture-select data-popup="m-degree-popup" data-placeholder="请选择">
+          <div class="ant-select-selector" data-fixture-trigger>
+            <span class="ant-select-selection-item is-placeholder" data-selected-value data-placeholder="请选择">请选择</span>
+            <input class="ant-select-selection-search-input" role="combobox" aria-controls="m-degree-popup" aria-label="学历">
+          </div>
+          <span class="ant-select-clear" data-clear aria-label="清除">×</span>
+        </div>
+      </div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>起止时间</label></div>
+      <div class="ant-form-item-control">
+        <div class="ant-picker ant-picker-range" data-fixture-date data-popup="m-edu-range-panel" data-format="YYYY-MM">
+          <input placeholder="入学时间" data-format="YYYY-MM">
+          <input placeholder="毕业时间" data-format="YYYY-MM">
+        </div>
+      </div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>学校</label></div>
+      <div class="ant-form-item-control"><input name="school" placeholder="请输入学校全称"></div>
+    </div>
+    <div class="ant-form-item question-item">
+      <div class="ant-form-item-label"><label>专业</label></div>
+      <div class="ant-form-item-control"><input name="major" placeholder="请输入专业"></div>
+    </div>
+  </div>
+</template>
+
+<div id="m-gender-popup" data-fixture-popup class="ant-select-dropdown ant-select-dropdown-hidden" hidden>
+  <div class="ant-select-item-option" data-option="男">男</div>
+  <div class="ant-select-item-option" data-option="女">女</div>
+</div>
+<div id="m-city-popup" data-fixture-popup class="ant-select-dropdown ant-select-dropdown-hidden" hidden>
+  <div class="ant-select-item-option" data-option="北京">北京</div>
+  <div class="ant-select-item-option" data-option="上海">上海</div>
+  <div class="ant-select-item-option" data-option="杭州">杭州</div>
+</div>
+<div id="m-degree-popup" data-fixture-popup class="ant-select-dropdown ant-select-dropdown-hidden" hidden>
+  <div class="ant-select-item-option" data-option="硕士研究生">硕士研究生</div>
+  <div class="ant-select-item-option" data-option="本科">本科</div>
+  <div class="ant-select-item-option" data-option="大学本科">大学本科</div>
+</div>
+<div id="m-rank-popup" data-fixture-popup class="ant-select-dropdown ant-select-dropdown-hidden" hidden>
+  <div class="ant-select-item-option" data-option="前10%">前10%</div>
+  <div class="ant-select-item-option" data-option="前15%">前15%</div>
+  <div class="ant-select-item-option" data-option="前50%">前50%</div>
+</div>
+<div id="m-birth-panel" data-fixture-popup class="ant-picker-dropdown ant-picker-dropdown-hidden" hidden><div class="ant-picker-month-panel">month panel</div></div>
+<div id="m-edu-range-panel" data-fixture-popup class="ant-picker-dropdown ant-picker-dropdown-hidden" hidden><div class="ant-picker-month-panel">month panel</div></div>
+<div id="m-intern-range-panel" data-fixture-popup class="ant-picker-dropdown ant-picker-dropdown-hidden" hidden><div class="ant-picker-month-panel">month panel</div></div>
+
+<script src="/fixture-helpers.js"></script>
+<script>
+document.getElementById('moka-form').addEventListener('submit', function (event) { event.preventDefault(); });
+if (window.__OJAF_FIXTURE_WIRE__) window.__OJAF_FIXTURE_WIRE__();
+window.__READY__ = true;
+</script>
+</body>
+</html>
