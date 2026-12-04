@@ -20,9 +20,8 @@ import type {
 // Lives in the composer toolbar (AWU-MODEL). The popover opens upward, and a
 // pick on an existing conversation starts a new draft carrying the composer's
 // draft text, MANUAL context and paste chip (D1) — never a silent resend.
-// Under 1A, Codex accounts automatically use NATIVE_CODEX_V1 by default so the
-// old dual-track "Start Codex native" button is retired in favor of a compact
-// diagnostic fallback to APP_ORCHESTRATED when needed.
+// Under 1A, Codex accounts automatically use NATIVE_CODEX_V1 by default without
+// exposing internal orchestration fallback toggles in the model picker.
 export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
   const {
@@ -31,7 +30,6 @@ export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
     setDraftModel,
     startNewConversation,
     nativeSession,
-    forceAppOrchestrated,
     modelPickerNonce,
   } = useAgentChat();
   const [open, setOpen] = useState(false);
@@ -180,48 +178,6 @@ export function AgentChatIdentity({ compact = false }: { compact?: boolean }) {
                 <Link href="/dashboard/settings?section=ai-services">{t("agent.goToAiSettings")}</Link>
               </Button>
             )}
-            <div className="border-t pt-2">
-              {forceAppOrchestrated ? (
-                <div className="space-y-1.5 px-2 py-1" data-testid="agent-app-fallback-status">
-                  <p className="text-xs text-muted-foreground">
-                    {t("nativeSession.appFallbackActive")}
-                  </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    onClick={() => {
-                      setOpen(false);
-                      setPicking(false);
-                      void startNewConversation({ carry: true });
-                    }}
-                  >
-                    {t("nativeSession.backToDefault")}
-                  </Button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="agent-app-orchestrated-fallback"
-                  className="block w-full rounded-sm px-2 py-1.5 text-left hover:bg-muted"
-                  onClick={() => {
-                    setOpen(false);
-                    setPicking(false);
-                    void startNewConversation({
-                      forceAppOrchestrated: true,
-                      carry: true,
-                    });
-                  }}
-                >
-                  <span className="block truncate text-xs font-medium text-foreground">
-                    {t("nativeSession.useAppFallback")}
-                  </span>
-                  <span className="block truncate text-[11px] text-muted-foreground">
-                    {t("nativeSession.appFallbackHint")}
-                  </span>
-                </button>
-              )}
-            </div>
           </>
         )}
       </PopoverContent>

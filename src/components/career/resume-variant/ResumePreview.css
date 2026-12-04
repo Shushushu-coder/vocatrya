@@ -16,5 +16,9 @@
 .resume-template-compact-cn h3 { font-size: 1.02em; }
 .resume-fragment-columns { width: 180mm; height: 267mm; columns: 180mm; column-gap: 0; column-fill: auto; zoom: 1; }
 @media (min-width: 1024px) {
-  .resume-preview-pane { width: var(--resume-preview-width); max-width: clamp(280px, calc(100% - 360px), 70%); }
+  .resume-preview-pane { width: var(--resume-preview-width); max-width: clamp(240px, calc(100% - 440px), 70%); }
+}
+@container editor (max-width: 671px) {
+  .resume-preview-pane { width: 100%; max-width: 100%; }
+  .resume-preview-pane > [role="separator"] { display: none; }
 }

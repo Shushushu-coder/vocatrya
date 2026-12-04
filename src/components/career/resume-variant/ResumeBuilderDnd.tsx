@@ -166,9 +166,9 @@ export function BuilderSortable({ data, disabled, hidden, children }: { data: Bu
             {...listeners}
             aria-label={t("resumeBuilder.dragHandle")}
             data-drag-handle-kind={data.kind}
-            className="mt-2 shrink-0 rounded bg-background p-1 text-muted-foreground hover:bg-accent hover:text-foreground touch-none"
+            className="mt-2 shrink-0 rounded bg-background px-0.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground touch-none"
           >
-            <GripVertical className="h-4 w-4" />
+            <GripVertical className="h-3.5 w-3.5" />
           </button>
         )}
         <div className="min-w-0 flex-1">{children}</div>
@@ -224,7 +224,7 @@ export function ResumeMaterialLibrary({ materials, sections, disabled, onAdd, co
 
   if (collapsed) {
     return (
-      <aside className="xl:sticky xl:top-4" aria-label={t("resumeBuilder.library")}>
+      <aside aria-label={t("resumeBuilder.library")}>
         <button
           type="button"
           aria-label={t("resumeBuilder.expandLibrary")}
@@ -239,7 +239,7 @@ export function ResumeMaterialLibrary({ materials, sections, disabled, onAdd, co
   }
 
   return (
-    <aside className="min-w-0 space-y-3 rounded-lg border p-3 xl:sticky xl:top-4 xl:max-h-[85vh] xl:overflow-y-auto" aria-label={t("resumeBuilder.library")}>
+    <aside className="min-w-0 space-y-3 rounded-lg border p-3 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto" aria-label={t("resumeBuilder.library")}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-medium">{t("resumeBuilder.library")}</h2>
         <Button type="button" size="icon" variant="ghost" aria-label={t("resumeBuilder.collapseLibrary")} onClick={() => onToggleCollapsed?.(true)}>

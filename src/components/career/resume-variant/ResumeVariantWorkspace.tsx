@@ -1217,8 +1217,8 @@ export function ResumeVariantWorkspace({
       ) : null}
 
       <ResumeBuilderDnd disabled={!editable} onSort={sortBuilder} onAttach={attachBuilder} onMoveItem={moveBuilderItem}>
-      <div className="grid items-start gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
-        <div className={libraryCollapsed ? "min-w-0 space-y-2 lg:w-11" : "min-w-0 space-y-2 lg:w-64"} data-testid="resume-workspace-left-rail">
+      <div className="grid items-start gap-3 lg:grid-cols-[auto_minmax(0,1fr)]">
+        <div className={libraryCollapsed ? "min-w-0 space-y-2 lg:sticky lg:top-4 lg:w-11" : "min-w-0 space-y-2 lg:sticky lg:top-4 lg:w-64"} data-testid="resume-workspace-left-rail">
           {!libraryCollapsed ? (
             <div className="flex rounded-lg border bg-muted/30 p-1 text-xs" role="tablist" aria-label={t("resumeVariants.leftRailTabs")}>
               <button
@@ -1257,7 +1257,7 @@ export function ResumeVariantWorkspace({
             />
           ) : targetJob ? (
             libraryCollapsed ? (
-              <aside className="xl:sticky xl:top-4" aria-label={t("resumeVariants.leftTabJob")}>
+              <aside aria-label={t("resumeVariants.leftTabJob")}>
                 <button
                   type="button"
                   className="flex h-72 w-11 flex-col items-center gap-3 rounded-lg border bg-card px-2 py-3 text-xs text-muted-foreground hover:bg-accent"
@@ -1268,7 +1268,7 @@ export function ResumeVariantWorkspace({
                 </button>
               </aside>
             ) : (
-              <aside className="w-full min-w-0 space-y-3 overflow-x-hidden rounded-lg border p-3 xl:sticky xl:top-4 xl:max-h-[85vh] xl:overflow-y-auto" aria-label={t("resumeVariants.leftTabJob")}>
+              <aside className="w-full min-w-0 space-y-3 overflow-x-hidden rounded-lg border p-3 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto" aria-label={t("resumeVariants.leftTabJob")}>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-medium">{t("resumeVariants.leftTabJob")}</h2>
                   <Button type="button" size="sm" variant="ghost" onClick={() => setLibraryCollapsed(true)}>
@@ -1285,7 +1285,8 @@ export function ResumeVariantWorkspace({
             </aside>
           )}
         </div>
-        <div className="flex min-w-0 flex-col items-stretch gap-4 lg:flex-row">
+        <div className="@container/editor min-w-0">
+        <div className="flex min-w-0 flex-col items-stretch gap-3 lg:flex-row @max-2xl/editor:flex-col">
         <div className="min-w-0 flex-1 space-y-4">
 
           <Card>
@@ -1365,7 +1366,7 @@ export function ResumeVariantWorkspace({
           ) : (
             <BuilderSortableGroup ids={version.sections.map((s) => s.id)}>{version.sections.map((section, sectionIndex) => (
               <BuilderSortable key={section.id} disabled={!editable} hidden={Boolean(section.hiddenAt)} data={{ id: section.id, kind: "section", parentId: version.id, orderedIds: version.sections.map((s) => s.id) }}><Card>
-                <CardHeader className="flex flex-col gap-2 space-y-0">
+                <CardHeader className="flex flex-col gap-2 space-y-0 p-4 pb-2">
                   {editable ? (
                     <Input
                       className="max-w-md font-medium"
@@ -1461,9 +1462,9 @@ export function ResumeVariantWorkspace({
                     </div>
                   ) : null}
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent className="space-y-3 p-4 pt-2">
                   <BuilderSortableGroup ids={section.items.map((i) => i.id)}>{section.items.map((item, itemIndex) => (
-                    <BuilderSortable key={item.id} disabled={!editable || section.systemKind === "EDUCATION"} hidden={Boolean(item.hiddenAt)} data={{ id: item.id, kind: "item", parentId: section.id, materialId: item.careerMaterialItemId, orderedIds: section.items.map((i) => i.id) }}><div className="rounded-md border p-3">
+                    <BuilderSortable key={item.id} disabled={!editable || section.systemKind === "EDUCATION"} hidden={Boolean(item.hiddenAt)} data={{ id: item.id, kind: "item", parentId: section.id, materialId: item.careerMaterialItemId, orderedIds: section.items.map((i) => i.id) }}><div className="rounded-md border p-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="font-medium">
@@ -1680,6 +1681,7 @@ export function ResumeVariantWorkspace({
           )}
         </div>
         <ResumePreviewPane><ResumePagedPreview headerSnapshot={previewHeader} sections={previewSections} layoutConfig={version.layoutConfig} pageTarget={layout.pageTarget} onCompactLayout={editable ? applyCompactLayout : undefined} /></ResumePreviewPane>
+        </div>
         </div>
       </div>
       </ResumeBuilderDnd>

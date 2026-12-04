@@ -141,7 +141,7 @@ export function ResumeExpressionEditor({
             aria-label={t("resumeVariants.editExpression")}
             value={value}
             rows={Math.min(4, Math.max(1, value.split(/\r?\n/).length))}
-            className="min-h-8 flex-1 resize-none border-transparent bg-transparent px-1 py-1 text-sm shadow-none focus-visible:ring-1"
+            className="min-h-8 min-w-0 flex-1 resize-none border-transparent bg-transparent px-1 py-1 text-sm shadow-none focus-visible:ring-1"
             onChange={(event) => onValueChange(event.target.value)}
             onBlur={onBlur}
             onKeyDown={keyDown}
@@ -150,34 +150,36 @@ export function ResumeExpressionEditor({
         ) : (
           <p className="min-w-0 flex-1 whitespace-pre-wrap px-1 py-1.5 text-sm">{value}</p>
         )}
-
-        {editable ? (
-          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/expression:opacity-100 group-focus-within/expression:opacity-100">
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="h-7 w-7"
-              aria-label={t("resumeVariants.polishExpression")}
-              disabled={!canPolish}
-              data-testid={`polish-expression-${expression.id}`}
-              onClick={() => setPolishOpen((current) => !current)}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-            </Button>
-            <Button type="button" size="icon" variant="ghost" className="h-7 w-7" aria-label={t(hidden ? "resumeBuilder.show" : "resumeBuilder.hide")} onClick={onToggleHidden}>
-              {hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            </Button>
-            <Button type="button" size="icon" variant="ghost" className="relative h-7 w-7" aria-label={t("resumeBuilder.linkEvidenceCount", { count: evidenceCount })} onClick={onOpenEvidence}>
-              <Link2 className="h-3.5 w-3.5" />
-              {evidenceCount > 0 ? <span className="absolute -right-0.5 -top-0.5 rounded-full bg-primary px-1 text-[10px] leading-3 text-primary-foreground">{evidenceCount}</span> : null}
-            </Button>
-            <Button type="button" size="icon" variant="ghost" className="h-7 w-7 text-destructive" aria-label={t("resumeVariants.deleteExpression")} onClick={onDelete}>
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        ) : null}
       </div>
+      {editable ? (
+        <div
+          className="mt-0.5 flex items-center justify-end gap-0.5 opacity-65 transition-opacity group-hover/expression:opacity-100 group-focus-within/expression:opacity-100"
+          data-testid={`expression-actions-${expression.id}`}
+        >
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="h-6 w-6"
+            aria-label={t("resumeVariants.polishExpression")}
+            disabled={!canPolish}
+            data-testid={`polish-expression-${expression.id}`}
+            onClick={() => setPolishOpen((current) => !current)}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+          </Button>
+          <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label={t(hidden ? "resumeBuilder.show" : "resumeBuilder.hide")} onClick={onToggleHidden}>
+            {hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          </Button>
+          <Button type="button" size="icon" variant="ghost" className="relative h-6 w-6" aria-label={t("resumeBuilder.linkEvidenceCount", { count: evidenceCount })} onClick={onOpenEvidence}>
+            <Link2 className="h-3.5 w-3.5" />
+            {evidenceCount > 0 ? <span className="absolute -right-0.5 -top-0.5 rounded-full bg-primary px-1 text-[10px] leading-3 text-primary-foreground">{evidenceCount}</span> : null}
+          </Button>
+          <Button type="button" size="icon" variant="ghost" className="h-6 w-6 text-destructive" aria-label={t("resumeVariants.deleteExpression")} onClick={onDelete}>
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ) : null}
       {polishOpen ? (
         <div className="mt-1 min-w-0 space-y-2 rounded-md border bg-background p-2 text-xs shadow-sm" data-testid={`polish-panel-${expression.id}`}>
           <div className="flex flex-wrap items-center gap-1">

@@ -186,7 +186,12 @@ describe("RW2 job AI focused UI", () => {
     await userEvent.click(screen.getByTestId("polish-expression-expr-1"));
     await userEvent.click(screen.getByTestId("polish-instruction-QUANTIFY"));
     await userEvent.click(screen.getByTestId("polish-generate"));
-    expect(await screen.findByTestId("polish-candidates")).toHaveTextContent("Improved bullet");
+    const candidates = await screen.findByTestId("polish-candidates");
+    expect(candidates).toHaveTextContent("Improved bullet");
+    const textarea = screen.getByLabelText("编辑简历表述");
+    const actionsRow = screen.getByTestId("expression-actions-expr-1");
+    expect(textarea.parentElement).not.toContainElement(actionsRow);
+    expect(screen.getByTestId("polish-panel-expr-1")).not.toHaveClass("ml-7");
     expect(polish).toHaveBeenCalledWith({ expressionId: "expr-1", instruction: "QUANTIFY" });
     expect(apply).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId("polish-replace-0"));

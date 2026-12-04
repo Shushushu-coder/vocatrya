@@ -8,7 +8,6 @@ const state = vi.hoisted(() => ({
   setDraftModel: vi.fn(),
   startNewConversation: vi.fn(),
   nativeSession: false,
-  forceAppOrchestrated: false,
   models: [] as any[],
 }));
 vi.mock("@/components/agent/AgentChatProvider", () => ({
@@ -19,7 +18,6 @@ vi.mock("@/components/agent/AgentChatProvider", () => ({
     setDraftModel: state.setDraftModel,
     startNewConversation: state.startNewConversation,
     nativeSession: state.nativeSession,
-    forceAppOrchestrated: state.forceAppOrchestrated,
   }),
 }));
 vi.mock("@/actions/agentChat.actions", () => ({
@@ -71,34 +69,17 @@ it("carries the composer state when a locked conversation picks another model", 
   });
 });
 
-// 1A: Codex runs natively by default so the old dual-track native button is
-// faded out, replaced by an explicit diagnostic fallback to app orchestration.
-it("exposes an explicit diagnostic app-orchestrated fallback instead of the old dual-track native entry", async () => {
+// 1A + MHNL-S4: neither the retired dual-track native entry nor the temporary
+// diagnostic app-orchestrated fallback entry is exposed in the model picker.
+it("does not expose internal native or app-orchestrated fallback toggles in the model picker", async () => {
   state.conversationId = null;
   state.nativeSession = false;
-  state.forceAppOrchestrated = false;
   state.startNewConversation.mockClear();
   render(<AgentChatIdentity />);
   await userEvent.click(screen.getByTestId("agent-identity"));
   expect(screen.queryByTestId("agent-native-entry")).not.toBeInTheDocument();
-  await userEvent.click(await screen.findByTestId("agent-app-orchestrated-fallback"));
-  expect(state.startNewConversation).toHaveBeenCalledWith({
-    forceAppOrchestrated: true,
-    carry: true,
-  });
-});
-
-it("shows the active app-orchestrated fallback notice with a way back to default mode", async () => {
-  state.conversationId = null;
-  state.nativeSession = false;
-  state.forceAppOrchestrated = true;
-  state.startNewConversation.mockClear();
-  render(<AgentChatIdentity />);
-  await userEvent.click(screen.getByTestId("agent-identity"));
-  expect(await screen.findByTestId("agent-app-fallback-status")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: /back to default mode/i }));
-  expect(state.startNewConversation).toHaveBeenCalledWith({ carry: true });
-  state.forceAppOrchestrated = false;
+  expect(screen.queryByTestId("agent-app-orchestrated-fallback")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-app-fallback-status")).not.toBeInTheDocument();
 });
 
 // Native mode reads as a mode badge with a one-click exit to a regular
