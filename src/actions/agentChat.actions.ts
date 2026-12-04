@@ -904,12 +904,13 @@ export async function getAgentToolPermissions(input: { conversationId?: string |
       ? permissionModeOfContext((await getOwnedChatConversation(user.id, input.conversationId))?.context)
       : isPermissionMode(input.permissionMode) ? input.permissionMode : agentPreferences.defaultPermission;
     const searchEnabled = agentPreferences.pastConversationsSearchEnabled;
+    const memoryEnabled = agentPreferences.longTermMemoryEnabled;
     return { success: true as const, data: {
       role,
       permissionMode,
       tools: (row?.executionPath === "NATIVE_CODEX_V1"
         ? nativeBusinessAllowedTools({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled })
-        : effectiveAgentToolNames({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled })
+        : effectiveAgentToolNames({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled, longTermMemoryEnabled: memoryEnabled })
       ).map(name => ({ name, approval: agentToolApproval(name, freshNativeFull, permissionMode) })),
     } };
   } catch (error) {

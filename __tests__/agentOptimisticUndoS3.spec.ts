@@ -63,6 +63,27 @@ describe("MHNL-S3 permission matrix", () => {
     expect(await needs(tools, "reminder_write", { action: "cancel", reminderId: "r1" })).toBe(true);
     expect(await needs(tools, "questions_write", { action: "create", items: [{ question: "Why this role?" }] })).toBe(false);
     expect(await needs(tools, "questions_write", { action: "update", questionId: "q1", question: "changed" })).toBe(true);
+
+    // §4.5: empty/AI slots may write optimistically in rules mode; a manual
+    // lock or any delete always takes the visible confirmation path.
+    const memoryInput = {
+      action: "upsert",
+      category: "career_goal",
+      key: "target_cities",
+      content: "Shanghai",
+    };
+    expect(await needs(tools, "user_memory", memoryInput)).toBe(false);
+    await prisma.userMemoryEntry.create({
+      data: {
+        userId,
+        category: "career_goal",
+        key: "target_cities",
+        content: "manual answer",
+        source: "USER_MANUAL",
+      },
+    });
+    expect(await needs(tools, "user_memory", memoryInput)).toBe(true);
+    expect(await needs(tools, "user_memory", { action: "delete", category: "career_goal", key: "target_cities" })).toBe(true);
   });
 
   it("keeps low-risk writes gated in ask/full and red-line writes gated in every mode", async () => {
@@ -100,6 +121,25 @@ describe("MHNL-S3 optimistic undo", () => {
       .toMatchObject({ toolName: "job_note_write", action: "add", entityKind: "job_note", entityId: "note-1", canonical: true, status: "available" });
     expect(optimisticUndoMetaOf("task_write", { action: "update" }, { status: "ok", saved: true, taskId: "task-1" })).toBeNull();
     expect(optimisticUndoMetaOf("reminder_write", { action: "create" }, { status: "failed", saved: false })).toBeNull();
+    expect(optimisticUndoMetaOf("user_memory", { action: "upsert" }, {
+      status: "written",
+      saved: true,
+      created: false,
+      memoryId: "mem-1",
+      category: "career_goal",
+      key: "target_cities",
+      content: "Shanghai only",
+      source: "USER_MANUAL",
+      previousContent: "Shanghai",
+      previousSource: "USER_MANUAL",
+    })).toMatchObject({
+      toolName: "user_memory",
+      entityKind: "user_memory",
+      entityId: "mem-1",
+      previousContent: "Shanghai",
+      previousSource: "USER_MANUAL",
+      status: "available",
+    });
   });
 
   it("rolls back a created task idempotently and marks the durable receipt single-use", async () => {
@@ -144,5 +184,140 @@ describe("MHNL-S3 optimistic undo", () => {
     const result = await undoOptimisticAgentWriteAction({ conversationId: row.id, toolCallId: "toggle-call" });
     expect(result).toMatchObject({ success: true, data: { status: "conflict" } });
     expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe("paused");
+  });
+
+  it("executes user_memory upsert/delete write-through and returns undo receipts", async () => {
+    const tools = toolsFor("rules") as never as Record<string, { execute: (input: unknown, options: unknown) => Promise<Record<string, unknown>> }>;
+    const upserted = await tools.user_memory.execute(
+      { action: "upsert", category: "career_goal", key: "target_cities", content: "Shanghai remote" },
+      { toolCallId: "direct-memory-upsert", messages: [] },
+    );
+    expect(upserted).toMatchObject({
+      status: "written",
+      saved: true,
+      created: true,
+      source: "AI_EXTRACTED",
+    });
+    expect(upserted.undo).toMatchObject({
+      toolName: "user_memory",
+      entityKind: "user_memory",
+      status: "available",
+      created: true,
+    });
+    let row = await prisma.userMemoryEntry.findUniqueOrThrow({
+      where: { userId_category_key: { userId, category: "career_goal", key: "target_cities" } },
+    });
+    expect(row.content).toBe("Shanghai remote");
+
+    const deleted = await tools.user_memory.execute(
+      { action: "delete", category: "career_goal", key: "target_cities" },
+      { toolCallId: "direct-memory-delete", messages: [] },
+    );
+    expect(deleted).toMatchObject({ status: "written", saved: true, deleted: true });
+    expect(deleted.undo).toMatchObject({
+      toolName: "user_memory",
+      action: "delete",
+      previousContent: "Shanghai remote",
+      previousSource: "AI_EXTRACTED",
+    });
+    expect(await prisma.userMemoryEntry.findUnique({ where: { id: row.id } })).toBeNull();
+  });
+
+  it("rolls back a user_memory upsert and marks the receipt single-use", async () => {
+    const memory = await prisma.userMemoryEntry.create({
+      data: {
+        userId,
+        category: "career_goal",
+        key: "target_cities",
+        content: "Shanghai only",
+        source: "AI_EXTRACTED",
+      },
+    });
+    const undo = {
+      version: 1,
+      toolName: "user_memory",
+      action: "upsert",
+      status: "available",
+      entityKind: "user_memory",
+      entityId: memory.id,
+      category: "career_goal",
+      key: "target_cities",
+      content: "Shanghai only",
+      source: "AI_EXTRACTED",
+      created: true,
+    };
+    const row = await prisma.chatConversation.create({
+      data: {
+        userId,
+        messages: JSON.stringify([{
+          id: "a-memory",
+          role: "assistant",
+          parts: [{
+            type: "tool-user_memory",
+            toolCallId: "memory-upsert-call",
+            input: { action: "upsert", category: "career_goal", key: "target_cities", content: "Shanghai only" },
+            state: "output-available",
+            output: { status: "written", saved: true, memoryId: memory.id, undo },
+          }],
+        }]),
+      },
+    });
+
+    const first = await undoOptimisticAgentWriteAction({ conversationId: row.id, toolCallId: "memory-upsert-call" });
+    expect(first).toMatchObject({ success: true, data: { status: "ok" } });
+    expect(await prisma.userMemoryEntry.findUnique({ where: { id: memory.id } })).toBeNull();
+    const stored = await prisma.chatConversation.findUniqueOrThrow({ where: { id: row.id } });
+    expect(stored.messages).toContain('"status":"undone"');
+
+    const second = await undoOptimisticAgentWriteAction({ conversationId: row.id, toolCallId: "memory-upsert-call" });
+    expect(second).toMatchObject({ success: true, data: { status: "already_undone" } });
+  });
+
+  it("restores a deleted USER_MANUAL memory row with its provenance", async () => {
+    const memory = await prisma.userMemoryEntry.create({
+      data: {
+        userId,
+        category: "collaboration_habit",
+        key: "reply_style",
+        content: "concise",
+        source: "USER_MANUAL",
+      },
+    });
+    await prisma.userMemoryEntry.delete({ where: { id: memory.id } });
+    const undo = {
+      version: 1,
+      toolName: "user_memory",
+      action: "delete",
+      status: "available",
+      entityKind: "user_memory",
+      entityId: memory.id,
+      category: "collaboration_habit",
+      key: "reply_style",
+      content: "concise",
+      source: "USER_MANUAL",
+      previousContent: "concise",
+      previousSource: "USER_MANUAL",
+    };
+    const row = await prisma.chatConversation.create({
+      data: {
+        userId,
+        messages: JSON.stringify([{
+          id: "a-memory-delete",
+          role: "assistant",
+          parts: [{
+            type: "tool-user_memory",
+            toolCallId: "memory-delete-call",
+            input: { action: "delete", category: "collaboration_habit", key: "reply_style" },
+            state: "output-available",
+            output: { status: "written", saved: true, deleted: true, memoryId: memory.id, undo },
+          }],
+        }]),
+      },
+    });
+
+    const result = await undoOptimisticAgentWriteAction({ conversationId: row.id, toolCallId: "memory-delete-call" });
+    expect(result).toMatchObject({ success: true, data: { status: "ok" } });
+    const restored = await prisma.userMemoryEntry.findUniqueOrThrow({ where: { id: memory.id } });
+    expect(restored).toMatchObject({ content: "concise", source: "USER_MANUAL" });
   });
 });

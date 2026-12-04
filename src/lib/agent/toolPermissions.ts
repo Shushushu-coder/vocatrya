@@ -21,7 +21,7 @@ const P1P2_WRITE_TOOLS = [
  * only re-admit tools the runtime already registers (the base list below), and
  * only for Pilot; every other role/conversation is filtered exactly as before.
  */
-export function effectiveAgentToolNames(input: { agentRole?: string | null; freshNativeFull?: boolean; notionTools?: readonly string[]; feishuTools?: readonly string[]; taskExtraTools?: readonly string[] | null; unified?: boolean; pastConversationsSearchEnabled?: boolean }) {
+export function effectiveAgentToolNames(input: { agentRole?: string | null; freshNativeFull?: boolean; notionTools?: readonly string[]; feishuTools?: readonly string[]; taskExtraTools?: readonly string[] | null; unified?: boolean; pastConversationsSearchEnabled?: boolean; longTermMemoryEnabled?: boolean }) {
   const role = normalizeAgentRole(input.agentRole);
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
@@ -32,6 +32,9 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
     ...(role === "pilot" ? ["questions_write"] : []),
     "get_job", "list_interviews", "interview_write", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
+    // §4.5 hot-path explicit memory tool: respects the long-term memory master
+    // switch — explicit off keeps user_memory out of every surface.
+    ...(input.longTermMemoryEnabled === false ? [] : ["user_memory"]),
     ...P1P2_READ_TOOLS,
     // P1/P2 business writes are Pilot-only, matching questions_write: the
     // NULL legacy general-assistant surface must not inherit them merely
@@ -83,6 +86,11 @@ export function isLowRiskOptimisticWriteInput(
       return action === "create" || action === undefined;
     case "questions_write":
       return action === "create";
+    case "user_memory":
+      // The tool's own async approval hook still checks whether the target
+      // slot is USER_MANUAL; this predicate only marks non-delete writes as
+      // reversible enough to carry an undo receipt.
+      return action === "upsert";
     default:
       return false;
   }
@@ -125,5 +133,5 @@ export function agentToolApproval(name: string, freshNativeFull: boolean, mode: 
   if (name === "interview_write") return "always";
   // today_plan is input-conditional like add_job: only the "suggest" action
   // raises the adopt-plan card, and it keeps that gate in every mode.
-  return name === "add_job" || name === "today_plan" ? "conditional" : "none";
+  return name === "add_job" || name === "today_plan" || name === "user_memory" ? "conditional" : "none";
 }

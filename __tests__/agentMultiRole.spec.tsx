@@ -74,8 +74,11 @@ describe("per-role tool allowlists", () => {
     for (const agentRole of [null, undefined, "future-role"]) {
       const tools = buildAgentTools({ ...toolCtx, agentRole });
       expect(Object.keys(tools)).toContain("generate_cover_letter");
-      expect(Object.keys(tools)).toHaveLength(22);
+      expect(Object.keys(tools)).toContain("user_memory");
+      expect(Object.keys(tools)).toHaveLength(23);
     }
+    const memoryOffTools = buildAgentTools({ ...toolCtx, agentRole: "pilot", longTermMemoryEnabled: false });
+    expect(memoryOffTools.user_memory).toBeUndefined();
   });
 
   it("gives Pilot read-only get_resume (D02) while withholding review_resume and match_job", () => {

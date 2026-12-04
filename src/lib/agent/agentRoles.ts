@@ -55,7 +55,9 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   // Write & specialized tools are strictly scoped:
   // - insight: match_job + review_resume
   // - pilot: today_plan (write) + add_job + Notion/Feishu writes
-  // - reflect: read-only only
+  // - reflect: read-only business tools only
+  // user_memory is the deliberate cross-role exception: durable preference
+  // memory follows the user, not one professional role.
   insight: [
     "list_jobs",
     "list_questions",
@@ -71,6 +73,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "feishu_read_doc",
     "today_plan_read",
     "search_past_conversations",
+    "user_memory",
     "list_tasks",
     "list_job_notes",
     "list_reminders",
@@ -108,6 +111,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "today_plan_read",
     "today_plan",
     "search_past_conversations",
+    "user_memory",
     "list_tasks",
     "task_write",
     "list_job_notes",
@@ -138,6 +142,7 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "feishu_read_doc",
     "today_plan_read",
     "search_past_conversations",
+    "user_memory",
     "list_tasks",
     "list_job_notes",
     "list_reminders",

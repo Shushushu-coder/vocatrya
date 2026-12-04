@@ -762,6 +762,25 @@ export const AgentQuestionsWriteSchema = z.object({
 
 export type AgentQuestionsWriteInput = z.infer<typeof AgentQuestionsWriteSchema>;
 
+// §4.5 hot-path long-term memory write. Content remains constrained by the
+// deterministic memory red lines server-side; the schema only bounds shape.
+export const AgentUserMemorySchema = z.strictObject({
+  action: z.enum(["upsert", "delete"]),
+  category: z.enum([
+    "career_goal",
+    "industry_preference",
+    "resume_interview_style",
+    "collaboration_habit",
+  ]),
+  key: z.string().min(1).max(40),
+  content: z.string().min(1).max(240).optional(),
+}).superRefine((value, ctx) => {
+  if (value.action === "upsert" && !value.content?.trim()) {
+    ctx.addIssue({ code: "custom", path: ["content"], message: "content is required for upsert" });
+  }
+});
+export type AgentUserMemoryInput = z.infer<typeof AgentUserMemorySchema>;
+
 // P1/P2 business tools: aggregated writes keep the MCP tool surface bounded.
 export const AgentListTasksSchema = z.strictObject({
   query: z.string().max(200).optional(),

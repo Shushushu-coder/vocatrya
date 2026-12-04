@@ -25,6 +25,7 @@ import { buildSearchPastConversationsTool } from "./searchPastConversations";
 import { buildListInterviewsTool } from "./listInterviews";
 import { buildInterviewWriteTool } from "./interviewWrite";
 import { buildP1P2AgentTools } from "./p1p2Tools";
+import { buildUserMemoryTool } from "./userMemory";
 import type { PermissionMode } from "../preferences";
 import type { ManagedTurnContext } from "../managedTurnTypes";
 
@@ -90,6 +91,8 @@ export function buildAgentTools(ctx: {
   forceTodayPlanSuggestOnly?: boolean;
   /** M3 settings switch — explicit false keeps search_past_conversations out (3C). */
   pastConversationsSearchEnabled?: boolean;
+  /** M2/§4.5 settings switch — explicit false keeps user_memory out. */
+  longTermMemoryEnabled?: boolean;
   /**
    * Native streaming-loop heavy task bridge. Present only on the API native
    * loop; the legacy app-orchestrated comparison path keeps its synchronous
@@ -187,6 +190,11 @@ export function buildAgentTools(ctx: {
       userId: ctx.userId,
       conversationId: ctx.request?.conversationId,
     }),
+    user_memory: buildUserMemoryTool({
+      userId: ctx.userId,
+      permissionMode: ctx.permissionMode,
+      request: ctx.request,
+    }),
     ...buildP1P2AgentTools({
       userId: ctx.userId,
       pageJobId: ctx.pageContext?.jobId,
@@ -267,7 +275,7 @@ export function buildAgentTools(ctx: {
         return original === true;
       }) as never;
     }
-    for (const name of ["add_job", "questions_write", "job_note_write", "task_write", "reminder_write"]) {
+    for (const name of ["add_job", "questions_write", "job_note_write", "task_write", "reminder_write", "user_memory"]) {
       const definition = tools[name];
       const originalExecute = definition?.execute;
       if (!definition || !originalExecute) continue;

@@ -3,12 +3,19 @@ export type AgentOptimisticUndoMeta = {
   toolName: string;
   action: string;
   status: "available" | "undone";
-  entityKind: "job" | "job_note" | "task" | "reminder" | "questions";
+  entityKind: "job" | "job_note" | "task" | "reminder" | "questions" | "user_memory";
   entityId?: string;
   entityIds?: string[];
   canonical?: boolean;
   previousStatus?: string;
   previousPercentComplete?: number;
+  category?: string;
+  key?: string;
+  content?: string;
+  source?: string;
+  previousContent?: string;
+  previousSource?: string;
+  created?: boolean;
   operationId?: string;
   label?: string;
   undoneAt?: string;
@@ -84,6 +91,28 @@ export function optimisticUndoMetaOf(
     if (entityIds.length > 0) {
       return { ...base, entityKind: "questions", entityIds, label: `${entityIds.length}` };
     }
+  }
+  if (
+    toolName === "user_memory" &&
+    result.saved === true &&
+    text(result.memoryId) &&
+    text(result.category) &&
+    text(result.key) &&
+    text(result.content)
+  ) {
+    return {
+      ...base,
+      entityKind: "user_memory",
+      entityId: text(result.memoryId),
+      category: text(result.category),
+      key: text(result.key),
+      content: text(result.content),
+      source: text(result.source),
+      previousContent: text(result.previousContent),
+      previousSource: text(result.previousSource),
+      created: result.created === true,
+      label: text(result.key),
+    };
   }
   return null;
 }
