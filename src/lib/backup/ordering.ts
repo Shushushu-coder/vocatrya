@@ -84,6 +84,7 @@ export type BackupModel =
   | "TodayPlanItem"
   | "TodayPlanOperation"
   | "AgentOperationProposal"
+  | "EmailIntakeProposal"
   | "UserMemoryEntry"
   | "AutomationRun"
   | "UserSettings"
@@ -469,6 +470,15 @@ export const MODEL_SPECS: Record<BackupModel, ModelSpec> = {
     fks: {
       conversationId: "ChatConversation",
     },
+    scope: byUser,
+  },
+  // EXT-EMAIL intake proposals are user decision facts. No FK to
+  // backup-excluded scan rows by design; every JSON payload is self-contained
+  // minimized metadata (no body, no attachments, no credentials).
+  EmailIntakeProposal: {
+    delegate: "emailIntakeProposal",
+    owner: "userId",
+    fks: {},
     scope: byUser,
   },
   // M2 cross-session memory. sourceConversationId is provenance only — a
@@ -984,6 +994,7 @@ export const INSERT_ORDER: BackupModel[] = [
   "TodayPlanItem",
   "TodayPlanOperation",
   "AgentOperationProposal",
+  "EmailIntakeProposal",
   // After ChatConversation: sourceConversationId remaps through its id map.
   "UserMemoryEntry",
   "AutomationRun",

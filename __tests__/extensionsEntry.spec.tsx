@@ -25,10 +25,12 @@ import {
 } from "@/lib/agent/skills/preferences";
 import { getNotionExtensionState } from "@/lib/extensions/notion/service";
 import { getAutoApplyExtensionStatus } from "@/lib/extensions/autoApply/status";
+import { getEmailExtensionState } from "@/lib/extensions/email/service";
 
 vi.mock("@/utils/user.utils", () => ({ getCurrentUser: async () => ({ id: "extensions-user" }) }));
 vi.mock("@/lib/extensions/autoApply/status", () => ({ getAutoApplyExtensionStatus: vi.fn(async () => ({ available: true, connections: { active: 0 } })) }));
 vi.mock("@/lib/extensions/notion/service", () => ({ getNotionExtensionState: vi.fn(async () => ({ status: "DISCONNECTED" })) }));
+vi.mock("@/lib/extensions/email/service", () => ({ getEmailExtensionState: vi.fn(async () => ({ connections: [], pendingProposals: [], capabilities: { netease: true, outlook: false, gmail: false } })) }));
 
 vi.mock("@/i18n/server", () => ({
   getServerI18n: async () => ({
@@ -188,8 +190,10 @@ describe("extensions page", () => {
     expect(
       screen.getByRole("heading", { name: "extensions.title" }),
     ).toBeInTheDocument();
-    // Default tab is Connections & tools: Notion only.
+    // Default tab is Connections & tools: Notion, Feishu, and Email intake.
     expect(screen.getByTestId("extensions-card-notion")).toBeInTheDocument();
+    expect(screen.getByTestId("extensions-card-feishu")).toBeInTheDocument();
+    expect(screen.getByTestId("extensions-card-email")).toBeInTheDocument();
     expect(screen.queryByTestId("extensions-card-auto-apply")).toBeNull();
     cleanup();
     render(await ExtensionsPage({ searchParams: Promise.resolve({ tab: "companion" }) }));
@@ -210,6 +214,9 @@ describe("extensions page", () => {
     expect(
       screen.getByRole("link", { name: "extensions.notion.cta" }),
     ).toHaveAttribute("href", "/dashboard/extensions/notion");
+    expect(
+      screen.getByRole("link", { name: "extensions.email.cta" }),
+    ).toHaveAttribute("href", "/dashboard/extensions/email");
   });
 
   it("marks interview practice unavailable without a configured URL — no jump", async () => {
@@ -228,9 +235,16 @@ describe("extensions page", () => {
 
   it("uses real connected status and manages an existing Notion connection", async () => {
     vi.mocked(getNotionExtensionState).mockResolvedValueOnce({ status: "CONNECTED" } as never);
+    vi.mocked(getEmailExtensionState).mockResolvedValueOnce({
+      connections: [{ status: "CONNECTED" }],
+      pendingProposals: [],
+      capabilities: { netease: true, outlook: false, gmail: false },
+    } as never);
     render(await ExtensionsPage({ searchParams: Promise.resolve({}) }));
     expect(screen.getByTestId("extensions-notion-status")).toHaveTextContent("Connected");
     expect(screen.getByTestId("extensions-notion-cta")).toHaveTextContent("extensions.notion.manageCta");
+    expect(screen.getByTestId("extensions-email-status")).toHaveTextContent("Connected");
+    expect(screen.getByTestId("extensions-email-cta")).toHaveTextContent("extensions.email.manageCta");
     cleanup();
     render(await ExtensionsPage({ searchParams: Promise.resolve({ tab: "companion" }) }));
     expect(screen.getByTestId("extensions-auto-apply-status")).toHaveTextContent("extensions.autoApply.available");
@@ -238,9 +252,11 @@ describe("extensions page", () => {
 
   it("shows status failures without breaking the other tools", async () => {
     vi.mocked(getNotionExtensionState).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(getEmailExtensionState).mockRejectedValueOnce(new Error("offline"));
     vi.mocked(getAutoApplyExtensionStatus).mockResolvedValueOnce({ available: false } as never);
     render(await ExtensionsPage({ searchParams: Promise.resolve({}) }));
     expect(screen.getByTestId("extensions-notion-status")).toHaveTextContent("extensions.notion.statusError");
+    expect(screen.getByTestId("extensions-email-status")).toHaveTextContent("extensions.email.statusError");
     cleanup();
     vi.mocked(getAutoApplyExtensionStatus).mockResolvedValueOnce({ available: false } as never);
     render(await ExtensionsPage({ searchParams: Promise.resolve({ tab: "companion" }) }));

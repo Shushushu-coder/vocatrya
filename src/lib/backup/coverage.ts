@@ -66,6 +66,15 @@ export const INTENTIONALLY_EXCLUDED_PRISMA_MODELS = [
   // install starts unpaired and the user pairs the extension again.
   "AutoApplyExtensionPairing",
   "AutoApplyExtensionConnection",
+  // EXT-EMAIL connection state carries sealed OAuth token bundles / NetEase
+  // authorization codes bound to this install's credential store, and the
+  // sync cursor plus per-message scan cache are derived local state that is
+  // meaningless once the credential is reset. A restored install starts
+  // DISCONNECTED and the user reconnects; EmailIntakeProposal (user decision
+  // facts with minimized metadata) IS backed up through INSERT_ORDER.
+  "EmailConnection",
+  "EmailSyncState",
+  "EmailMessageScan",
 ] as const;
 
 // Agent long-task ledger (AgentTask, AgentTaskHandoff, AgentTaskEvent) is

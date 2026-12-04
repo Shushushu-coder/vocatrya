@@ -12,8 +12,8 @@ export class BackupError extends Error {
   }
 }
 
-export const BACKUP_FORMAT_VERSION = 16;
-export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const;
+export const BACKUP_FORMAT_VERSION = 17;
+export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] as const;
 export type SupportedBackupFormatVersion =
   (typeof SUPPORTED_BACKUP_FORMAT_VERSIONS)[number];
 
@@ -37,6 +37,7 @@ export const ManifestSchema = z.object({
     z.literal(14),
     z.literal(15),
     z.literal(16),
+    z.literal(17),
   ]),
   appVersion: z.string(),
   appName: z.string().optional(),
@@ -485,6 +486,28 @@ const AgentOperationProposal = z.object({
   manualResolution: optStr.optional(),
   resolvedAt: optDt.optional(),
   supersedesId: optId.optional(),
+  createdAt: dt,
+  updatedAt: dt,
+});
+
+// EXT-EMAIL intake proposals travel as minimized user decision facts.
+// sourceJson/extractionJson are opaque self-contained JSON strings here;
+// the no-body/no-credential invariant is enforced by the producing service.
+const EmailIntakeProposal = z.object({
+  id,
+  provider: str,
+  accountEmail: str,
+  dedupeKey: str,
+  kind: str,
+  status: str,
+  confidence: optInt.optional(),
+  sourceJson: str,
+  extractionJson: str,
+  matchJson: optStr.optional(),
+  confirmInputHash: optStr.optional(),
+  resultJson: optStr.optional(),
+  errorCode: optStr.optional(),
+  decidedAt: optDt.optional(),
   createdAt: dt,
   updatedAt: dt,
 });
@@ -1543,6 +1566,7 @@ export const BackupDataSchema = z.object({
   TodayPlanItem: group(TodayPlanItem),
   TodayPlanOperation: group(TodayPlanOperation),
   AgentOperationProposal: group(AgentOperationProposal),
+  EmailIntakeProposal: group(EmailIntakeProposal),
   UserMemoryEntry: group(UserMemoryEntry),
   AutomationRun: group(AutomationRun),
   UserSettings: group(UserSettings),

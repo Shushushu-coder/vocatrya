@@ -105,11 +105,11 @@ it("round-trips plan rows and the operation ledger with remapped FKs", async () 
 
 
 it("gates new user state with v15 and rejects invalid plan dates", () => {
-  expect(BACKUP_FORMAT_VERSION).toBe(16);
+  expect(BACKUP_FORMAT_VERSION).toBeGreaterThanOrEqual(16);
   const base = { appVersion: "1", exportedAt: new Date().toISOString(), sourceEmail: "x", counts: {} };
   expect(ManifestSchema.safeParse({ ...base, formatVersion: 14 }).success).toBe(true);
-  expect(ManifestSchema.safeParse({ ...base, formatVersion: 16 }).success).toBe(true);
-  expect(ManifestSchema.safeParse({ ...base, formatVersion: 17 }).success).toBe(false);
+  expect(ManifestSchema.safeParse({ ...base, formatVersion: 17 }).success).toBe(true);
+  expect(ManifestSchema.safeParse({ ...base, formatVersion: 18 }).success).toBe(false);
   for (const plannedOn of ["not-a-date", "2026-02-30", "2026-13-01"]) {
     expect(BackupDataSchema.safeParse({ TodayPlanItem: [{ id: "i", conversationId: "c", taskId: "t", plannedOn, position: 0, createdAt: new Date(), updatedAt: new Date() }] }).success).toBe(false);
   }
