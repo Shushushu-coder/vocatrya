@@ -5,7 +5,7 @@ import { personalInstructionsBlock, permissionInstructions, permissionModeOfCont
 import { assertManagedHistoricalExecution } from "@/lib/ai/managed-provenance";
 import { hasArchivedJobReference } from "@/lib/agent/archiveVisibility";
 import { generateId } from "ai";
-import { admitConversationRequest, cancelConversationRequest, finishConversationRequest, ConversationRequestError, type ConversationRequest } from "@/lib/agent/conversationRequest";
+import { admitConversationRequest, admittedApprovalToolCallIds, cancelConversationRequest, finishConversationRequest, ConversationRequestError, type ConversationRequest } from "@/lib/agent/conversationRequest";
 import { resolveNotionAgentToolNames } from "@/lib/extensions/notion/service";
 import { resolveFeishuAgentToolNames } from "@/lib/extensions/feishu/service";
 import { conversationCommitStream } from "@/lib/agent/conversationStream";
@@ -940,7 +940,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
     // An approved request that was cancelled before its tool checkpoint must
     // never be transparently resumed by a subsequent ordinary SDK send.
     const executionMessages = retained.map(message => ({ ...message, parts: message.parts.map(part => {
-      if (isToolUIPart(part) && (part.state === "approval-responded" || part.state === "approval-requested") && part.toolCallId !== request.approvalToolCallId) {
+      if (isToolUIPart(part) && (part.state === "approval-responded" || part.state === "approval-requested") && !admittedApprovalToolCallIds(request).includes(part.toolCallId)) {
         return { ...part, state: "output-error" as const, approval: undefined, errorText: part.state === "approval-requested" ? "This proposal is awaiting a separate user decision." : "The earlier request stopped before this operation was saved." };
       }
       return part;

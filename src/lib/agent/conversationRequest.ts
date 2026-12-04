@@ -1,5 +1,7 @@
 import { decodeHistory } from "./historyCodec";
-import { permissionModeOfContext } from "./preferences";
+import { permissionModeOfContext, type PermissionMode } from "./preferences";
+import { isLowRiskOptimisticWriteInput } from "./toolPermissions";
+import { optimisticUndoMetaOf } from "./optimisticUndo";
 import "server-only";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
@@ -196,6 +198,12 @@ export class ConversationRequestError extends Error {
     this.name = "ConversationRequestError";
   }
 }
+export type ConversationApprovalDecision = {
+  approvalId: string;
+  decision: boolean;
+  reason?: string;
+  editedInput?: Record<string, unknown>;
+};
 export type ConversationOperation = {
   operation: "send" | "regenerate" | "approval" | "retry_step" | "reanswer";
   newMessage?: UIMessage;
@@ -203,6 +211,8 @@ export type ConversationOperation = {
   approvalId?: string;
   decision?: boolean;
   reason?: string;
+  editedInput?: Record<string, unknown>;
+  decisions?: ConversationApprovalDecision[];
   turnId?: string;
   stepIndex?: number;
   role?: "pilot" | "insight" | "reflect";
@@ -211,6 +221,8 @@ export type ConversationOperation = {
 export type ConversationRequest = {
   operation?: ConversationOperation["operation"];
   approvalToolCallId?: string;
+  approvalToolCallIds?: string[];
+  permissionMode?: PermissionMode;
   userId: string;
   conversationId: string;
   requestId: string;
@@ -260,6 +272,11 @@ export function blockingPendingApprovals(messages: UIMessage[]) {
 }
 export { hasWriteReceipt };
 
+export function admittedApprovalToolCallIds(request: ConversationRequest): string[] {
+  if (request.approvalToolCallIds?.length) return request.approvalToolCallIds;
+  return request.approvalToolCallId ? [request.approvalToolCallId] : [];
+}
+
 export async function admitConversationRequest(input: ConversationOperation & {
   userId: string; conversationId: string; requestId: string; expectedRevision: number;
 }, db: PrismaClient = prisma): Promise<ConversationRequest> {
@@ -308,6 +325,7 @@ export async function admitConversationRequest(input: ConversationOperation & {
       const hasBlockingPending =
         blockingTranscript.length > 0 || Boolean(blockingProposal);
       let approvalToolCallId: string | undefined;
+      let approvalToolCallIds: string[] | undefined;
       let approvedWriteTask = false;
       let nativeImages: ConversationRequest["nativeImages"];
       let mediaAttachments: ConversationRequest["mediaAttachments"];
@@ -415,35 +433,86 @@ export async function admitConversationRequest(input: ConversationOperation & {
           if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
         }
       } else {
-        const proposal = pending.find(p => p.part.approval?.id === input.approvalId);
-        const isDraftAdopt = proposal ? isTodayPlanSuggestApprovalPart(proposal.part) : false;
+        const wireDecisions: ConversationApprovalDecision[] = input.decisions ?? [
+          {
+            approvalId: input.approvalId ?? "",
+            decision: input.decision === true,
+            ...(input.reason ? { reason: input.reason } : {}),
+            ...(input.editedInput ? { editedInput: input.editedInput } : {}),
+          },
+        ];
+        const approvalIds = wireDecisions.map((item) => item.approvalId);
         if (
-          !proposal ||
-          proposal.message.role !== "assistant" ||
-          (!isDraftAdopt && proposal.message.id !== messages.at(-1)?.id) ||
-          typeof input.decision !== "boolean" ||
-          !proposal.part.toolCallId ||
-          !proposal.part.type.startsWith("tool-") ||
-          proposal.part.input === undefined
-        )
+          wireDecisions.length < 1 ||
+          wireDecisions.length > 20 ||
+          new Set(approvalIds).size !== approvalIds.length ||
+          wireDecisions.some((item) => !item.approvalId || typeof item.decision !== "boolean")
+        ) {
           return { error: "CONVERSATION_TURN_CONFLICT" as const };
-        approvalToolCallId = proposal.part.toolCallId;
-        // Detached writes: the proposal row takes the decision in the same
-        // transaction — an approve CAS mints the harness task here, so the
-        // resumed turn's tool execute can only read real persisted state.
-        if (isDetachedWriteTool(getToolName(proposal.part))) {
-          const decision = await decideOperationProposalInTx(tx, {
-            userId: input.userId,
-            toolCallId: proposal.part.toolCallId,
-            decision: input.decision ? "approve" : "reject",
-            reason: input.reason,
-            mirrorPart: false,
-          }).catch(() => null);
-          if (decision?.state === "approved") approvedWriteTask = true;
-          else if (decision?.state !== "rejected")
-            return { error: "CONVERSATION_TURN_CONFLICT" as const };
         }
-        Object.assign(proposal.part, { state: "approval-responded", approval: { id: input.approvalId, approved: input.decision, ...(input.reason ? { reason: input.reason } : {}) } });
+        const admittedIds: string[] = [];
+        const seenToolCallIds = new Set<string>();
+        for (const item of wireDecisions) {
+          const proposal = pending.find(p => p.part.approval?.id === item.approvalId);
+          const isDraftAdopt = proposal ? isTodayPlanSuggestApprovalPart(proposal.part) : false;
+          if (
+            !proposal ||
+            proposal.message.role !== "assistant" ||
+            (!isDraftAdopt && proposal.message.id !== messages.at(-1)?.id) ||
+            typeof item.decision !== "boolean" ||
+            !proposal.part.toolCallId ||
+            !proposal.part.type.startsWith("tool-") ||
+            proposal.part.input === undefined ||
+            seenToolCallIds.has(proposal.part.toolCallId)
+          )
+            return { error: "CONVERSATION_TURN_CONFLICT" as const };
+          seenToolCallIds.add(proposal.part.toolCallId);
+
+          const detached = isDetachedWriteTool(getToolName(proposal.part));
+          if (item.editedInput !== undefined) {
+            // External detached proposals are immutable by contract: the row's
+            // hash is the exact remote payload the user approved. Local tool
+            // inputs remain execution-validated by their tool schemas below.
+            if (
+              detached ||
+              item.decision !== true ||
+              typeof item.editedInput !== "object" ||
+              item.editedInput === null ||
+              Array.isArray(item.editedInput) ||
+              JSON.stringify(item.editedInput).length > 100_000
+            ) {
+              return { error: "CONVERSATION_TURN_CONFLICT" as const };
+            }
+            Object.assign(proposal.part, { input: item.editedInput });
+          }
+
+          // Detached writes: the proposal row takes the decision in the same
+          // transaction — an approve CAS mints the harness task here, so the
+          // resumed turn's tool execute can only read real persisted state.
+          if (detached) {
+            const decision = await decideOperationProposalInTx(tx, {
+              userId: input.userId,
+              toolCallId: proposal.part.toolCallId,
+              decision: item.decision ? "approve" : "reject",
+              reason: item.reason,
+              mirrorPart: false,
+            }).catch(() => null);
+            if (decision?.state === "approved") approvedWriteTask = true;
+            else if (decision?.state !== "rejected")
+              return { error: "CONVERSATION_TURN_CONFLICT" as const };
+          }
+          Object.assign(proposal.part, {
+            state: "approval-responded",
+            approval: {
+              id: item.approvalId,
+              approved: item.decision,
+              ...(item.reason ? { reason: item.reason } : {}),
+            },
+          });
+          admittedIds.push(proposal.part.toolCallId);
+        }
+        approvalToolCallId = admittedIds[0];
+        approvalToolCallIds = admittedIds;
       }
       const updated = await tx.chatConversation.updateMany({
         where: { id: row.id, userId: input.userId, revision: input.expectedRevision, activeRequestId: null },
@@ -459,7 +528,7 @@ export async function admitConversationRequest(input: ConversationOperation & {
         context: row.context,
         rawMessages: JSON.stringify(messages),
       });
-      return { request: { operation: input.operation, approvalToolCallId, userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false, nativeImages, mediaAttachments }, kickWrite: approvedWriteTask };
+      return { request: { operation: input.operation, approvalToolCallId, permissionMode: permissionModeOfContext(row.context), userId: input.userId, conversationId: row.id, requestId: input.requestId, revision: row.revision + 1, messages, responseMessageId: "", released: false, wrote: false, nativeImages, mediaAttachments, approvalToolCallIds }, kickWrite: approvedWriteTask };
     });
     if ("error" in result) return fail(result.error!);
     if (result.kickWrite) {
@@ -513,8 +582,14 @@ export async function checkpointConversationTool<T>(request: ConversationRequest
     // Approval-gated tools bind their execution to the admitted approval's
     // own toolCall: a stale or re-proposed call id on a different turn must
     // not inherit the earlier approval.
-    if (request.operation === "approval" && APPROVAL_BOUND_TOOL_RECEIPTS.has(receipt.toolName) && receipt.toolCallId !== request.approvalToolCallId) return fail("CONVERSATION_TURN_CONFLICT");
-    const output = await mutate(tx);
+    if (request.operation === "approval" && APPROVAL_BOUND_TOOL_RECEIPTS.has(receipt.toolName) && !admittedApprovalToolCallIds(request).includes(receipt.toolCallId)) return fail("CONVERSATION_TURN_CONFLICT");
+    const rawOutput = await mutate(tx);
+    const undo = request.permissionMode === "rules" && isLowRiskOptimisticWriteInput(receipt.toolName, receipt.input, "rules")
+      ? optimisticUndoMetaOf(receipt.toolName, receipt.input, rawOutput)
+      : null;
+    const output = undo && rawOutput && typeof rawOutput === "object" && !Array.isArray(rawOutput)
+      ? { ...(rawOutput as Record<string, unknown>), undo } as T
+      : rawOutput;
     let message = messages.find(m => m.id === request.responseMessageId);
     if (!message) { message = { id: request.responseMessageId, role: "assistant", parts: [] }; messages.push(message); }
     const at = message.parts.findIndex(p => isToolUIPart(p) && p.toolCallId === receipt.toolCallId);
@@ -561,29 +636,6 @@ export async function finishConversationRequest(request: ConversationRequest, in
         turnKey,
         message: responseMessage,
       });
-      // Full access is a persisted creation-time user choice, never a model
-      // argument or a preference changed while this request was executing.
-      if (permissionModeOfContext(row.context) === "full") {
-        for (const part of responseMessage.parts) {
-          if (!isToolUIPart(part) || part.state !== "approval-requested") continue;
-          const proposal = await tx.agentOperationProposal.findFirst({ where: {
-            userId: request.userId, conversationId: row.id,
-            messageId: responseMessage.id, toolCallId: part.toolCallId, status: "PROPOSED",
-          } });
-          if (proposal) {
-            const decision = await decideOperationProposalInTx(tx, {
-              userId: request.userId, proposalId: proposal.id, decision: "approve",
-              reason: "FULL_ACCESS_PREAUTHORIZED", mirrorPart: false,
-            });
-            if (decision.state === "approved") {
-              Object.assign(part, { state: "output-available", output: {
-                saved: false, tool: proposal.toolName, status: "queued", code: "QUEUED",
-                proposalId: proposal.id, taskId: decision.taskId, taskStatus: "QUEUED",
-              } });
-            }
-          }
-        }
-      }
     }
     await reconcileConversationProposals(tx, { id: row.id, userId: row.userId }, finalMessages);
     const saved = await tx.chatConversation.updateMany({ where: ownedWhere(request), data: { messages: JSON.stringify(finalMessages), revision: { increment: 1 }, activeRequestId: null, activeRequestExpiresAt: null,

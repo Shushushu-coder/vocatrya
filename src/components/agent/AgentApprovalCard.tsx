@@ -26,7 +26,12 @@ import {
 import { feishuCopy, type FeishuCopyKey } from "@/lib/extensions/feishu/copy";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
 
-type Respond = (r: { id: string; approved: boolean; reason?: string }) => void;
+type Respond = (r: {
+  id: string;
+  approved: boolean;
+  reason?: string;
+  editedInput?: Record<string, unknown>;
+}) => void;
 
 function Row({ label, value }: { label: string; value?: string }) {
   if (!value) return null;
@@ -547,6 +552,9 @@ export function AgentApprovalCard({
   const { t, locale } = useI18n();
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
+  const [editingInput, setEditingInput] = useState(false);
+  const [inputDraft, setInputDraft] = useState("");
+  const [inputEditError, setInputEditError] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
   // A blocking decision: focus moves here when it appears.
@@ -619,6 +627,35 @@ export function AgentApprovalCard({
     part.state === "output-error" && typeof (part as { errorText?: unknown }).errorText === "string"
       ? ((part as { errorText?: string }).errorText as string)
       : undefined;
+  const inputJson = JSON.stringify(input, null, 2);
+  const canEditInput =
+    part.state === "approval-requested" &&
+    !isNotionAgentToolName(toolName) &&
+    !isFeishuAgentToolName(toolName);
+  const confirmApproval = () => {
+    if (!approvalId) return;
+    if (!editingInput) {
+      onRespond({ id: approvalId, approved: true });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(inputDraft) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setInputEditError(t("agent.approvalInputEditInvalid"));
+        return;
+      }
+      setInputEditError(null);
+      onRespond({
+        id: approvalId,
+        approved: true,
+        ...(inputDraft.trim() === inputJson.trim()
+          ? {}
+          : { editedInput: parsed as Record<string, unknown> }),
+      });
+    } catch {
+      setInputEditError(t("agent.approvalInputEditInvalid"));
+    }
+  };
 
   return (
     <Confirmation
@@ -677,6 +714,36 @@ export function AgentApprovalCard({
         approvalId && <AgentProposalStatus approvalId={approvalId} />}
 
       <ConfirmationRequest>
+        {canEditInput ? (
+          <div className="space-y-2">
+            <ConfirmationAction
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={() => {
+                setEditingInput((open) => {
+                  if (!open) setInputDraft(inputJson);
+                  return !open;
+                });
+                setInputEditError(null);
+              }}
+            >
+              {editingInput ? t("agent.approvalInputEditHide") : t("agent.approvalInputEdit")}
+            </ConfirmationAction>
+            {editingInput ? (
+              <div className="space-y-1">
+                <Textarea
+                  value={inputDraft}
+                  onChange={(event) => setInputDraft(event.target.value)}
+                  rows={Math.min(12, Math.max(4, inputJson.split("\n").length))}
+                  className="font-mono text-xs"
+                  aria-label={t("agent.approvalInputEdit")}
+                />
+                <p className="text-xs text-muted-foreground">{t("agent.approvalInputEditHint")}</p>
+                {inputEditError ? <p className="text-xs text-destructive">{inputEditError}</p> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {declining && (
           <div className="space-y-2">
             <Textarea
@@ -710,9 +777,7 @@ export function AgentApprovalCard({
       {!declining && (
         <ConfirmationActions>
           <ConfirmationAction
-            onClick={() =>
-              approvalId && onRespond({ id: approvalId, approved: true })
-            }
+            onClick={confirmApproval}
           >
             {t(toolName === "today_plan" && input.action === "suggest" ? "todayPlan.adopt" : "agent.confirm")}
           </ConfirmationAction>

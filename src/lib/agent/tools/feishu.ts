@@ -3,7 +3,7 @@ import "server-only";
 import { tool, type ToolSet } from "ai";
 import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
-import type { ConversationRequest } from "../conversationRequest";
+import { admittedApprovalToolCallIds, type ConversationRequest } from "../conversationRequest";
 import { ConversationRequestError } from "../conversationRequest";
 import {
   AgentFeishuReadDocSchema,
@@ -254,7 +254,7 @@ function buildFeishuWriteTool(ctx: Ctx, toolName: string) {
       if (
         !request ||
         request.operation !== "approval" ||
-        request.approvalToolCallId !== toolCallId
+        !admittedApprovalToolCallIds(request).includes(toolCallId)
       ) {
         const error = new ConversationRequestError(
           "CONVERSATION_TURN_CONFLICT",

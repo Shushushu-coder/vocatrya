@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 export type AgentToolTimelineItem = {
   key: string;
   label: string;
-  state: "running" | "completed" | "failed" | "approval" | "denied";
+  state: "running" | "completed" | "failed" | "approval" | "denied" | "stopped";
   inputSummary?: string | null;
   resultSummary?: string | null;
   durationMs?: number | null;
@@ -33,6 +33,8 @@ function statusIcon(state: AgentToolTimelineItem["state"]) {
       return <ShieldAlert className="size-3.5" aria-hidden />;
     case "denied":
       return <CircleAlertIcon className="size-3.5" aria-hidden />;
+    case "stopped":
+      return <CircleAlertIcon className="size-3.5 text-muted-foreground" aria-hidden />;
   }
 }
 
@@ -63,6 +65,7 @@ export function AgentToolTimelineGroup({
   if (items.length === 0) return null;
 
   const failed = items.some((item) => item.state === "failed");
+  const stopped = items.some((item) => item.state === "stopped");
   const denied = items.some((item) => item.state === "denied");
   const completedCount = items.filter((item) => item.state === "completed").length;
   const collapsedLabel =
@@ -76,7 +79,7 @@ export function AgentToolTimelineGroup({
   return (
     <section
       data-testid="agent-tool-trace"
-      data-state={active ? "active" : failed ? "failed" : denied ? "denied" : "completed"}
+      data-state={active ? "active" : failed ? "failed" : stopped ? "stopped" : denied ? "denied" : "completed"}
       className="overflow-hidden rounded-md border bg-muted/15 text-xs"
     >
       <button
@@ -94,11 +97,13 @@ export function AgentToolTimelineGroup({
             ? t("agent.toolTraceRunning")
             : failed
               ? t("agent.toolTraceFailed")
-              : denied
-                ? t("agent.toolTraceDenied")
-                : items.length === 1
-                ? t("agent.toolTraceDone")
-                : t("agent.toolTraceDoneCount", { count: items.length })}
+              : stopped
+                ? t("agent.toolTraceStopped")
+                : denied
+                  ? t("agent.toolTraceDenied")
+                  : items.length === 1
+                  ? t("agent.toolTraceDone")
+                  : t("agent.toolTraceDoneCount", { count: items.length })}
         </span>
         <ChevronDownIcon
           className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-180")}

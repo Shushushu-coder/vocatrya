@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { AgentAnswerActions } from "@/components/agent/AgentAnswerActions";
 import { AgentApprovalCard } from "@/components/agent/AgentApprovalCard";
+import { AgentChangesetApprovalCard } from "@/components/agent/AgentChangesetApprovalCard";
 import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
 import { AgentMatchContent } from "@/components/agent/AgentMatchContent";
 import { AgentResultCard } from "@/components/agent/AgentResultCard";
@@ -172,9 +173,27 @@ const PROMINENT_RESULT_TOOLS = new Set([
   "suggest_role",
 ]);
 
+function hasVisibleUndoReceipt(output: unknown): boolean {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return false;
+  const record = output as Record<string, unknown>;
+  const undo = record.undo;
+  return Boolean(
+    (undo && typeof undo === "object" && !Array.isArray(undo)) ||
+      record.undoable === true,
+  );
+}
+
 function isProminentToolResult(part: ToolUIPart): boolean {
   const tool = getToolName(part);
   if (part.state === "output-available" && PROMINENT_RESULT_TOOLS.has(tool)) {
+    return true;
+  }
+  // Undo is a user action, not trace metadata: a reversible write receipt must
+  // remain visible after the surrounding tool trace collapses.
+  if (
+    part.state === "output-available" &&
+    hasVisibleUndoReceipt((part as { output?: unknown }).output)
+  ) {
     return true;
   }
   if (part.state === "output-error" && tool === "add_job") {
@@ -186,6 +205,7 @@ function isProminentToolResult(part: ToolUIPart): boolean {
 function toolTimelineItem(
   part: MessagePart,
   t: (key: string) => string,
+  messageStopped = false,
 ): AgentToolTimelineItem | null {
   if (isAgentNativeToolPart(part)) {
     const data = part.data;
@@ -195,7 +215,9 @@ function toolTimelineItem(
       label: labelKey ? t(labelKey) : t("agent.tools.generic"),
       state:
         data.status === "running"
-          ? "running"
+          ? messageStopped
+            ? "stopped"
+            : "running"
           : data.status === "completed"
             ? "completed"
             : data.status === "approval_required" || data.status === "queued"
@@ -224,7 +246,9 @@ function toolTimelineItem(
             ? "denied"
             : part.state === "approval-requested"
               ? "approval"
-              : "running",
+              : messageStopped
+                ? "stopped"
+                : "running",
     inputSummary: safeActionInputSummary((part as { input?: unknown }).input),
     resultSummary:
       part.state === "output-error"
@@ -244,6 +268,7 @@ export function AgentChatMessages() {
     retryStep,
     nativeSession,
     addToolApprovalResponse,
+    addToolApprovalDecisions,
     approvalPending,
     conversationId,
     contextUsage,
@@ -281,11 +306,12 @@ export function AgentChatMessages() {
     part: ToolUIPart,
     key: number | string,
     messageIndex: number,
-    options?: { omitResultCard?: boolean },
+    options?: { omitResultCard?: boolean; suppressApprovalRequestCard?: boolean; stopped?: boolean },
   ): ReactNode => {
     switch (part.state) {
       case "input-streaming":
       case "input-available": {
+        if (options?.stopped) return null;
         const tool = getToolName(part);
         const streamed = isNestedTool(tool) ? toolStreams[part.toolCallId] : undefined;
         if (!streamed) return <AgentToolRunningCard key={key} part={part} />;
@@ -312,12 +338,14 @@ export function AgentChatMessages() {
         }
         return (
           <Fragment key={key}>
-            <AgentApprovalCard
-              part={part}
-              pastedText={pastedText}
-              priorMessages={messages.slice(0, messageIndex)}
-              onRespond={addToolApprovalResponse}
-            />
+            {options?.suppressApprovalRequestCard && part.state === "approval-requested" ? null : (
+              <AgentApprovalCard
+                part={part}
+                pastedText={pastedText}
+                priorMessages={messages.slice(0, messageIndex)}
+                onRespond={addToolApprovalResponse}
+              />
+            )}
             {!options?.omitResultCard &&
             (part.state === "output-available" || part.state === "output-error") ? (
               <AgentResultCard part={part} />
@@ -414,15 +442,36 @@ export function AgentChatMessages() {
               ) : null}
               {buildTimelineEntries(message.parts).map((entry) => {
                 if (entry.kind === "tools") {
+                  const messageStopped = Boolean(msgMeta?.stopped);
                   const items = entry.entries
-                    .map(({ part }) => toolTimelineItem(part, t))
+                    .map(({ part }) => toolTimelineItem(part, t, messageStopped))
                     .filter((item): item is AgentToolTimelineItem => Boolean(item));
                   const prominent = entry.entries.filter(
                     (item): item is { part: ToolUIPart; index: number } =>
                       isStaticToolUIPart(item.part) && isProminentToolResult(item.part),
                   );
+                  const pendingApprovals = entry.entries
+                    .map(({ part }) => part)
+                    .filter(
+                      (part): part is ToolUIPart =>
+                        isStaticToolUIPart(part) &&
+                        part.state === "approval-requested" &&
+                        Boolean(part.approval?.id),
+                    );
+                  const useChangesetCard = pendingApprovals.length >= 2;
+                  const changesetIds = new Set(
+                    useChangesetCard ? pendingApprovals.map((part) => part.toolCallId) : [],
+                  );
                   return (
                     <Fragment key={`tools-${message.id}-${entry.entries[0]?.index ?? 0}`}>
+                      {useChangesetCard ? (
+                        <AgentChangesetApprovalCard
+                          parts={pendingApprovals}
+                          pastedText={pastedText}
+                          priorMessages={messages.slice(0, messageIndex)}
+                          onRespondBatch={addToolApprovalDecisions}
+                        />
+                      ) : null}
                       <AgentToolTimelineGroup items={items}>
                         {entry.entries.map(({ part, index }) => {
                           if (isAgentNativeToolPart(part)) {
@@ -431,6 +480,8 @@ export function AgentChatMessages() {
                           if (!isStaticToolUIPart(part)) return null;
                           return renderStaticToolDetail(part, index, messageIndex, {
                             omitResultCard: isProminentToolResult(part),
+                            suppressApprovalRequestCard: changesetIds.has(part.toolCallId),
+                            stopped: messageStopped,
                           });
                         })}
                       </AgentToolTimelineGroup>

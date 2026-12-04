@@ -879,4 +879,26 @@ describe("AgentChatMessages", () => {
     await expandTrace();
     expect(screen.getAllByRole("button", { name: /retry/i })).toHaveLength(1);
   });
+
+  it("renders interrupted running tools as stopped terminal state instead of running on reopened messages", async () => {
+    chat.messages = [
+      assistant([
+        {
+          type: "tool-review_resume",
+          toolCallId: "rv-stop",
+          state: "input-available",
+          input: {},
+        },
+      ], { metadata: { stopped: true, stoppedAt: "2026-01-01T00:00:00.000Z" } }),
+    ];
+    render(<AgentChatMessages />);
+    const trace = screen.getByTestId("agent-tool-trace");
+    expect(trace).toHaveAttribute("data-state", "stopped");
+    expect(trace).toHaveTextContent("Stopped");
+    expect(trace).not.toHaveTextContent("Running");
+    expect(screen.queryByText(/reviewing your resume/i)).not.toBeInTheDocument();
+    await expandTrace();
+    expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent("Stopped");
+    expect(screen.queryByText(/reviewing your resume/i)).not.toBeInTheDocument();
+  });
 });

@@ -471,4 +471,68 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
     };
     expect(callArg.prompt).toContain("text-only mode with no Vocatrya business tools");
   });
+
+  it("splits mixed read and approval-gated write calls: reads finish, write pauses without execution", async () => {
+    const events: string[] = [];
+    (buildAgentTools as any).mockReturnValue({
+      list_jobs: tool({
+        description: "list jobs",
+        inputSchema: z.object({}),
+        execute: async () => {
+          events.push("execute:list_jobs");
+          return { status: "ok", jobs: [{ id: "job-1", title: "SWE" }] };
+        },
+      }),
+      task_write: tool({
+        description: "write task",
+        inputSchema: z.object({ action: z.string(), title: z.string().optional() }),
+        needsApproval: true,
+        execute: async () => {
+          events.push("execute:task_write");
+          return { status: "ok", saved: true };
+        },
+      }),
+    } satisfies Partial<ToolSet>);
+
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start" as const, warnings: [] },
+            { type: "tool-call" as const, toolCallId: "read-1", toolName: "list_jobs", input: "{}" },
+            { type: "tool-call" as const, toolCallId: "write-1", toolName: "task_write", input: '{"action":"create","title":"Prepare"}' },
+            { type: "finish" as const, finishReason: { unified: "tool-calls" as const, raw: "tool_calls" }, usage },
+          ],
+        }),
+      })),
+    };
+
+    const { writer, chunks } = captureWriter();
+    const result = await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-mixed-approval",
+      connectionId: "conn-1",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-chat",
+      systemPrompt: "System",
+      messages: [userMsg("list jobs and create a task")],
+      writer,
+      signal: new AbortController().signal,
+      deps: { languageModel: lm as never },
+    });
+
+    expect(result.paused).toBe(true);
+    expect(events).toEqual(["execute:list_jobs"]);
+    expect(lm.doStream).toHaveBeenCalledTimes(1);
+    expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "read-1")).toBe(true);
+    expect(chunks.some((c) => c.type === "tool-approval-request" && c.toolCallId === "write-1")).toBe(true);
+    expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "write-1")).toBe(false);
+  });
+
 });

@@ -15,9 +15,8 @@
  * - Operations requiring user approval NEVER block inside MCP `tools/call`:
  *   they synchronously persist a frozen `AgentOperationProposal` row and
  *   immediately return an honest `approval_required` receipt (never `saved:true`).
- * - Full-access detached external writes atomically create + pre-authorize an
- *   `AgentOperationProposal` + `HarnessTask` and return an honest `queued`
- *   receipt (never `saved:true`).
+ * - Detached external writes stay approval-gated in every permission mode;
+ *   no remote call is made before the user's admitted approval turn.
  *
  * Same globalThis-singleton technique as connection-tickets.ts: the Next
  * standalone server compiles route entries into separate webpack bundles, so
@@ -99,7 +98,6 @@ import {
   isDetachedWriteTool,
 } from "@/lib/agent/detachedWrite";
 import {
-  createAndApproveFullAccessProposal,
   createNativeOperationProposal,
 } from "@/lib/agent/operationProposal";
 import { executeInterviewWrite } from "@/lib/agent/interviewWrite.server";
@@ -1235,31 +1233,6 @@ export async function executeNativeBusinessToolCall(input: {
     }
   }
 
-  // 6. notion_update_content (in-place body edit — immediate, no proposal card)
-  if (name === NOTION_TOOL.updateContent) {
-    const parsed = AgentNotionUpdateContentSchema.safeParse(args ?? {});
-    if (!parsed.success) {
-      return {
-        ok: false,
-        error: `invalid input: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
-      };
-    }
-    const tools = buildNotionAgentTools(toolContext(record, db));
-    const executor = tools[NOTION_TOOL.updateContent] as unknown as ExecutableTool | undefined;
-    if (!executor?.execute) return { ok: false, error: "tool unavailable" };
-    try {
-      const result = await executor.execute(parsed.data, {
-        toolCallId: "mcp",
-        messages: [],
-        abortSignal: undefined,
-      });
-      return okJson(result);
-    } catch (error) {
-      log.error("[native-mcp] notion_update_content failed", { error: String(error) });
-      return { ok: false, error: "tool execution failed" };
-    }
-  }
-
   // 7. Detached external writes (Notion create/append/update_record/delete, Feishu writes)
   if (isDetachedWriteTool(name)) {
     const spec = DETACHED_WRITE_SPECS[name];
@@ -1277,48 +1250,6 @@ export async function executeNativeBusinessToolCall(input: {
     }
     const inputHash = detachedWriteInputHash(parsed.data);
     const material = await detachedConnectionMaterial(record.userId, name, db);
-
-    // Full-access pre-authorized Notion writes still flow through the durable
-    // proposal + harness queue (never blocking remote HTTP in MCP and never
-    // claiming saved:true before a verified receipt lands).
-    if (approvalPolicy === "none") {
-      try {
-        const queued = await createAndApproveFullAccessProposal(db, {
-          userId: record.userId,
-          conversationId: record.conversationId,
-          turnKey: record.turnKey,
-          toolName: name,
-          validatedInput: parsed.data,
-          inputHash,
-          material,
-        });
-        record.mintedProposalIds.add(queued.proposalId);
-        if (input.kickRunner) {
-          input.kickRunner(db);
-        } else {
-          void import("@/lib/harness/runner")
-            .then((m) => m.kickHarnessRunner(db))
-            .catch(() => undefined);
-        }
-        return okJson({
-          saved: false,
-          status: "queued",
-          code: "QUEUED",
-          tool: name,
-          proposalId: queued.proposalId,
-          approvalId: queued.approvalId,
-          taskId: queued.taskId,
-          taskStatus: "QUEUED",
-          summary: boundedSummary(spec.summaryOf(parsed.data)),
-        });
-      } catch (error) {
-        log.error("[native-mcp] full-access detached proposal failed", {
-          tool: name,
-          error: String(error),
-        });
-        return { ok: false, error: "failed to queue external write" };
-      }
-    }
 
     // Standard approval-gated detached external write: freeze proposal, zero remote call.
     try {
