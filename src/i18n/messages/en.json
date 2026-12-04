@@ -2920,7 +2920,28 @@
     "taskWriteCompleted": "Task completed: {title}",
     "taskWriteCancelled": "Task cancelled: {title}",
     "jobNoteAdded": "Note added to {job}",
-    "reminderCreated": "Reminder created: {title}"
+    "reminderCreated": "Reminder created: {title}",
+    "backgroundTask": {
+      "matchLabel": "Job match",
+      "reviewLabel": "Resume review",
+      "queued": "Queued",
+      "running": "Running",
+      "cancelling": "Cancelling",
+      "cancel": "Cancel",
+      "succeeded": "Completed",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "cancelledDetail": "The background task was cancelled. No further work will run.",
+      "retry": "Retry",
+      "retrying": "Retrying…",
+      "viewResult": "View result",
+      "collapse": "Collapse",
+      "step": {
+        "PIN_INPUTS": "Preparing inputs",
+        "RUN_ANALYSIS": "Analyzing",
+        "COMMIT_RESULT": "Saving result"
+      }
+    }
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",

@@ -979,3 +979,134 @@ describe("backup classification", () => {
     expect(BackupDataSchema.shape).not.toHaveProperty("AgentToolExecution");
   });
 });
+
+describe("canonical match_job — MHNL-S4 background receipt", () => {
+  function backgroundTool(input: {
+    request: ConversationRequest;
+    pageJobId: string;
+    fetchImpl: typeof fetch;
+  }) {
+    return buildCanonicalMatchJobTool({
+      userId,
+      pageJobId: input.pageJobId,
+      request: input.request,
+      guard: { running: false },
+      db: prisma,
+      env: FEATURE_ON,
+      execDeps: {
+        execUrl: "http://127.0.0.1:9999",
+        internalToken: "test-token",
+        fetchImpl: input.fetchImpl,
+        dbClient: prisma as never,
+      },
+      backgroundTasks: {
+        connectionId: "chat-connection",
+        provider: "DEEPSEEK",
+        modelName: "deepseek-chat",
+      },
+    });
+  }
+
+  async function seedApproved(opportunityId: string) {
+    const convo = await seedConversation([
+      userMessage("u1"),
+      proposalMessage("a1", "call-1", "ap-1", {}),
+    ]);
+    const request = await admitApproval(convo.id, "ap-1");
+    return { convo, request, opportunityId };
+  }
+
+  it("returns taskId immediately after approval without calling the analysis model, and cancel settles the queued task", async () => {
+    const { opportunity } = await setupMatchable();
+    const { convo, request } = await seedApproved(opportunity.id);
+    let releaseFetch!: () => void;
+    let fetchCompleted = false;
+    const fetchImpl = vi.fn(async () => {
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          releaseFetch = resolve;
+        }),
+        new Promise<void>((resolve) => setTimeout(resolve, 100)),
+      ]);
+      fetchCompleted = true;
+      return okResponse(VERDICT);
+    }) as unknown as typeof fetch;
+    const receipt = (await execute(
+      backgroundTool({ request, pageJobId: opportunity.id, fetchImpl }),
+      {},
+      "call-1",
+    )) as { status: string; taskId: string; kind: string; taskStatus: string };
+
+    expect(receipt).toMatchObject({
+      status: "backgrounded",
+      kind: "AGENT_MATCH_JOB",
+      taskStatus: "QUEUED",
+      jobId: opportunity.id,
+    });
+    // The HTTP tool call has returned even though the background model call
+    // it may already have dispatched is still unresolved.
+    expect(fetchCompleted).toBe(false);
+    const task = await prisma.harnessTask.findUniqueOrThrow({
+      where: { id: receipt.taskId },
+    });
+    expect(task.kind).toBe("AGENT_MATCH_JOB");
+    expect(task.status).toBe("QUEUED");
+    const execution = await prisma.agentToolExecution.findFirstOrThrow({
+      where: { conversationId: convo.id },
+    });
+    expect(execution.status).toBe("COMPLETED");
+    expect(JSON.parse(execution.resultJson!)).toMatchObject({
+      status: "backgrounded",
+      taskId: task.id,
+    });
+
+    const { requestTaskCancel } = await import("@/lib/harness/taskService");
+    const cancelStatus = (await requestTaskCancel(prisma, userId, task.id)).status;
+    expect(["CANCELLED", "CANCELLING"]).toContain(cancelStatus);
+    if (releaseFetch) releaseFetch();
+    await vi.waitFor(async () => {
+      const settled = await prisma.harnessTask.findUniqueOrThrow({
+        where: { id: task.id },
+        select: { status: true },
+      });
+      expect(settled.status).toBe("CANCELLED");
+    }, { timeout: 5000, interval: 50 });
+    expect(await prisma.matchAnalysis.count()).toBe(0);
+    await cancelConversationRequest(userId, convo.id, request.requestId, prisma);
+  });
+
+  it("runner executes the queued match and atomically binds the MatchAnalysis result", async () => {
+    const { opportunity, connection } = await setupMatchable();
+    const { convo, request } = await seedApproved(opportunity.id);
+    const fetchImpl = vi.fn(async () => okResponse(VERDICT)) as unknown as typeof fetch;
+    const receipt = (await execute(
+      backgroundTool({ request, pageJobId: opportunity.id, fetchImpl }),
+      {},
+      "call-1",
+    )) as { taskId: string };
+    await vi.waitFor(async () => {
+      const settled = await prisma.harnessTask.findUniqueOrThrow({
+        where: { id: receipt.taskId },
+        select: { status: true },
+      });
+      expect(settled.status).toBe("SUCCEEDED");
+    }, { timeout: 5000, interval: 50 });
+
+    const task = await prisma.harnessTask.findUniqueOrThrow({
+      where: { id: receipt.taskId },
+    });
+    expect(task.status).toBe("SUCCEEDED");
+    expect(task.resultAnalysisId).toBeTruthy();
+    const analysis = await prisma.matchAnalysis.findUniqueOrThrow({
+      where: { id: task.resultAnalysisId! },
+      include: { fastScreeningDetail: true },
+    });
+    expect(analysis.analysisType).toBe("FAST_SCREENING");
+    expect(analysis.resolvedConnectionId).toBe(connection.id);
+    expect(analysis.fastScreeningDetail?.verdict).toBe("PASS");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const row = await prisma.chatConversation.findUniqueOrThrow({ where: { id: convo.id } });
+    expect(row.messages).toContain('"status":"backgrounded"');
+    await cancelConversationRequest(userId, convo.id, request.requestId, prisma);
+  });
+});

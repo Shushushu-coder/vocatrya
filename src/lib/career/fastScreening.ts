@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { executeStructuredForAssignment } from "@/lib/ai/structured-execution";
 import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import { resolveBusinessAIConfig } from "@/lib/ai/assignments";
@@ -472,8 +472,15 @@ export async function runFastScreening(
      * call, exactly what the job-detail button does today.
      */
     executionKey?: string;
+    /** Default true preserves the approval-execution link; harness-owned
+     *  background runs use the key only as their managed operation identity. */
+    linkAgentToolExecution?: boolean;
     signal?: AbortSignal;
     timeoutMs?: number;
+    onCommitted?: (
+      tx: Prisma.TransactionClient,
+      analysisId: string,
+    ) => Promise<void>;
   },
 ): Promise<FastScreeningRunResult> {
   const opportunity = await requireOwnedOpportunity(
@@ -581,7 +588,9 @@ export async function runFastScreening(
     managedAiProvenance: executed.managedAiProvenance
       ? JSON.stringify(executed.managedAiProvenance)
       : null,
-    agentToolExecutionKey: options?.executionKey,
+    agentToolExecutionKey:
+      options?.linkAgentToolExecution === false ? undefined : options?.executionKey,
+    onCommitted: options?.onCommitted,
   });
 
   await markSupersededAnalysesStale({

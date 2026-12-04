@@ -128,6 +128,11 @@ export class MatchAnalysisService {
     // execution's COMPLETED + matchAnalysisId link commit in one
     // transaction, closing the "AI finished but nothing persisted" window.
     agentToolExecutionKey?: string;
+    /** Optional in-transaction commit hook (same contract as createDeepMatch). */
+    onCommitted?: (
+      tx: Prisma.TransactionClient,
+      analysisId: string,
+    ) => Promise<void>;
   }) {
     await this.gate();
     if (input.resumeVariantVersionId) {
@@ -208,6 +213,7 @@ export class MatchAnalysisService {
           );
         }
       }
+      await input.onCommitted?.(tx, analysis.id);
       return tx.matchAnalysis.findUniqueOrThrow({
         where: { id: analysis.id },
         include: { fastScreeningDetail: true },

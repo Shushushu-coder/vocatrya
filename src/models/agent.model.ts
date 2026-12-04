@@ -450,6 +450,44 @@ export const AGENT_NESTED_STREAM_PART_TYPE = "data-nested-stream";
 
 export type AgentNestedStreamData = { delta: string };
 
+// Lightweight receipt returned immediately when a heavy analysis moves onto
+// the durable harness runner. It carries only user-facing target metadata and
+// the task identity — never prompts, material text, credentials, or raw rows.
+export type AgentBackgroundedToolResult = {
+  status: "backgrounded";
+  taskId: string;
+  kind: "AGENT_MATCH_JOB" | "AGENT_REVIEW_RESUME";
+  taskStatus: "QUEUED" | "RUNNING";
+  jobId?: string;
+  jobTitle?: string;
+  company?: string;
+  resumeId?: string;
+  resumeTitle?: string;
+  sourceLabel?: string;
+};
+
+export type AgentBackgroundTaskDTO = {
+  id: string;
+  kind: "AGENT_MATCH_JOB" | "AGENT_REVIEW_RESUME" | string;
+  status: "QUEUED" | "RUNNING" | "CANCELLING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  currentStep: string | null;
+  failureCode: string | null;
+  failureDetail: string | null;
+  cancelRequested: boolean;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  target: {
+    jobId?: string;
+    jobTitle?: string;
+    company?: string;
+    resumeId?: string;
+    resumeTitle?: string;
+    sourceLabel?: string;
+  };
+  result?: unknown;
+};
+
 // What review_resume returns to the model AND to the result card. The resume
 // text is deliberately absent — follow-ups answer from `body`, not from the
 // serialization.
@@ -467,7 +505,8 @@ export type AgentReviewResumeResult =
   | { status: "no_resumes" }
   | { status: "unreadable"; title: string; reason: string }
   | { status: "generation_failed"; title: string; reason: string }
-  | { status: "unavailable"; reason: string };
+  | { status: "unavailable"; reason: string }
+  | AgentBackgroundedToolResult;
 
 // What match_job returns to the model AND to the result card. Neither the
 // resume text nor the job description is here — follow-ups answer from `body`.
@@ -528,7 +567,8 @@ export type AgentCanonicalMatchJobResult =
   | { status: "needs_selection"; resumes: { id: string; title: string }[] }
   | { status: "no_resumes" }
   | { status: "unavailable"; code: string; reason: string }
-  | { status: "failed"; code: string; detail?: string | null };
+  | { status: "failed"; code: string; detail?: string | null }
+  | AgentBackgroundedToolResult;
 
 // What generate_cover_letter returns to the model AND to the result card. The
 // letter body is here so a follow-up ("make it shorter") answers from it; the

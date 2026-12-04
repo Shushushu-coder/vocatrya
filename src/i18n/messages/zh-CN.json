@@ -2920,7 +2920,28 @@
     "taskWriteCompleted": "已完成任务：{title}",
     "taskWriteCancelled": "已取消任务：{title}",
     "jobNoteAdded": "已为 {job} 添加笔记",
-    "reminderCreated": "已创建提醒：{title}"
+    "reminderCreated": "已创建提醒：{title}",
+    "backgroundTask": {
+      "matchLabel": "职位匹配",
+      "reviewLabel": "简历评审",
+      "queued": "排队中",
+      "running": "运行中",
+      "cancelling": "取消中",
+      "cancel": "取消",
+      "succeeded": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消",
+      "cancelledDetail": "后台任务已取消，不会继续执行。",
+      "retry": "重试",
+      "retrying": "重试中…",
+      "viewResult": "查看结果",
+      "collapse": "收起",
+      "step": {
+        "PIN_INPUTS": "准备输入",
+        "RUN_ANALYSIS": "分析中",
+        "COMMIT_RESULT": "保存结果"
+      }
+    }
   },
   "errors": {
     "generic": "操作遇到问题，请重试",

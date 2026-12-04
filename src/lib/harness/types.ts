@@ -9,6 +9,8 @@ import "server-only";
 export const HARNESS_TASK_KIND = {
   DEEP_MATCH: "DEEP_MATCH",
   AGENT_TOOL_WRITE: "AGENT_TOOL_WRITE",
+  AGENT_MATCH_JOB: "AGENT_MATCH_JOB",
+  AGENT_REVIEW_RESUME: "AGENT_REVIEW_RESUME",
 } as const;
 
 export type HarnessTaskKind =

@@ -26,6 +26,7 @@ import { buildListInterviewsTool } from "./listInterviews";
 import { buildInterviewWriteTool } from "./interviewWrite";
 import { buildP1P2AgentTools } from "./p1p2Tools";
 import type { PermissionMode } from "../preferences";
+import type { ManagedTurnContext } from "../managedTurnTypes";
 
 // The three nested tools deliberately break the "a tool touches neither the
 // route nor provider resolution" rule in CLAUDE.md: they run their own
@@ -89,6 +90,17 @@ export function buildAgentTools(ctx: {
   forceTodayPlanSuggestOnly?: boolean;
   /** M3 settings switch — explicit false keeps search_past_conversations out (3C). */
   pastConversationsSearchEnabled?: boolean;
+  /**
+   * Native streaming-loop heavy task bridge. Present only on the API native
+   * loop; the legacy app-orchestrated comparison path keeps its synchronous
+   * nested-tool behavior.
+   */
+  backgroundTasks?: {
+    connectionId: string;
+    provider: string;
+    modelName: string;
+    managed?: ManagedTurnContext;
+  };
 }): ToolSet {
   // One per request, so no two nested tools run at once but two users never
   // block each other.
@@ -135,6 +147,8 @@ export function buildAgentTools(ctx: {
       modelName: ctx.modelName,
       writer: ctx.writer,
       guard: nestedGuard,
+      request: ctx.request,
+      backgroundTasks: ctx.backgroundTasks,
     }),
     match_job: buildMatchJobTool({
       userId: ctx.userId,
@@ -186,6 +200,7 @@ export function buildAgentTools(ctx: {
       pageJobId: ctx.pageContext?.jobId,
       request: ctx.request,
       guard: nestedGuard,
+      backgroundTasks: ctx.backgroundTasks,
     });
     delete tools.generate_cover_letter;
   }
