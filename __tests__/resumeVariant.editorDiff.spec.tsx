@@ -138,11 +138,14 @@ describe("RW2 editor workspace", () => {
     expect(screen.queryByText(/AI polish/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Target job comparison/i)).not.toBeInTheDocument();
 
+    expect(screen.getByRole("tablist")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Collapse material library" }));
     expect(screen.getByRole("button", { name: "Expand material library" })).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByText("Built a compiler")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Expand material library" }));
     expect(await screen.findByText("Built a compiler")).toBeInTheDocument();
+    expect(screen.getByRole("tablist")).toBeInTheDocument();
   });
 
   it("supports Enter creation, Shift+Enter newline, IME safety, empty Backspace, and multiline paste splitting", async () => {

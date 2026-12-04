@@ -30,6 +30,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
 import { errorMessageKey } from "./matchErrorKeys";
+import { CustomizeResumeForJobDialog } from "@/components/career/resume-variant/CustomizeResumeForJobDialog";
 
 /**
  * Durable DEEP_MATCH surface inside the job match tab.
@@ -521,15 +522,21 @@ export function DeepMatchSection({
                 className="space-y-3 rounded-md border p-3"
                 data-testid="deepmatch-result"
               >
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  {selectedResult.isStale && (
-                    <Badge variant="outline" data-testid="deepmatch-stale-badge">
-                      {t("matchAnalysis.stale")}
-                    </Badge>
-                  )}
-                  <span data-testid="deepmatch-result-source">
-                    {sourceLine(t, selectedResult.source)}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedResult.isStale && (
+                      <Badge variant="outline" data-testid="deepmatch-stale-badge">
+                        {t("matchAnalysis.stale")}
+                      </Badge>
+                    )}
+                    <span data-testid="deepmatch-result-source">
+                      {sourceLine(t, selectedResult.source)}
+                    </span>
+                  </div>
+                  <CustomizeResumeForJobDialog
+                    jobOpportunityId={jobId}
+                    sourceMatchAnalysisId={selectedResult.id}
+                  />
                 </div>
                 {selectedResult.isStale &&
                   selectedResult.staleReasonCodes.length > 0 && (

@@ -198,6 +198,8 @@ export async function duplicateResumeVariant(input: {
   sourceVariantId: string;
   name: string;
   targetJobOpportunityId?: string | null;
+  sourceMatchAnalysisId?: string | null;
+  targetJdVersionId?: string | null;
 }): Promise<ActionResult> {
   try {
     const user = await requireUser();
@@ -206,6 +208,8 @@ export async function duplicateResumeVariant(input: {
       sourceVariantId: requireId(input?.sourceVariantId, "VARIANT_NOT_FOUND"),
       name: requireId(input?.name, "VARIANT_NAME_REQUIRED"),
       targetJobOpportunityId: input?.targetJobOpportunityId === undefined ? undefined : optionalId(input.targetJobOpportunityId),
+      sourceMatchAnalysisId: input?.sourceMatchAnalysisId === undefined ? undefined : optionalId(input.sourceMatchAnalysisId),
+      targetJdVersionId: input?.targetJdVersionId === undefined ? undefined : optionalId(input.targetJdVersionId),
     });
     revalidatePath(LIST_PATH);
     return { success: true, data };
@@ -261,11 +265,15 @@ export async function resolveResumeVariantWorkspaceVersion(input: {
   }
 }
 
-export async function listSubmittableResumeVersions(): Promise<ActionResult> {
+export async function listSubmittableResumeVersions(input?: {
+  jobOpportunityId?: string | null;
+}): Promise<ActionResult> {
   try {
     const user = await requireUser();
     await assertResumeV1Readable(prisma as never);
-    const data = await variantsFor(user.id).listSubmittableVersions();
+    const data = await variantsFor(user.id).listSubmittableVersions({
+      jobOpportunityId: input?.jobOpportunityId ? optionalId(input.jobOpportunityId) : null,
+    });
     return { success: true, data };
   } catch (error) {
     return handleError(error, "Failed to list submittable resume versions.");

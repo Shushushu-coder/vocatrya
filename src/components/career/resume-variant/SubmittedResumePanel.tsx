@@ -47,6 +47,7 @@ export type SubmittedMaterialFacts = {
 
 type SubmittedResumePanelProps = {
   attemptId: string;
+  jobOpportunityId?: string | null;
   submittedResume: SubmittedResumeDTO;
   submissionFacts?: SubmittedMaterialFacts;
   canMutate: boolean;
@@ -55,6 +56,7 @@ type SubmittedResumePanelProps = {
 
 export function SubmittedResumePanel({
   attemptId,
+  jobOpportunityId = null,
   submittedResume,
   submissionFacts,
   canMutate,
@@ -165,7 +167,7 @@ export function SubmittedResumePanel({
         ) : null}
         {factsBlock}
         {canMutate ? (
-          <SubmitResumePicker attemptId={attemptId} locked onBound={onBound} />
+          <SubmitResumePicker attemptId={attemptId} jobOpportunityId={jobOpportunityId} locked onBound={onBound} />
         ) : null}
       </div>
     );
@@ -181,6 +183,7 @@ export function SubmittedResumePanel({
       {canMutate ? (
         <SubmitResumePicker
           attemptId={attemptId}
+          jobOpportunityId={jobOpportunityId}
           locked={false}
           onBound={onBound}
         />

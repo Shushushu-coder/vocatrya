@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getSubmittedResumeBindings } from "@/actions/application.actions";
 import { SubmittedResumePanel } from "@/components/career/resume-variant/SubmittedResumePanel";
+import { CustomizeResumeForJobDialog } from "@/components/career/resume-variant/CustomizeResumeForJobDialog";
 import type { SubmittedResumeBindingsDTO } from "@/lib/career/applicationTimeline";
 import { toastError } from "@/lib/toast";
 import { useI18n } from "@/i18n";
@@ -40,10 +41,15 @@ export function ApplicationResumeBindingPanel({
     );
   }
 
+  const jobOpportunityId = bindings.opportunityId ?? null;
+
   if (bindings.attempts.length === 0) {
     return (
       <div>
-        <p className="text-sm font-medium">{t("jobs.submittedResume")}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-medium">{t("jobs.submittedResume")}</p>
+          {jobOpportunityId ? <CustomizeResumeForJobDialog jobOpportunityId={jobOpportunityId} /> : null}
+        </div>
         <p
           className="mt-2 text-sm text-muted-foreground"
           data-testid="restricted-submitted-resume-no-attempt"
@@ -56,7 +62,10 @@ export function ApplicationResumeBindingPanel({
 
   return (
     <div className="space-y-4">
-      <p className="text-sm font-medium">{t("jobs.submittedResume")}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">{t("jobs.submittedResume")}</p>
+        {jobOpportunityId ? <CustomizeResumeForJobDialog jobOpportunityId={jobOpportunityId} /> : null}
+      </div>
       {bindings.attempts.map((attempt) => (
         <section
           key={attempt.id}
@@ -86,6 +95,7 @@ export function ApplicationResumeBindingPanel({
           </p>
           <SubmittedResumePanel
             attemptId={attempt.id}
+            jobOpportunityId={jobOpportunityId}
             submittedResume={attempt.submittedResume}
             canMutate
             onBound={loadBindings}

@@ -379,14 +379,21 @@ export class ResumeVariantService {
     }));
   }
 
-  async listSubmittableVersions() {
+  async listSubmittableVersions(input: { jobOpportunityId?: string | null } = {}) {
     await this.gate();
+    const user = await this.db.user.findUnique({
+      where: { id: this.userId },
+      select: { defaultResumeVariantId: true },
+    });
     const variants = await this.db.resumeVariant.findMany({
       where: { userId: this.userId, archivedAt: null },
       orderBy: [{ updatedAt: "desc" }, { name: "asc" }, { id: "asc" }],
       select: {
         id: true,
         name: true,
+        targetJobOpportunityId: true,
+        currentVersionId: true,
+        updatedAt: true,
         versions: {
           where: {
             status: {
@@ -403,11 +410,43 @@ export class ResumeVariantService {
             versionNumber: true,
             status: true,
             frozenAt: true,
+            createdAt: true,
+            label: true,
+            _count: { select: { sections: true } },
           },
         },
       },
     });
-    return variants.filter((variant) => variant.versions.length > 0);
+    const jobOpportunityId = input.jobOpportunityId ?? null;
+    return variants
+      .filter((variant) => variant.versions.length > 0)
+      .map((variant) => ({
+        id: variant.id,
+        name: variant.name,
+        targetJobOpportunityId: variant.targetJobOpportunityId,
+        currentVersionId: variant.currentVersionId,
+        updatedAt: variant.updatedAt,
+        isDefault: variant.id === user?.defaultResumeVariantId,
+        versions: variant.versions.map(({ _count, ...version }) => ({
+          ...version,
+          sectionCount: _count.sections,
+          currentVersion: version.id === variant.currentVersionId,
+        })),
+      }))
+      .sort((a, b) => {
+        const rank = (variant: typeof a) =>
+          jobOpportunityId && variant.targetJobOpportunityId === jobOpportunityId
+            ? 0
+            : variant.isDefault
+              ? 1
+              : 2;
+        const diff = rank(a) - rank(b);
+        if (diff !== 0) return diff;
+        const timeDiff = new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        if (timeDiff !== 0) return timeDiff;
+        const nameDiff = a.name.localeCompare(b.name);
+        return nameDiff !== 0 ? nameDiff : a.id.localeCompare(b.id);
+      });
   }
 
   async getVersion(versionId: string) {
@@ -1227,7 +1266,13 @@ export class ResumeVariantService {
   }
 
   /** Duplicates a complete resume variant as a new v1 working draft. */
-  async duplicateVariant(input: { sourceVariantId: string; name: string; targetJobOpportunityId?: string | null }) {
+  async duplicateVariant(input: {
+    sourceVariantId: string;
+    name: string;
+    targetJobOpportunityId?: string | null;
+    sourceMatchAnalysisId?: string | null;
+    targetJdVersionId?: string | null;
+  }) {
     await this.gate();
     const name = input.name.trim();
     if (!name) throw new CareerRuntimeError("VARIANT_NAME_REQUIRED", "Resume variant name is required");
@@ -1236,6 +1281,7 @@ export class ResumeVariantService {
     const targetJobOpportunityId = await this.requireOwnedTargetJob(
       input.targetJobOpportunityId === undefined ? sourceVariant.targetJobOpportunityId : input.targetJobOpportunityId,
     );
+    const provenance = await this.resolveDuplicationProvenance(input, targetJobOpportunityId);
     const sourceVersionId = sourceVariant.currentVersionId ?? (await this.db.resumeVariantVersion.findFirst({
       where: { resumeVariantId: sourceVariant.id },
       orderBy: [{ versionNumber: "desc" }, { id: "asc" }],
@@ -1249,6 +1295,8 @@ export class ResumeVariantService {
       await this.copyVersionGraphInTransaction(tx, sourceVersionId, {}, {
         resumeVariantId: variant.id,
         parentVersionId: null,
+        sourceMatchAnalysisId: provenance.sourceMatchAnalysisId,
+        targetJdVersionId: provenance.targetJdVersionId,
       });
       return tx.resumeVariant.findUniqueOrThrow({
         where: { id: variant.id },
@@ -1862,6 +1910,76 @@ export class ResumeVariantService {
     return job.id;
   }
 
+  private async requireOwnedTargetJdVersion(jobOpportunityId: string, jdVersionId: string) {
+    const row = await this.db.jobDescriptionVersion.findFirst({
+      where: {
+        id: jdVersionId,
+        jobOpportunityId,
+        jobOpportunity: { userId: this.userId },
+      },
+      select: { id: true },
+    });
+    if (!row) {
+      throw new CareerRuntimeError(
+        "TARGET_JD_NOT_FOUND",
+        "Target job description version not found",
+      );
+    }
+    return row.id;
+  }
+
+  private async resolveDuplicationProvenance(
+    input: {
+      sourceMatchAnalysisId?: string | null;
+      targetJdVersionId?: string | null;
+    },
+    targetJobOpportunityId: string | null,
+  ): Promise<{ sourceMatchAnalysisId?: string | null; targetJdVersionId?: string | null }> {
+    if (input.sourceMatchAnalysisId === undefined && input.targetJdVersionId === undefined) {
+      return {};
+    }
+    const requestedAnalysisId = input.sourceMatchAnalysisId ?? null;
+    const requestedJdVersionId = input.targetJdVersionId ?? null;
+    if (!requestedAnalysisId) {
+      if (requestedJdVersionId) {
+        if (!targetJobOpportunityId) {
+          throw new CareerRuntimeError("TARGET_JOB_NOT_FOUND", "Target job opportunity not found");
+        }
+        await this.requireOwnedTargetJdVersion(targetJobOpportunityId, requestedJdVersionId);
+      }
+      return { sourceMatchAnalysisId: null, targetJdVersionId: requestedJdVersionId };
+    }
+
+    const analysis = await this.db.matchAnalysis.findFirst({
+      where: { id: requestedAnalysisId, userId: this.userId },
+      select: {
+        id: true,
+        jobOpportunityId: true,
+        jobDescriptionParse: { select: { jobDescriptionVersionId: true } },
+      },
+    });
+    if (!analysis) {
+      throw new CareerRuntimeError("MATCH_ANALYSIS_NOT_FOUND", "Match analysis not found");
+    }
+    if (!targetJobOpportunityId || analysis.jobOpportunityId !== targetJobOpportunityId) {
+      throw new CareerRuntimeError(
+        "MATCH_ANALYSIS_TARGET_MISMATCH",
+        "Match analysis does not belong to the target job",
+      );
+    }
+    const analysisJdVersionId = analysis.jobDescriptionParse.jobDescriptionVersionId;
+    if (requestedJdVersionId && requestedJdVersionId !== analysisJdVersionId) {
+      throw new CareerRuntimeError(
+        "TARGET_JD_MISMATCH",
+        "Target JD version does not match the source analysis",
+      );
+    }
+    return {
+      sourceMatchAnalysisId: analysis.id,
+      targetJdVersionId: analysisJdVersionId,
+    };
+  }
+
   private assertSystemKind(value: string | null | undefined): string | null {
     if (value == null || value === "") return null;
     if (!RESUME_SECTION_SYSTEM_KINDS.has(value)) {
@@ -1945,7 +2063,12 @@ export class ResumeVariantService {
     tx: Prisma.TransactionClient,
     sourceVersionId: string,
     fields: HeaderFields,
-    options: { resumeVariantId?: string; parentVersionId?: string | null },
+    options: {
+      resumeVariantId?: string;
+      parentVersionId?: string | null;
+      targetJdVersionId?: string | null;
+      sourceMatchAnalysisId?: string | null;
+    },
   ) {
       const locked = await tx.resumeVariantVersion.updateMany({
         where: { id: sourceVersionId, resumeVariant: { userId: this.userId, archivedAt: null } },
@@ -1991,8 +2114,14 @@ export class ResumeVariantService {
           versionNumber: options.resumeVariantId ? 1 : (latest?.versionNumber ?? source.versionNumber) + 1,
           parentVersionId: options.parentVersionId === undefined ? source.id : options.parentVersionId,
           status: RESUME_VERSION_STATUS.DRAFT,
-          targetJdVersionId: source.targetJdVersionId,
-          sourceMatchAnalysisId: source.sourceMatchAnalysisId,
+          targetJdVersionId:
+            options.targetJdVersionId !== undefined
+              ? options.targetJdVersionId
+              : source.targetJdVersionId,
+          sourceMatchAnalysisId:
+            options.sourceMatchAnalysisId !== undefined
+              ? options.sourceMatchAnalysisId
+              : source.sourceMatchAnalysisId,
           locale: fields.locale !== undefined ? fields.locale : source.locale,
           headerSnapshot:
             fields.headerSnapshot !== undefined
