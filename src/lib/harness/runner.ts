@@ -7,6 +7,7 @@ import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import { log } from "@/lib/telemetry";
 import { executeDeepMatchTask } from "./deepMatch";
 import { executeAgentWriteTask } from "./agentWrite";
+import { executeAgentAnalysisTask } from "./agentAnalysis";
 import {
   claimNextHarnessTask,
   mintHarnessRunnerId,
@@ -79,6 +80,15 @@ async function runClaimed(
     // kind-specific part.
     if (claim.kind === HARNESS_TASK_KIND.AGENT_TOOL_WRITE) {
       await executeAgentWriteTask(db, claim, { signal: abort.signal, execDeps: deps });
+    } else if (
+      claim.kind === HARNESS_TASK_KIND.AGENT_MATCH_JOB ||
+      claim.kind === HARNESS_TASK_KIND.AGENT_REVIEW_RESUME
+    ) {
+      await executeAgentAnalysisTask(db, claim, {
+        deps,
+        env,
+        signal: abort.signal,
+      });
     } else {
       await executeDeepMatchTask(db, claim, {
         deps,

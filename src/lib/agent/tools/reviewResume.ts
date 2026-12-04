@@ -1,6 +1,20 @@
 import "server-only";
 
 import { tool, type LanguageModel, type UIMessageStreamWriter } from "ai";
+import prisma from "@/lib/db";
+import { hashCanonical } from "@/lib/career/hash";
+import type { ManagedTurnContext } from "../managedTurnTypes";
+import {
+  createAgentAnalysisTask,
+  createAgentAnalysisTaskInTx,
+  AGENT_ANALYSIS_TASK_INPUT_VERSION,
+} from "@/lib/harness/agentAnalysis";
+import { kickHarnessRunner } from "@/lib/harness/runner";
+import { HARNESS_TASK_KIND } from "@/lib/harness/types";
+import {
+  checkpointConversationTool,
+  type ConversationRequest,
+} from "../conversationRequest";
 import { TEMPERATURES } from "@/lib/ai/config";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
@@ -23,6 +37,13 @@ import type { ResumeReviewData } from "@/models/ai.schemas";
 type ReviewResumeContext = {
   userId: string;
   pageResumeId?: string;
+  request?: ConversationRequest;
+  backgroundTasks?: {
+    connectionId: string;
+    provider: string;
+    modelName: string;
+    managed?: ManagedTurnContext;
+  };
   model: LanguageModel;
   provider: string;
   modelName: string;
@@ -71,6 +92,93 @@ export function buildReviewResumeTool(ctx: ReviewResumeContext) {
           title,
           reason: "It may be too short or missing content. Check it in Profile → Resumes.",
         };
+      }
+
+      if (ctx.backgroundTasks) {
+        const reviewInput = {
+          v: AGENT_ANALYSIS_TASK_INPUT_VERSION,
+          target:
+            lookup.family === "ab"
+              ? {
+                  family: "ab" as const,
+                  variantId: lookup.id,
+                  title,
+                  versionId: lookup.versionId,
+                }
+              : {
+                  family: "legacy" as const,
+                  resumeId,
+                  title,
+                },
+          connection: {
+            connectionId: ctx.backgroundTasks.connectionId,
+            modelName: ctx.backgroundTasks.modelName,
+            provider: ctx.backgroundTasks.provider,
+            ...(ctx.backgroundTasks.managed
+              ? {
+                  managed: {
+                    provenance: ctx.backgroundTasks.managed.provenance,
+                    resourceKey: ctx.backgroundTasks.managed.resourceKey,
+                  },
+                }
+              : {}),
+          },
+        };
+        const turnKey = ctx.request
+          ? ([...ctx.request.messages].reverse().find((message) => message.role === "user")?.id ??
+            ctx.request.requestId ??
+            "turn")
+          : null;
+        const requestKey = ctx.request
+          ? `review:${hashCanonical({
+              conversationId: ctx.request.conversationId,
+              turnKey,
+              toolCallId,
+            }).slice(0, 48)}`
+          : `review:${hashCanonical({
+              toolCallId,
+              target: reviewInput.target,
+              connection: reviewInput.connection,
+            }).slice(0, 48)}`;
+        const createReceipt = async (tx: Parameters<typeof createAgentAnalysisTaskInTx>[0]) => {
+          const { task } = await createAgentAnalysisTaskInTx(tx, ctx.userId, {
+            kind: HARNESS_TASK_KIND.AGENT_REVIEW_RESUME,
+            requestKey,
+            review: reviewInput,
+          });
+          return {
+            status: "backgrounded" as const,
+            taskId: task.id,
+            kind: HARNESS_TASK_KIND.AGENT_REVIEW_RESUME,
+            taskStatus: task.status === "RUNNING" ? ("RUNNING" as const) : ("QUEUED" as const),
+            resumeId,
+            resumeTitle: title,
+          };
+        };
+        const receipt = ctx.request
+          ? await checkpointConversationTool(
+              ctx.request,
+              { toolName: "review_resume", toolCallId, input: raw },
+              async (tx) => createReceipt(tx),
+              prisma,
+            )
+          : await (async () => {
+              const { task } = await createAgentAnalysisTask(prisma, ctx.userId, {
+                kind: HARNESS_TASK_KIND.AGENT_REVIEW_RESUME,
+                requestKey,
+                review: reviewInput,
+              });
+              return {
+                status: "backgrounded" as const,
+                taskId: task.id,
+                kind: HARNESS_TASK_KIND.AGENT_REVIEW_RESUME,
+                taskStatus: task.status === "RUNNING" ? ("RUNNING" as const) : ("QUEUED" as const),
+                resumeId,
+                resumeTitle: title,
+              };
+            })();
+        kickHarnessRunner();
+        return receipt;
       }
 
       const generation = await runNestedGeneration({

@@ -35,6 +35,7 @@ export function ReviewResumeResult({ output }: { output: AgentReviewResumeResult
       </p>
     );
   }
+  if (output.status === "backgrounded") return null;
 
   return (
     <div className="text-sm">

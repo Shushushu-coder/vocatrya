@@ -34,6 +34,12 @@ import { AgentCanonicalMatchJobSchema } from "@/models/agent.schema";
 import { AGENT_TOOL_DESCRIPTIONS } from "../prompt";
 import type { AgentCanonicalMatchJobResult } from "@/models/agent.model";
 import type { NestedGenerationGuard } from "../nestedGeneration";
+import {
+  AGENT_ANALYSIS_TASK_INPUT_VERSION,
+  createAgentAnalysisTaskInTx,
+} from "@/lib/harness/agentAnalysis";
+import { kickHarnessRunner } from "@/lib/harness/runner";
+import { HARNESS_TASK_KIND } from "@/lib/harness/types";
 
 const SUBMITTABLE_VERSION_STATUSES = [
   RESUME_VERSION_STATUS.DRAFT,
@@ -58,6 +64,19 @@ type CanonicalMatchSource = Extract<
   AgentCanonicalMatchJobResult,
   { status: "ok" }
 >["source"];
+
+type EnqueueValidation = {
+  status: "validated";
+  opportunity: {
+    id: string;
+    title: string;
+    company: { label: string };
+  };
+  resolved: {
+    source: FastScreeningSource;
+    info: CanonicalMatchSource;
+  };
+};
 
 function failureCodeOf(result: AgentCanonicalMatchJobResult): string | null {
   if (result.status === "failed" || result.status === "unavailable") {
@@ -94,6 +113,11 @@ export function buildCanonicalMatchJobTool(ctx: {
   db?: PrismaClient;
   env?: NodeJS.ProcessEnv;
   execDeps?: ExecuteAIConnectionTextDeps;
+  backgroundTasks?: {
+    connectionId: string;
+    provider: string;
+    modelName: string;
+  };
 }) {
   const db = ctx.db ?? prisma;
 
@@ -260,7 +284,8 @@ export function buildCanonicalMatchJobTool(ctx: {
     input: { resumeTitle?: string | undefined },
     operationKey: string,
     abortSignal?: AbortSignal,
-  ): Promise<AgentCanonicalMatchJobResult> {
+    enqueueOnly = false,
+  ): Promise<AgentCanonicalMatchJobResult | EnqueueValidation> {
     const runtime = await resolveCareerRuntimeMode(db, { env: ctx.env });
     if (!isFreshNativeFullSurface(runtime)) {
       return {
@@ -291,6 +316,13 @@ export function buildCanonicalMatchJobTool(ctx: {
 
     const resolved = await resolveSource(input.resumeTitle);
     if (resolved.status === "terminal") return resolved.result;
+    if (enqueueOnly) {
+      return {
+        status: "validated",
+        opportunity,
+        resolved: { source: resolved.source, info: resolved.info },
+      };
+    }
 
     // The same-turn heavy-call guard the nested tools share: an approval
     // executes alone, but a duplicate match_job proposal in one step would
@@ -417,7 +449,74 @@ export function buildCanonicalMatchJobTool(ctx: {
 
       let result: AgentCanonicalMatchJobResult;
       try {
-        result = await attempt(input, reservation.execution.operationKey, abortSignal);
+        if (ctx.backgroundTasks) {
+          const validated = await attempt(
+            input,
+            reservation.execution.operationKey,
+            abortSignal,
+            true,
+          );
+          if (validated.status === "validated") {
+            const receipt = await checkpointConversationTool(
+              request,
+              { toolName: MATCH_JOB_TOOL_NAME, toolCallId, input },
+              async (tx) => {
+                const source = validated.resolved.info;
+                const output = {
+                  status: "backgrounded" as const,
+                  taskId: "",
+                  kind: HARNESS_TASK_KIND.AGENT_MATCH_JOB,
+                  taskStatus: "QUEUED" as const,
+                  jobId: validated.opportunity.id,
+                  jobTitle: validated.opportunity.title,
+                  company: validated.opportunity.company.label,
+                  sourceLabel:
+                    source.kind === "career-profile"
+                      ? "career-profile"
+                      : `${source.resumeTitle} · v${source.versionNumber}`,
+                };
+                const { task } = await createAgentAnalysisTaskInTx(tx, ctx.userId, {
+                  kind: HARNESS_TASK_KIND.AGENT_MATCH_JOB,
+                  requestKey: reservation.execution.operationKey,
+                  match: {
+                    v: AGENT_ANALYSIS_TASK_INPUT_VERSION,
+                    jobOpportunityId: validated.opportunity.id,
+                    jobTitle: validated.opportunity.title,
+                    company: validated.opportunity.company.label,
+                    source,
+                  },
+                });
+                const settled = {
+                  ...output,
+                  taskId: task.id,
+                  taskStatus: task.status === "RUNNING" ? ("RUNNING" as const) : ("QUEUED" as const),
+                };
+                await tx.agentToolExecution.updateMany({
+                  where: {
+                    operationKey: reservation.execution.operationKey,
+                    status: AGENT_TOOL_EXECUTION_STATUS.PENDING,
+                  },
+                  data: {
+                    status: AGENT_TOOL_EXECUTION_STATUS.COMPLETED,
+                    resultJson: JSON.stringify(settled),
+                    completedAt: new Date(),
+                  },
+                });
+                return settled;
+              },
+              db,
+            );
+            kickHarnessRunner(db, ctx.execDeps, ctx.env);
+            return receipt;
+          }
+          result = validated;
+        } else {
+          result = (await attempt(
+            input,
+            reservation.execution.operationKey,
+            abortSignal,
+          )) as AgentCanonicalMatchJobResult;
+        }
       } catch (error) {
         if (error instanceof ConversationRequestError) throw error;
         // A link conflict means another caller settled this execution —

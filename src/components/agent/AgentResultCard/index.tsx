@@ -60,6 +60,8 @@ import { useI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { AgentOptimisticUndoButton } from "@/components/agent/AgentOptimisticUndoButton";
+import { AgentBackgroundTaskCard } from "@/components/agent/AgentBackgroundTaskCard";
+import type { AgentBackgroundedToolResult } from "@/models/agent.model";
 
 // A queued detached-write stub is a placeholder, not an outcome — the
 // approval card's hydrated proposal status narrates the real lifecycle
@@ -112,6 +114,10 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
   }
 
   if (part.state !== "output-available") return null;
+
+  if ((part.output as { status?: unknown } | undefined)?.status === "backgrounded") {
+    return <AgentBackgroundTaskCard receipt={part.output as AgentBackgroundedToolResult} />;
+  }
 
   const body =
     toolName === "add_job" ? (

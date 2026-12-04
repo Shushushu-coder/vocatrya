@@ -77,9 +77,14 @@ function terminalStopConditions(): StopCondition<ToolSet>[] {
     ...AGENT_CHAT_TERMINAL_TOOLS.map((name) => {
       if (name === "add_job") return addJobSettledStop;
       if (name === "questions_write") return questionsWriteSettledStop;
-      return (({ steps }) =>
-        steps[steps.length - 1]?.toolCalls.some((tc) => tc.toolName === name) ??
-        false) as StopCondition<ToolSet>;
+      return (({ steps }) => {
+        const step = steps[steps.length - 1];
+        if (!step?.toolCalls.some((tc) => tc.toolName === name)) return false;
+        const result = step.toolResults?.find((tc) => tc.toolName === name);
+        // A backgrounded heavy tool has a settled lightweight receipt, but the
+        // loop gets one final model step to tell the user it moved backstage.
+        return (result?.output as { status?: unknown } | undefined)?.status !== "backgrounded";
+      }) as StopCondition<ToolSet>;
     }),
   ];
 }
@@ -275,6 +280,12 @@ export async function runNativeStreamingTurn(
             unified: input.unified,
             forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
             pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
+            backgroundTasks: {
+              connectionId,
+              provider: resolvedProvider,
+              modelName,
+              managed: input.managed,
+            },
           }),
         ),
       )

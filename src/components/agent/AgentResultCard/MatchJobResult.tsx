@@ -131,6 +131,7 @@ export function MatchJobResult({
   if ("analysisId" in output) {
     return <CanonicalMatchJobResult output={output} />;
   }
+  if (output.status === "backgrounded") return null;
 
   return (
     <div className="text-sm">
