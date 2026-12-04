@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { findReusableResumeExport } from "@/actions/resumeVariant.actions";
 import { useI18n } from "@/i18n";
 
@@ -121,11 +123,24 @@ export function ResumeExportControl({ versionId, status, archived, fileBaseName,
 
   const supportedStatus = status === "DRAFT" || status === "FROZEN" || status === "SUBMITTED";
   return (
-    <div className="space-y-1">
-      <Button variant="outline" disabled={!desktop || stage !== null || (!archived && !supportedStatus)} onClick={() => void exportFile("PDF")}>
-        {stage ? t(`resumeVariants.${stage}`) : t(archived ? "resumeVariants.downloadExport" : "resumeVariants.exportPDF")}
-      </Button>
-      {!archived && <Button variant="outline" disabled={stage !== null || !supportedStatus} onClick={() => void exportFile("DOCX")}>{t("resumeBuilder.exportDocx")}</Button>}
+    <div className="space-y-1" data-testid="resume-export-control">
+      <div className="flex items-center">
+        <Button size="sm" className="rounded-r-none" disabled={!desktop || stage !== null || (!archived && !supportedStatus)} onClick={() => void exportFile("PDF")}>
+          {stage ? t(`resumeVariants.${stage}`) : t(archived ? "resumeVariants.downloadExport" : "resumeVariants.exportPDF")}
+        </Button>
+        {!archived && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" className="rounded-l-none border-l border-primary-foreground/20 px-2" disabled={stage !== null || !supportedStatus} aria-label={t("resumeBuilder.exportOptions")}>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => void exportFile("DOCX")}>{t("resumeBuilder.exportDocx")}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
       {!desktop && <p className="text-xs text-muted-foreground">{t("resumeVariants.exportDesktopOnly")}</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
