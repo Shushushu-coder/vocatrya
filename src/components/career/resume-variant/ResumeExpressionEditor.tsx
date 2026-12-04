@@ -1,12 +1,13 @@
 "use client";
 
-import type { ClipboardEvent, KeyboardEvent } from "react";
-import { Eye, EyeOff, Link2, Trash2 } from "lucide-react";
+import { useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { Eye, EyeOff, Link2, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
+import { polishResumeExpression } from "@/actions/resumePolish.actions";
 import type { ExpressionRow } from "./resumeEditorTypes";
-import { stripPastedBulletLines } from "./resumeEditorGraph";
+import { isTemporaryResumeId, stripPastedBulletLines } from "./resumeEditorGraph";
 
 export function ResumeExpressionEditor({
   expression,
@@ -23,6 +24,8 @@ export function ResumeExpressionEditor({
   onToggleHidden,
   onOpenEvidence,
   onDelete,
+  onBeforePolish,
+  onApplyPolish,
   registerRef,
 }: {
   expression: ExpressionRow;
@@ -39,11 +42,53 @@ export function ResumeExpressionEditor({
   onToggleHidden: () => void;
   onOpenEvidence: () => void;
   onDelete: () => void;
+  onBeforePolish?: () => Promise<boolean>;
+  onApplyPolish?: (content: string) => void;
   registerRef: (node: HTMLTextAreaElement | null) => void;
 }) {
   const { t } = useI18n();
   const hidden = Boolean(expression.hiddenAt);
   const evidenceCount = expression.evidenceLinks.length;
+  const [polishOpen, setPolishOpen] = useState(false);
+  const [instruction, setInstruction] = useState<"STAR" | "QUANTIFY" | "MATCH_JD" | "CONCISE">("STAR");
+  const [polishBusy, setPolishBusy] = useState(false);
+  const [polishError, setPolishError] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<{ text: string; changeSummary: string }[]>([]);
+  const canPolish = editable && !isTemporaryResumeId(expression.id) && value.trim().length > 0;
+
+  const generatePolish = async () => {
+    setPolishBusy(true);
+    setPolishError(null);
+    setCandidates([]);
+    if (onBeforePolish) {
+      const ready = await onBeforePolish();
+      if (!ready) {
+        setPolishBusy(false);
+        return;
+      }
+    }
+    const result = await polishResumeExpression({ expressionId: expression.id, instruction });
+    setPolishBusy(false);
+    if (!result.success) {
+      setPolishError(result.message || t("resumeVariants.polishFailed"));
+      return;
+    }
+    const outcome = result.data as
+      | { status: "OK"; candidates: { text: string; changeSummary: string }[] }
+      | { status: "NOT_CONFIGURED" }
+      | undefined;
+    if (outcome?.status === "OK") {
+      setCandidates(outcome.candidates);
+    } else {
+      setPolishError(t("resumeVariants.polishNotConfigured"));
+    }
+  };
+
+  const closePolish = () => {
+    setPolishOpen(false);
+    setPolishError(null);
+    setCandidates([]);
+  };
 
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
@@ -108,6 +153,18 @@ export function ResumeExpressionEditor({
 
         {editable ? (
           <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/expression:opacity-100 group-focus-within/expression:opacity-100">
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7"
+              aria-label={t("resumeVariants.polishExpression")}
+              disabled={!canPolish}
+              data-testid={`polish-expression-${expression.id}`}
+              onClick={() => setPolishOpen((current) => !current)}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+            </Button>
             <Button type="button" size="icon" variant="ghost" className="h-7 w-7" aria-label={t(hidden ? "resumeBuilder.show" : "resumeBuilder.hide")} onClick={onToggleHidden}>
               {hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
             </Button>
@@ -121,6 +178,58 @@ export function ResumeExpressionEditor({
           </div>
         ) : null}
       </div>
+      {polishOpen ? (
+        <div className="ml-7 mt-1 space-y-2 rounded-md border bg-background p-2 text-xs shadow-sm" data-testid={`polish-panel-${expression.id}`}>
+          <div className="flex flex-wrap items-center gap-1">
+            {(["STAR", "QUANTIFY", "MATCH_JD", "CONCISE"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={`rounded-full border px-2 py-1 ${instruction === key ? "border-primary bg-primary/10 text-primary" : "text-muted-foreground"}`}
+                onClick={() => {
+                  setInstruction(key);
+                  setCandidates([]);
+                  setPolishError(null);
+                }}
+                data-testid={`polish-instruction-${key}`}
+              >
+                {t(`resumeVariants.polishInstruction${key}`)}
+              </button>
+            ))}
+            <Button type="button" size="sm" className="h-7 px-2 text-xs" disabled={polishBusy} onClick={() => void generatePolish()} data-testid="polish-generate">
+              {polishBusy ? t("common.loading") : t("resumeVariants.polishGenerate")}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={closePolish} data-testid="polish-discard">
+              {t("resumeVariants.polishDiscard")}
+            </Button>
+          </div>
+          <p className="text-muted-foreground">{t("resumeVariants.polishBoundaryHint")}</p>
+          {polishError ? <p className="text-destructive" data-testid="polish-error">{polishError}</p> : null}
+          {candidates.length > 0 ? (
+            <div className="space-y-2" data-testid="polish-candidates">
+              {candidates.map((candidate, index) => (
+                <div key={`${index}-${candidate.text}`} className="rounded-md bg-muted/40 p-2">
+                  <p className="whitespace-pre-wrap text-sm text-foreground">{candidate.text}</p>
+                  <p className="mt-1 text-muted-foreground">{candidate.changeSummary}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mt-2 h-7 px-2 text-xs"
+                    data-testid={`polish-replace-${index}`}
+                    onClick={() => {
+                      onApplyPolish?.(candidate.text);
+                      closePolish();
+                    }}
+                  >
+                    {t("resumeVariants.polishReplace")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {pendingSplitCount > 1 ? (
         <div className="mt-1 flex flex-wrap items-center gap-2 rounded bg-background/80 px-2 py-1 text-xs text-muted-foreground" data-testid={`paste-split-${expression.id}`}>
           <span>{t("resumeBuilder.splitPasteHint")}</span>

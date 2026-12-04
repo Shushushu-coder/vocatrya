@@ -486,7 +486,7 @@ describe("Resume Variant V1 product polish UI", () => {
     );
     await userEvent.selectOptions(screen.getByLabelText("Choose version"), "ver-draft");
     expect(screen.getByTestId("submit-draft-lock-warning")).toHaveTextContent(
-      "Binding this draft locks the version",
+      "automatically freezes an immutable submission snapshot",
     );
 
     await userEvent.selectOptions(screen.getByLabelText("Choose version"), "ver-frozen");

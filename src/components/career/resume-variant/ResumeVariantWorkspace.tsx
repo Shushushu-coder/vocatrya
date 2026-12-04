@@ -47,6 +47,7 @@ import { ResumeBuilderDnd, BuilderSortable, BuilderSortableGroup, ResumeMaterial
 import { parseResumeLayoutConfig, resolveResumeExportFileBaseName, serializeResumeLayoutConfig } from "@/lib/career/resumeLayoutConfig";
 import { resolveResumeItemMeta, resumeItemMetaMirrorTitle, serializeResumeItemMetaSnapshot, type ResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
 import { ResumeExpressionEditor } from "./ResumeExpressionEditor";
+import { ResumeTargetJobComparePanel } from "./ResumeTargetJobComparePanel";
 import { ResumeWorkspaceToolbar } from "./ResumeWorkspaceToolbar";
 import {
   createTemporaryResumeId,
@@ -174,9 +175,11 @@ function ResumeItemMetaEditor({ value, savedMeta, itemId, editable, onChange, on
 export function ResumeVariantWorkspace({
   variantId,
   initialVersionId,
+  initialLeftTab = "materials",
 }: {
   variantId: string;
   initialVersionId?: string;
+  initialLeftTab?: "materials" | "job";
 }) {
   const { t } = useI18n();
   const [variantName, setVariantName] = useState("");
@@ -201,6 +204,7 @@ export function ResumeVariantWorkspace({
   const expressionRefs = useRef(new Map<string, HTMLTextAreaElement>());
   const [pasteSplits, setPasteSplits] = useState<Record<string, string[]>>({});
   const [libraryCollapsed, setLibraryCollapsed] = useState(false);
+  const [leftTab, setLeftTab] = useState<"materials" | "job">(initialLeftTab);
   const [historyOpen, setHistoryOpen] = useState(false);
   const headerDirty = useRef(false);
   const headerRevision = useRef(0);
@@ -1214,15 +1218,73 @@ export function ResumeVariantWorkspace({
 
       <ResumeBuilderDnd disabled={!editable} onSort={sortBuilder} onAttach={attachBuilder} onMoveItem={moveBuilderItem}>
       <div className="grid items-start gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
-        <ResumeMaterialLibrary
-          materials={materials.filter((material) => material.type !== CAREER_MATERIAL_TYPE.EDUCATION)}
-          sections={version.sections}
-          disabled={!editable}
-          collapsed={libraryCollapsed}
-          onToggleCollapsed={setLibraryCollapsed}
-          addedMaterialIds={new Set(version.sections.flatMap((section) => section.items.map((item) => item.careerMaterialItemId).filter((id): id is string => Boolean(id))))}
-          onAdd={(source, sectionId) => void attachBuilder(source, { kind: "section", id: sectionId, parentId: version.id, orderedIds: [] })}
-        />
+        <div className="min-w-0 space-y-2" data-testid="resume-workspace-left-rail">
+          {!libraryCollapsed ? (
+            <div className="flex rounded-lg border bg-muted/30 p-1 text-xs" role="tablist" aria-label={t("resumeVariants.leftRailTabs")}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "materials"}
+                className={`flex-1 rounded-md px-2 py-1.5 ${leftTab === "materials" ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+                onClick={() => setLeftTab("materials")}
+                data-testid="left-tab-materials"
+              >
+                {t("resumeVariants.leftTabMaterials")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "job"}
+                disabled={!targetJob && leftTab !== "job"}
+                title={!targetJob ? t("resumeVariants.leftTabJobDisabled") : undefined}
+                className={`flex-1 rounded-md px-2 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 ${leftTab === "job" ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+                onClick={() => setLeftTab("job")}
+                data-testid="left-tab-job"
+              >
+                {t("resumeVariants.leftTabJob")}
+              </button>
+            </div>
+          ) : null}
+          {leftTab === "materials" ? (
+            <ResumeMaterialLibrary
+              materials={materials.filter((material) => material.type !== CAREER_MATERIAL_TYPE.EDUCATION)}
+              sections={version.sections}
+              disabled={!editable}
+              collapsed={libraryCollapsed}
+              onToggleCollapsed={setLibraryCollapsed}
+              addedMaterialIds={new Set(version.sections.flatMap((section) => section.items.map((item) => item.careerMaterialItemId).filter((id): id is string => Boolean(id))))}
+              onAdd={(source, sectionId) => void attachBuilder(source, { kind: "section", id: sectionId, parentId: version.id, orderedIds: [] })}
+            />
+          ) : targetJob ? (
+            libraryCollapsed ? (
+              <aside className="xl:sticky xl:top-4" aria-label={t("resumeVariants.leftTabJob")}>
+                <button
+                  type="button"
+                  className="flex h-72 w-11 flex-col items-center gap-3 rounded-lg border bg-card px-2 py-3 text-xs text-muted-foreground hover:bg-accent"
+                  onClick={() => setLibraryCollapsed(false)}
+                  data-testid="expand-target-job-compare"
+                >
+                  <span className="[writing-mode:vertical-rl]">{t("resumeVariants.leftTabJob")}</span>
+                </button>
+              </aside>
+            ) : (
+              <aside className="min-w-0 space-y-3 rounded-lg border p-3 xl:sticky xl:top-4 xl:max-h-[85vh] xl:overflow-y-auto" aria-label={t("resumeVariants.leftTabJob")}>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-medium">{t("resumeVariants.leftTabJob")}</h2>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setLibraryCollapsed(true)}>
+                    {t("resumeBuilder.collapseLibrary")}
+                  </Button>
+                </div>
+                <ResumeTargetJobComparePanel jobOpportunityId={targetJob} />
+              </aside>
+            )
+          ) : (
+            <aside className="min-w-0 rounded-lg border p-3" data-testid="target-job-compare-unbound">
+              <h2 className="font-medium">{t("resumeVariants.leftTabJob")}</h2>
+              <p className="mt-2 text-sm text-muted-foreground">{t("resumeVariants.leftTabJobDisabled")}</p>
+            </aside>
+          )}
+        </div>
         <div className="flex min-w-0 flex-col items-stretch gap-4 lg:flex-row">
         <div className="min-w-0 flex-1 space-y-4">
 
@@ -1539,6 +1601,11 @@ export function ResumeVariantWorkspace({
                                   setSelectedEvidenceIds(expression.evidenceLinks.map((link) => link.careerEvidenceId));
                                 }}
                                 onDelete={() => void deleteExpressionById(expression.id)}
+                                onBeforePolish={() => flushDraft()}
+                                onApplyPolish={(content) => {
+                                  setLiveExpressions((current) => ({ ...current, [expression.id]: content }));
+                                  void persistExpressionContent(expression, item.id, content);
+                                }}
                                 registerRef={(node) => {
                                   if (node) expressionRefs.current.set(expression.id, node);
                                   else expressionRefs.current.delete(expression.id);
