@@ -139,12 +139,15 @@ describe("RW2 editor workspace", () => {
     expect(screen.queryByText(/Target job comparison/i)).not.toBeInTheDocument();
 
     expect(screen.getByRole("tablist")).toBeInTheDocument();
+    expect(screen.getByTestId("resume-workspace-left-rail")).toHaveClass("lg:w-64");
     await user.click(screen.getByRole("button", { name: "Collapse material library" }));
     expect(screen.getByRole("button", { name: "Expand material library" })).toBeInTheDocument();
+    expect(screen.getByTestId("resume-workspace-left-rail")).toHaveClass("lg:w-11");
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByText("Built a compiler")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Expand material library" }));
     expect(await screen.findByText("Built a compiler")).toBeInTheDocument();
+    expect(screen.getByTestId("resume-workspace-left-rail")).toHaveClass("lg:w-64");
     expect(screen.getByRole("tablist")).toBeInTheDocument();
   });
 

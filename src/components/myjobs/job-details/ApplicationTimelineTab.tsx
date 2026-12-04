@@ -701,6 +701,7 @@ export function ApplicationTimelineTab({
               </p>
               <SubmittedResumePanel
                 attemptId={attempt.id}
+                jobOpportunityId={timeline.opportunityId}
                 submittedResume={attempt.submittedResume}
                 submissionFacts={
                   connections

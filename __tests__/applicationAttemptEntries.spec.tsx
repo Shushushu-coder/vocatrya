@@ -9,6 +9,7 @@ import {
   getApplicationTimeline,
   listTransferTargetOpportunities,
 } from "@/actions/application.actions";
+import { listSubmittableResumeVersions } from "@/actions/resumeVariant.actions";
 import { toastError, toastSuccess } from "@/lib/toast";
 
 vi.mock("next/navigation", () => ({
@@ -543,5 +544,45 @@ describe("locales", () => {
     expect(
       await screen.findByTestId("attempt-channel-error"),
     ).toHaveTextContent("请填写投递渠道。");
+  });
+
+  it("passes timeline.opportunityId to SubmittedResumePanel so targeted resumes are recommended", async () => {
+    vi.mocked(listSubmittableResumeVersions).mockResolvedValueOnce({
+      success: true,
+      data: [
+        {
+          id: "var-targeted",
+          name: "Targeted Copy",
+          targetJobOpportunityId: "job-1",
+          currentVersionId: "ver-targeted",
+          isDefault: false,
+          versions: [{ id: "ver-targeted", versionNumber: 1, status: "DRAFT", currentVersion: true }],
+        },
+        {
+          id: "var-default",
+          name: "Main Resume",
+          targetJobOpportunityId: null,
+          currentVersionId: "ver-default",
+          isDefault: true,
+          versions: [{ id: "ver-default", versionNumber: 1, status: "DRAFT", currentVersion: true }],
+        },
+      ],
+    });
+    getTimeline.mockResolvedValue({
+      success: true,
+      data: timeline([attempt()]),
+    });
+    listTargets.mockResolvedValue({ success: true, data: { items: [], nextOffset: null } });
+
+    render(
+      <I18nProvider initialLocale="zh-CN">
+        <ApplicationTimelineTab jobId="job-1" refreshKey={0} canMutate />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByTestId("submit-resume-badges")).toHaveTextContent("推荐 · 岗位定制");
+    expect(vi.mocked(listSubmittableResumeVersions)).toHaveBeenCalledWith({
+      jobOpportunityId: "job-1",
+    });
   });
 });

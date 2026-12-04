@@ -1218,7 +1218,7 @@ export function ResumeVariantWorkspace({
 
       <ResumeBuilderDnd disabled={!editable} onSort={sortBuilder} onAttach={attachBuilder} onMoveItem={moveBuilderItem}>
       <div className="grid items-start gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
-        <div className="min-w-0 space-y-2" data-testid="resume-workspace-left-rail">
+        <div className={libraryCollapsed ? "min-w-0 space-y-2 lg:w-11" : "min-w-0 space-y-2 lg:w-64"} data-testid="resume-workspace-left-rail">
           {!libraryCollapsed ? (
             <div className="flex rounded-lg border bg-muted/30 p-1 text-xs" role="tablist" aria-label={t("resumeVariants.leftRailTabs")}>
               <button
@@ -1268,7 +1268,7 @@ export function ResumeVariantWorkspace({
                 </button>
               </aside>
             ) : (
-              <aside className="min-w-0 space-y-3 rounded-lg border p-3 xl:sticky xl:top-4 xl:max-h-[85vh] xl:overflow-y-auto" aria-label={t("resumeVariants.leftTabJob")}>
+              <aside className="w-full min-w-0 space-y-3 overflow-x-hidden rounded-lg border p-3 xl:sticky xl:top-4 xl:max-h-[85vh] xl:overflow-y-auto" aria-label={t("resumeVariants.leftTabJob")}>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-medium">{t("resumeVariants.leftTabJob")}</h2>
                   <Button type="button" size="sm" variant="ghost" onClick={() => setLibraryCollapsed(true)}>

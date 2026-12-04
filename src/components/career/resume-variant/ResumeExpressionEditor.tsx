@@ -179,7 +179,7 @@ export function ResumeExpressionEditor({
         ) : null}
       </div>
       {polishOpen ? (
-        <div className="ml-7 mt-1 space-y-2 rounded-md border bg-background p-2 text-xs shadow-sm" data-testid={`polish-panel-${expression.id}`}>
+        <div className="mt-1 min-w-0 space-y-2 rounded-md border bg-background p-2 text-xs shadow-sm" data-testid={`polish-panel-${expression.id}`}>
           <div className="flex flex-wrap items-center gap-1">
             {(["STAR", "QUANTIFY", "MATCH_JD", "CONCISE"] as const).map((key) => (
               <button
@@ -208,9 +208,9 @@ export function ResumeExpressionEditor({
           {candidates.length > 0 ? (
             <div className="space-y-2" data-testid="polish-candidates">
               {candidates.map((candidate, index) => (
-                <div key={`${index}-${candidate.text}`} className="rounded-md bg-muted/40 p-2">
-                  <p className="whitespace-pre-wrap text-sm text-foreground">{candidate.text}</p>
-                  <p className="mt-1 text-muted-foreground">{candidate.changeSummary}</p>
+                <div key={`${index}-${candidate.text}`} className="min-w-0 rounded-md bg-muted/40 p-2">
+                  <p className="whitespace-pre-wrap break-words text-sm text-foreground">{candidate.text}</p>
+                  <p className="mt-1 break-words text-muted-foreground">{candidate.changeSummary}</p>
                   <Button
                     type="button"
                     size="sm"

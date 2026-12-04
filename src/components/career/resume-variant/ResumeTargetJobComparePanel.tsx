@@ -75,7 +75,7 @@ export function ResumeTargetJobComparePanel({ jobOpportunityId }: { jobOpportuni
               {" · "}
               {formatDateTime(data.jd.capturedAt)}
             </p>
-            <p className="mt-2 whitespace-pre-wrap rounded-md bg-muted/40 p-2 text-xs leading-5" data-testid="target-job-jd-summary">
+            <p className="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 text-xs leading-5" data-testid="target-job-jd-summary">
               {data.jd.coreSummary || t("resumeVariants.targetJobJdEmpty")}
             </p>
           </>
@@ -96,13 +96,13 @@ export function ResumeTargetJobComparePanel({ jobOpportunityId }: { jobOpportuni
             {data.deepMatch.gaps ? (
               <section>
                 <h4 className="text-xs font-medium">{t("deepMatch.sections.gaps")}</h4>
-                <p className="mt-1 whitespace-pre-wrap text-xs leading-5">{data.deepMatch.gaps}</p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5">{data.deepMatch.gaps}</p>
               </section>
             ) : null}
             {data.deepMatch.resumeOptimizationOpportunities ? (
               <section>
                 <h4 className="text-xs font-medium">{t("deepMatch.sections.resumeOptimizationOpportunities")}</h4>
-                <p className="mt-1 whitespace-pre-wrap text-xs leading-5">{data.deepMatch.resumeOptimizationOpportunities}</p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5">{data.deepMatch.resumeOptimizationOpportunities}</p>
               </section>
             ) : null}
             {!data.deepMatch.gaps && !data.deepMatch.resumeOptimizationOpportunities ? (
