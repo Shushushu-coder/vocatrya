@@ -28,6 +28,7 @@ import {
 } from "./FeishuResult";
 import { SuggestRoleResult } from "./SuggestRoleResult";
 import { TodayPlanReadResult, TodayPlanWriteResult } from "./TodayPlanResult";
+import { LocalBusinessWriteResult } from "./LocalBusinessWriteResult";
 import { WebpageResult } from "./WebpageResult";
 import type {
   AgentAddJobResult,
@@ -58,6 +59,7 @@ import type {
 import { useI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
+import { AgentOptimisticUndoButton } from "@/components/agent/AgentOptimisticUndoButton";
 
 // A queued detached-write stub is a placeholder, not an outcome — the
 // approval card's hydrated proposal status narrates the real lifecycle
@@ -143,6 +145,13 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
           output={part.output as AgentQuestionsWriteResult}
         />
       )
+    ) : toolName === "task_write" ||
+      toolName === "job_note_write" ||
+      toolName === "reminder_write" ? (
+      <LocalBusinessWriteResult
+        toolName={toolName}
+        output={(part.output ?? {}) as Record<string, unknown>}
+      />
     ) : toolName === "get_job" ? (
       <GetJobResult output={part.output as AgentGetJobResult} />
     ) : toolName === "read_webpage" ? (
@@ -200,5 +209,10 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
       />
     ) : null;
 
-  return body ? <div className="rounded-sm border p-3">{body}</div> : null;
+  return body ? (
+    <div className="rounded-sm border p-3">
+      {body}
+      <AgentOptimisticUndoButton output={part.output} toolCallId={part.toolCallId} />
+    </div>
+  ) : null;
 }

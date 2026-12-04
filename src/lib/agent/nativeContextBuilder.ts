@@ -24,7 +24,7 @@ import {
   type CareerDialogueContextSize,
 } from "./contextBudget";
 import type { AgentConversationContextV1 } from "./conversationContext";
-import type { ConversationRequest } from "./conversationRequest";
+import { admittedApprovalToolCallIds, type ConversationRequest } from "./conversationRequest";
 import { truncateForModel } from "./paste.server";
 import {
   AGENT_PASTE_ONLY_USER_MESSAGE,
@@ -494,7 +494,7 @@ export async function buildNativeModelMessages(input: {
       const isStaleApproval =
         input.request !== undefined
           ? (part.state === "approval-responded" || part.state === "approval-requested") &&
-            part.toolCallId !== input.request.approvalToolCallId
+            !admittedApprovalToolCallIds(input.request).includes(part.toolCallId)
           : part.state === "approval-requested";
       if (isStaleApproval) {
         return {

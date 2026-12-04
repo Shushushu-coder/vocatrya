@@ -80,6 +80,28 @@ describe("AgentResultCard", () => {
     expect(screen.getByText(/full/i)).toBeInTheDocument();
   });
 
+  it("shows the one-click undo affordance on a low-risk optimistic write receipt", () => {
+    render(
+      <AgentResultCard
+        part={resultPart({
+          created: true,
+          jobId: "job-undo",
+          resolutions: [],
+          undo: {
+            version: 1,
+            toolName: "add_job",
+            action: "create",
+            status: "available",
+            entityKind: "job",
+            entityId: "job-undo",
+          },
+        })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.getByText(/Applied immediately/)).toBeInTheDocument();
+  });
+
   it("names entities it newly created, not ones it matched", () => {
     render(
       <AgentResultCard

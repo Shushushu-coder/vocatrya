@@ -5,7 +5,7 @@ import { openRouterModelSupportsTools } from "@/lib/ai/provider-registry";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { log } from "@/lib/telemetry";
 
-export async function GET(req?: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const session = await auth();
     const userId = session?.user?.id;

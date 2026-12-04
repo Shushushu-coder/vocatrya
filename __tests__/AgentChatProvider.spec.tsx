@@ -236,6 +236,11 @@ function Probe() {
       <span data-testid="brand-completion">{c.brandCompletion}</span>
       <button onClick={() => void c.addToolApprovalResponse({ id: "ap1", approved: true })}>approve</button>
       <button onClick={() => void c.addToolApprovalResponse({ id: "ap2", approved: false })}>rejectSecond</button>
+      <button onClick={() => void c.addToolApprovalDecisions([
+        { id: "ap1", approved: true, editedInput: { company: "Edited Co" } },
+        { id: "ap2", approved: false, reason: "not now" },
+      ])}>approveBatch</button>
+      <button onClick={() => c.applyOptimisticUndo({ conversationId: "conv-1", toolCallId: "undo-c1", revision: 5, undoneAt: "2026-01-01T00:05:00.000Z" })}>applyUndo</button>
       <button onClick={c.clearError}>clearError</button>
       <button onClick={c.clearQueued}>clearQueued</button>
       <span data-testid="queued">
@@ -2075,6 +2080,33 @@ describe("conversation client concurrency protocol", () => {
     await userEvent.click(screen.getByText("rejectSecond"));
     expect(chat.addToolApprovalResponse).toHaveBeenCalledTimes(1);
   });
+  it("submits a checked changeset as one batch approval operation", async () => {
+    const secondPart = { ...approvalMessage.parts[0], toolCallId: "c2", approval: { id: "ap2" } };
+    const message = { ...approvalMessage, parts: [...approvalMessage.parts, secondPart] };
+    setup([message]);
+    await userEvent.click(screen.getByText("approveBatch"));
+    expect(chat.addToolApprovalResponse).toHaveBeenCalledTimes(2);
+    expect(chat.addToolApprovalResponse).toHaveBeenNthCalledWith(1, { id: "ap1", approved: true });
+    expect(chat.addToolApprovalResponse).toHaveBeenNthCalledWith(2, { id: "ap2", approved: false, reason: "not now" });
+    const responded = {
+      ...message,
+      parts: [
+        { ...message.parts[0], state: "approval-responded", input: { company: "Edited Co" }, approval: { id: "ap1", approved: true } },
+        { ...message.parts[1], state: "approval-responded", approval: { id: "ap2", approved: false, reason: "not now" } },
+      ],
+    };
+    expect(chatInit().sendAutomaticallyWhen({ messages: [responded] })).toBe(true);
+    const body = chatInit().transport.prepareSendMessagesRequest({ messages: [responded], trigger: "submit-message" }).body;
+    expect(body).toMatchObject({
+      operation: "approval",
+      decisions: [
+        { approvalId: "ap1", decision: true, editedInput: { company: "Edited Co" } },
+        { approvalId: "ap2", decision: false, reason: "not now" },
+      ],
+    });
+    expect(body.approvalId).toBeUndefined();
+  });
+
   it("reloads conflict authority and permits a new explicit approval without replaying it automatically", async () => {
     setup([approvalMessage]);
     const execution = beginExecution(false);
@@ -2457,5 +2489,39 @@ describe("conversation client concurrency protocol", () => {
     await waitFor(() =>
       expect(chat.setMessages).toHaveBeenCalledWith(savedEarly),
     );
+  });
+
+  it("updates runtime revision and undo status when applyOptimisticUndo is called", async () => {
+    const initial = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "add task" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [{
+          type: "tool-task_write",
+          toolCallId: "undo-c1",
+          state: "output-available",
+          input: { action: "create", title: "Follow up" },
+          output: { status: "ok", saved: true, undo: { version: 1, toolName: "task_write", action: "create", status: "available", entityKind: "task", entityId: "t1" } },
+        }],
+      },
+    ];
+    setup(initial);
+    chatInstances[0].ownMessages = initial;
+    chat.setMessages.mockClear();
+    refresh.mockClear();
+
+    await userEvent.click(screen.getByText("applyUndo"));
+
+    expect(refresh).toHaveBeenCalled();
+    expect((chatInstances[0].ownMessages[1].parts[0] as any).output.undo).toMatchObject({
+      status: "undone",
+      undoneAt: "2026-01-01T00:05:00.000Z",
+    });
+    const prepared = chatInit(0).transport.prepareSendMessagesRequest({
+      messages: [{ id: "u2", role: "user", parts: [{ type: "text", text: "next" }] }],
+      trigger: "submit-message",
+    });
+    expect(prepared.body.expectedRevision).toBe(5);
   });
 });

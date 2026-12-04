@@ -185,6 +185,7 @@ type SessionRuntime = {
   conflict: boolean;
   replayNextRequest: boolean;
   selectedApproval: string | null;
+  selectedApprovals: { id: string; approved: boolean; reason?: string; editedInput?: Record<string, unknown> }[] | null;
   approvalSending: boolean;
   regenerateTarget: string | null;
   regenerateInFlight: boolean;
@@ -981,6 +982,7 @@ function useAgentChatValue(
         conflict: false,
         replayNextRequest: false,
         selectedApproval: null,
+        selectedApprovals: null,
         approvalSending: false,
         regenerateTarget: null,
         regenerateInFlight: false,
@@ -1041,12 +1043,15 @@ function useAgentChatValue(
             const last = messages.at(-1);
             const replayed = rt.replayNextRequest;
             rt.replayNextRequest = false;
-            const approval = last?.parts.find(
+            const selectedIds = new Set((rt.selectedApprovals ?? []).map((item) => item.id));
+            const approvals = (last?.parts ?? []).filter(
               (p) =>
                 isToolUIPart(p) &&
                 p.state === "approval-responded" &&
-                p.approval?.id === rt.selectedApproval,
+                p.approval?.id &&
+                (rt.selectedApprovals?.length ? selectedIds.has(p.approval.id) : p.approval.id === rt.selectedApproval),
             );
+            const approval = approvals[0];
             const operation =
               trigger === "regenerate-message"
                 ? "regenerate"
@@ -1091,17 +1096,29 @@ function useAgentChatValue(
                           ? { attachments: regenerateAttachments }
                           : {}),
                       }
-                    : {
-                        approvalId: isToolUIPart(approval!)
-                          ? approval!.approval?.id
-                          : undefined,
-                        decision: isToolUIPart(approval!)
-                          ? approval!.approval?.approved
-                          : undefined,
-                        reason: isToolUIPart(approval!)
-                          ? approval!.approval?.reason
-                          : undefined,
-                      }),
+                    : (rt.selectedApprovals?.length ?? 0) > 1
+                      ? {
+                          decisions: rt.selectedApprovals!.map((item) => ({
+                            approvalId: item.id,
+                            decision: item.approved,
+                            ...(item.reason ? { reason: item.reason } : {}),
+                            ...(item.editedInput ? { editedInput: item.editedInput } : {}),
+                          })),
+                        }
+                      : {
+                          approvalId: isToolUIPart(approval!)
+                            ? approval!.approval?.id
+                            : undefined,
+                          decision: isToolUIPart(approval!)
+                            ? approval!.approval?.approved
+                            : undefined,
+                          reason: isToolUIPart(approval!)
+                            ? approval!.approval?.reason
+                            : undefined,
+                          ...(rt.selectedApprovals?.[0]?.editedInput
+                            ? { editedInput: rt.selectedApprovals[0].editedInput }
+                            : {}),
+                        }),
               },
             };
           },
@@ -1118,6 +1135,16 @@ function useAgentChatValue(
                   isToolUIPart(p) &&
                   p.state === "approval-responded" &&
                   p.approval?.id === rt.selectedApproval,
+              ),
+          ) &&
+          (rt.selectedApprovals ?? []).every((selected) =>
+            options.messages
+              .at(-1)
+              ?.parts.some(
+                (p) =>
+                  isToolUIPart(p) &&
+                  p.state === "approval-responded" &&
+                  p.approval?.id === selected.id,
               ),
           ),
         onError: (error) => {
@@ -1138,6 +1165,7 @@ function useAgentChatValue(
             rt.conflict = true;
             rt.durableApproval = false;
             rt.selectedApproval = null;
+            rt.selectedApprovals = null;
             rt.approvalSending = false;
             gcBackgroundRuntime(rt);
             setHistoryVersion((n) => n + 1);
@@ -1148,6 +1176,7 @@ function useAgentChatValue(
           rt.conflict = true;
           rt.durableApproval = false;
           rt.selectedApproval = null;
+          rt.selectedApprovals = null;
           rt.approvalSending = false;
           setQueued(undefined);
           rt.recovery = active;
@@ -1375,6 +1404,7 @@ function useAgentChatValue(
           }
 
           rt.selectedApproval = null;
+          rt.selectedApprovals = null;
           rt.approvalSending = false;
           const finishedParts = message?.parts ?? [];
           const wrote = createdJobToolCallIds(message ? [message] : []).length > 0;
@@ -1517,6 +1547,7 @@ function useAgentChatValue(
       rt.completedExecutionId = null;
       rt.durableApproval = false;
       rt.selectedApproval = null;
+      rt.selectedApprovals = null;
       rt.approvalSending = false;
       rt.unifiedStatus = null;
       if (isActiveRuntime(rt)) {
@@ -2851,6 +2882,93 @@ function useAgentChatValue(
     [approvalPending, identity.kind, nativeSession],
   );
 
+  const respondToApprovals = (
+    decisions: { id: string; approved: boolean; reason?: string; editedInput?: Record<string, unknown> }[],
+  ) => {
+    const rt = activeRuntimeRef.current!;
+    if (rt.recoveryBlocked || !rt.durableApproval || streamingRef.current || rt.approvalSending || decisions.length === 0) return;
+    rt.selectedApproval = decisions[0].id;
+    rt.selectedApprovals = decisions;
+    rt.approvalSending = true;
+    rt.conflict = false;
+    setActionError(null);
+    const byId = new Map(decisions.map((item) => [item.id, item]));
+    if (decisions.some((item) => item.editedInput)) {
+      // addToolApprovalResponse owns the approval-state transition. Edited
+      // input is a Vocatrya transport extension, so mirror only that field
+      // first; the SDK then carries it into the rendered/resumed transcript.
+      setRuntimeMessages(rt, (messages: UIMessage[]) =>
+        messages.map((message) => ({
+          ...message,
+          parts: (message.parts ?? []).map((part) => {
+            if (!isToolUIPart(part) || part.state !== "approval-requested" || !part.approval?.id) return part;
+            const decision = byId.get(part.approval.id);
+            return decision?.editedInput ? { ...part, input: decision.editedInput } : part;
+          }),
+        })),
+      );
+    }
+    for (const decision of decisions) {
+      rt.chat.addToolApprovalResponse({
+        id: decision.id,
+        approved: decision.approved,
+        ...(decision.reason ? { reason: decision.reason } : {}),
+      });
+    }
+  };
+
+  const applyOptimisticUndo = useCallback(
+    (input: {
+      conversationId: string;
+      toolCallId: string;
+      revision?: number;
+      undoneAt?: string;
+    }) => {
+      const active = activeRuntimeRef.current;
+      const rt =
+        runtimesByConvIdRef.current.get(input.conversationId) ??
+        (active?.conversationId === input.conversationId ? active : undefined);
+      if (rt) {
+        if (typeof input.revision === "number" && input.revision > rt.revision) {
+          rt.revision = input.revision;
+        }
+        const undoneAt = input.undoneAt ?? new Date().toISOString();
+        setRuntimeMessages(rt, (messages: UIMessage[]) =>
+          messages.map((message) => ({
+            ...message,
+            parts: (message.parts ?? []).map((part) => {
+              if (
+                !isToolUIPart(part) ||
+                part.toolCallId !== input.toolCallId ||
+                part.state !== "output-available" ||
+                !part.output ||
+                typeof part.output !== "object" ||
+                Array.isArray(part.output)
+              ) {
+                return part;
+              }
+              const out = part.output as Record<string, unknown>;
+              const undo =
+                out.undo && typeof out.undo === "object" && !Array.isArray(out.undo)
+                  ? (out.undo as Record<string, unknown>)
+                  : null;
+              if (!undo) return part;
+              return {
+                ...part,
+                output: {
+                  ...out,
+                  undo: { ...undo, status: "undone", undoneAt },
+                },
+              };
+            }),
+          })),
+        );
+      }
+      router.refresh();
+    },
+    [router, setRuntimeMessages],
+  );
+
   const preflight = {
     checked: identity.checked,
     ok: identity.ok,
@@ -2914,15 +3032,20 @@ function useAgentChatValue(
     unifiedStatus,
     failedStep,
     conversationTitle,
-    addToolApprovalResponse: (...args: Parameters<typeof chat.addToolApprovalResponse>) => {
-      const rt = activeRuntimeRef.current!;
-      if (rt.recoveryBlocked || !rt.durableApproval || streamingRef.current || rt.approvalSending) return;
-      rt.selectedApproval = args[0].id;
-      rt.approvalSending = true;
-      rt.conflict = false;
-      setActionError(null);
-      return rt.chat.addToolApprovalResponse(...args);
+    addToolApprovalResponse: (
+      first: Parameters<typeof chat.addToolApprovalResponse>[0] & {
+        editedInput?: Record<string, unknown>;
+      },
+    ) => {
+      return respondToApprovals([{
+        id: first.id,
+        approved: first.approved,
+        ...(first.reason ? { reason: first.reason } : {}),
+        ...(first.editedInput ? { editedInput: first.editedInput } : {}),
+      }]);
     },
+    addToolApprovalDecisions: respondToApprovals,
+    applyOptimisticUndo,
     approvalPending,
     queued,
     clearQueued,

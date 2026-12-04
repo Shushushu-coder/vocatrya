@@ -49,10 +49,30 @@ const wireMediaAttachment = z.object({
   name: z.string().min(1).max(255).optional(),
 }).strict();
 
+const approvalDecisionSchema = z.object({
+  approvalId: z.string().min(1),
+  decision: z.boolean(),
+  reason: z.string().max(2000).optional(),
+  editedInput: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+
 export const AgentChatRequestSchema = z.discriminatedUnion("operation", [
   z.object({ ...chatRequestBase, operation: z.literal("send"), newMessage: newUserMessage }).strict(),
   z.object({ ...chatRequestBase, operation: z.literal("regenerate"), targetMessageId: z.string().min(1), attachments: z.array(wireMediaAttachment).max(4).optional() }).strict(),
-  z.object({ ...chatRequestBase, operation: z.literal("approval"), approvalId: z.string().min(1), decision: z.boolean(), reason: z.string().max(2000).optional() }).strict(),
+  z.object({
+    ...chatRequestBase,
+    operation: z.literal("approval"),
+    approvalId: z.string().min(1).optional(),
+    decision: z.boolean().optional(),
+    reason: z.string().max(2000).optional(),
+    editedInput: z.record(z.string(), z.unknown()).optional(),
+    decisions: z.array(approvalDecisionSchema).min(1).max(20).optional(),
+  }).strict().refine(
+    (value) =>
+      (typeof value.approvalId === "string" && typeof value.decision === "boolean" && !value.decisions) ||
+      (!value.approvalId && value.decision === undefined && Array.isArray(value.decisions)),
+    { message: "Provide either approvalId/decision or decisions" },
+  ),
   // D05/D08: retry one failed step in place without re-running Step 1.
   z.object({ ...chatRequestBase, operation: z.literal("retry_step"), turnId: z.string().min(1), stepIndex: z.number().int().min(0).max(1), attachments: z.array(wireMediaAttachment).max(4).optional() }).strict(),
   // D01/D05/D08: re-answer from another role's perspective (Layer 0 explicit entry), preserving existing writes & approvals.

@@ -3,7 +3,8 @@ import type { LanguageModel, ToolSet, UIMessage, UIMessageStreamWriter } from "a
 import { buildReadWebpageTool } from "./readWebpage";
 import type { PageContext } from "@/models/agent.model";
 import type { NestedGenerationGuard } from "@/lib/agent/nestedGeneration";
-import { effectiveAgentToolNames } from "../toolPermissions";
+import { effectiveAgentToolNames, isLowRiskOptimisticWriteInput } from "../toolPermissions";
+import { optimisticUndoMetaOf } from "../optimisticUndo";
 import { buildAddJobTool } from "./addJob";
 import { buildUpdateJobTool } from "./updateJob";
 import { buildUpdateApplicationStatusTool } from "./updateApplicationStatus";
@@ -231,6 +232,38 @@ export function buildAgentTools(ctx: {
     for (const name of ["add_job", "match_job"]) {
       if (name === "match_job" && ctx.freshNativeFull) continue;
       if (tools[name]) tools[name].needsApproval = false;
+    }
+  }
+  // MHNL-S3: in rules mode only the precise low-risk local whitelist writes
+  // optimistically. Every other input keeps the tool's original approval gate;
+  // high-risk/external writes therefore remain blocking in every mode.
+  if (ctx.permissionMode === "rules") {
+    for (const name of ["questions_write", "job_note_write", "task_write", "reminder_write", "today_plan"]) {
+      const definition = tools[name];
+      if (!definition) continue;
+      const original = definition.needsApproval;
+      definition.needsApproval = (async (input: unknown, options: never) => {
+        const forcedSuggest =
+          name === "today_plan" &&
+          ctx.forceTodayPlanSuggestOnly === true &&
+          Boolean(input && typeof input === "object" && (input as { action?: unknown }).action === "add");
+        if (!forcedSuggest && isLowRiskOptimisticWriteInput(name, input, "rules")) return false;
+        if (typeof original === "function") return original(input as never, options);
+        return original === true;
+      }) as never;
+    }
+    for (const name of ["add_job", "questions_write", "job_note_write", "task_write", "reminder_write"]) {
+      const definition = tools[name];
+      const originalExecute = definition?.execute;
+      if (!definition || !originalExecute) continue;
+      definition.execute = (async (input: unknown, options: never) => {
+        const output = await originalExecute(input as never, options);
+        if (!isLowRiskOptimisticWriteInput(name, input, "rules")) return output;
+        const undo = optimisticUndoMetaOf(name, input, output);
+        return undo && output && typeof output === "object" && !Array.isArray(output)
+          ? { ...(output as Record<string, unknown>), undo }
+          : output;
+      }) as never;
     }
   }
   return tools;

@@ -101,7 +101,7 @@ export async function executeTaskWrite(input: { userId: string; rawInput: Input;
     if (action === "complete" || action === "cancel") {
       const status = action === "complete" ? "complete" : "cancelled";
       const row = await db.task.update({ where: { id: existing.id }, data: { status, ...(action === "complete" ? { percentComplete: 100 } : {}) } });
-      return { status: "ok", action, saved: true, taskId: row.id, title: row.title, taskStatus: row.status, noChanges: existing.status === status };
+      return { status: "ok", action, saved: true, taskId: row.id, title: row.title, taskStatus: row.status, previousStatus: existing.status, previousPercentComplete: existing.percentComplete, noChanges: existing.status === status };
     }
     if (action === "update") {
       const data: Input = {};
@@ -220,7 +220,7 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
         if (!job) return fail("Job not found. Use a canonical jobId returned by list_jobs.");
         if (job.archivedAt) return fail("This job is archived. Restore it before adding notes.", { archived: true, jobId: job.id });
         const row = await db.jobOpportunityNote.create({ data: { userId: input.userId, jobOpportunityId: job.id, content } });
-        return { status: "ok", action, saved: true, noteId: row.id, jobId: job.id, jobTitle: job.title, company: job.company.label };
+        return { status: "ok", action, saved: true, noteId: row.id, jobId: job.id, jobTitle: job.title, company: job.company.label, canonical: true };
       }
       assertAgentFreshNotesDoNotUseLegacy(surface.runtime);
       const job = await db.job.findFirst({ where: { id: jobId, userId: input.userId }, select: { id: true, Status: { select: { value: true } }, JobTitle: { select: { label: true } }, Company: { select: { label: true } } } });
@@ -228,7 +228,7 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
       if (job.Status.value === "archived") return fail("This job is archived. Restore it before adding notes.", { archived: true, jobId: job.id });
       await assertLegacyCareerWriteAllowed(db);
       const row = await db.note.create({ data: { userId: input.userId, jobId: job.id, content } });
-      return { status: "ok", action, saved: true, noteId: row.id, jobId: job.id, jobTitle: job.JobTitle.label, company: job.Company.label };
+      return { status: "ok", action, saved: true, noteId: row.id, jobId: job.id, jobTitle: job.JobTitle.label, company: job.Company.label, canonical: false };
     }
     if (action === "update") {
       const noteId = text(raw.noteId);

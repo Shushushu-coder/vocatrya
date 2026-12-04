@@ -5,6 +5,7 @@ import {
   AgentNotionCreatePageSchema,
   AgentNotionDeletePagesSchema,
   AgentNotionUpdateRecordSchema,
+  AgentNotionUpdateContentSchema,
 } from "@/models/agent.schema";
 import type {
   AgentNotionWriteResult,
@@ -19,6 +20,7 @@ import {
   normalizeNotionTarget,
   parentFor,
   updateRecordCandidates,
+  updateContentCandidates,
 } from "@/lib/extensions/notion/remoteArgs";
 import { tryParseJson } from "@/lib/extensions/notion/remote";
 import { NOTION_ERROR } from "@/lib/extensions/notion/errors";
@@ -174,6 +176,34 @@ export const NOTION_WRITE_SPECS: Record<string, NotionWriteSpec> = {
         (input.properties as Record<string, unknown> | undefined) ?? {},
       ).join(", "),
     }),
+  },
+  [NOTION_TOOL.updateContent]: {
+    toolName: NOTION_TOOL.updateContent,
+    schema: AgentNotionUpdateContentSchema,
+    remoteRequirementsTool: NOTION_TOOL.updateContent,
+    candidates: (input) =>
+      updateContentCandidates({
+        pageId: normalizeNotionTarget(input.target as string),
+        edits: input.edits as { oldText: string; newText: string; replaceAll?: boolean }[],
+      }),
+    receipt: (text, input) =>
+      notionContentUpdateReceipt(text, normalizeNotionTarget(input.target as string)),
+    verifyOf: (input) => ({
+      tool: "notion_read",
+      target: input.target as string,
+    }),
+    summaryOf: (input) => {
+      const edits = Array.isArray(input.edits) ? input.edits : [];
+      return {
+        target: input.target as string,
+        content: edits
+          .map((edit) => {
+            const row = edit && typeof edit === "object" ? edit as Record<string, unknown> : {};
+            return `${typeof row.oldText === "string" ? row.oldText : ""} → ${typeof row.newText === "string" ? row.newText : ""}`;
+          })
+          .join("\n"),
+      };
+    },
   },
   [NOTION_TOOL.deletePages]: {
     toolName: NOTION_TOOL.deletePages,

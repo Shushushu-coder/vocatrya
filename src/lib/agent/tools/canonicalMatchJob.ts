@@ -19,6 +19,7 @@ import { MatchAnalysisService } from "@/lib/career/matchAnalysisService";
 import { listAbResumeChoices } from "@/lib/career/resumeReadDispatch";
 import { selectAbResume } from "../resumeLookup";
 import {
+  admittedApprovalToolCallIds,
   checkpointConversationTool,
   ConversationRequestError,
   type ConversationRequest,
@@ -372,7 +373,7 @@ export function buildCanonicalMatchJobTool(ctx: {
       if (
         !request ||
         request.operation !== "approval" ||
-        request.approvalToolCallId !== toolCallId ||
+        !admittedApprovalToolCallIds(request).includes(toolCallId) ||
         !turnKey
       ) {
         const error = new ConversationRequestError(

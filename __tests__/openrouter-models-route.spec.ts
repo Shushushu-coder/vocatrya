@@ -20,6 +20,9 @@ import { GET } from "@/app/api/ai/openrouter/models/route";
 import { auth } from "@/auth";
 import { resolveApiKey } from "@/lib/api-key-resolver";
 
+const makeReq = (url = "http://localhost/api/ai/openrouter/models") =>
+  ({ nextUrl: new URL(url) }) as never;
+
 describe("GET /api/ai/openrouter/models", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -29,7 +32,7 @@ describe("GET /api/ai/openrouter/models", () => {
     (auth as any).mockResolvedValue({ user: { id: "user-1" } });
     (resolveApiKey as any).mockResolvedValue(null);
 
-    const response = await GET();
+    const response = await GET(makeReq());
     const data = await response.json();
 
     expect(response.status).toBe(401);
@@ -51,7 +54,7 @@ describe("GET /api/ai/openrouter/models", () => {
       json: async () => mockModels,
     });
 
-    const response = await GET();
+    const response = await GET(makeReq());
     const data = await response.json();
 
     expect(response.status).toBe(200);
@@ -79,13 +82,33 @@ describe("GET /api/ai/openrouter/models", () => {
       }),
     });
 
-    const response = await GET();
+    const response = await GET(makeReq());
     const data = await response.json();
 
     expect(response.status).toBe(200);
     expect(data.data).toEqual([
       { id: "openai/gpt-4o", supported_parameters: ["tools"] },
     ]);
+  });
+
+  it("returns all models when includeUnsupported=1 is requested", async () => {
+    (auth as any).mockResolvedValue({ user: { id: "user-1" } });
+    (resolveApiKey as any).mockResolvedValue("sk-or-valid");
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: [
+          { id: "openai/gpt-4o", supported_parameters: ["tools"] },
+          { id: "legacy/no-tools-model", supported_parameters: ["temperature"] },
+        ],
+      }),
+    });
+
+    const response = await GET(makeReq("http://localhost/api/ai/openrouter/models?includeUnsupported=1"));
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.data).toHaveLength(2);
   });
 
   it("passes the resolved API key as a Bearer token", async () => {
@@ -96,7 +119,7 @@ describe("GET /api/ai/openrouter/models", () => {
       json: async () => ({ data: [] }),
     });
 
-    await GET();
+    await GET(makeReq());
 
     expect(global.fetch).toHaveBeenCalledWith(
       expect.any(String),
@@ -111,7 +134,7 @@ describe("GET /api/ai/openrouter/models", () => {
     (resolveApiKey as any).mockResolvedValue("sk-or-valid");
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 });
 
-    const response = await GET();
+    const response = await GET(makeReq());
     const data = await response.json();
 
     expect(response.status).toBe(503);
@@ -123,7 +146,7 @@ describe("GET /api/ai/openrouter/models", () => {
     (resolveApiKey as any).mockResolvedValue("sk-or-valid");
     global.fetch = vi.fn().mockRejectedValue(new Error("Network failure"));
 
-    const response = await GET();
+    const response = await GET(makeReq());
 
     expect(response.status).toBe(500);
   });
@@ -132,7 +155,7 @@ describe("GET /api/ai/openrouter/models", () => {
     (auth as any).mockResolvedValue(null);
     (resolveApiKey as any).mockResolvedValue(undefined);
 
-    const response = await GET();
+    const response = await GET(makeReq());
 
     expect(response.status).toBe(401);
     expect(resolveApiKey).toHaveBeenCalledWith(undefined, "openrouter");
@@ -142,7 +165,7 @@ describe("GET /api/ai/openrouter/models", () => {
     (auth as any).mockResolvedValue({ user: { id: "user-42" } });
     (resolveApiKey as any).mockResolvedValue(null);
 
-    await GET();
+    await GET(makeReq());
 
     expect(resolveApiKey).toHaveBeenCalledWith("user-42", "openrouter");
   });

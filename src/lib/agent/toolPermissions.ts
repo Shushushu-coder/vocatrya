@@ -2,7 +2,7 @@ import { NOTION_ALL_TOOL_NAMES } from "@/lib/extensions/notion/constants";
 import { FEISHU_ALL_TOOL_NAMES } from "@/lib/extensions/feishu/constants";
 import { AGENT_ROLE_TOOL_ALLOWLIST, normalizeAgentRole } from "./agentRoles";
 
-const NOTION_CONFIRM_WRITES = ["notion_create_page", "notion_append_content", "notion_update_record", "notion_delete_pages"];
+const NOTION_CONFIRM_WRITES = ["notion_create_page", "notion_append_content", "notion_update_record", "notion_update_content", "notion_delete_pages"];
 // All three Feishu writes are detached (proposal-gated) — no mode lifts the
 // card, same contract as the Notion detached writes.
 const FEISHU_CONFIRM_WRITES = ["feishu_create_doc", "feishu_append_content", "feishu_update_content"];
@@ -56,6 +56,54 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
   );
 }
 
+
+/** MHNL-S3 precise optimistic-write whitelist. Only single-entity local
+ * creates or lightweight status toggles qualify; edits, deletes, batch
+ * overwrites, external writes and high-risk business writes never do. */
+export function isLowRiskOptimisticWriteInput(
+  name: string,
+  input: unknown,
+  mode: import("./preferences").PermissionMode = "ask",
+): boolean {
+  if (mode !== "rules") return false;
+  const action =
+    input && typeof input === "object" && !Array.isArray(input)
+      ? (input as { action?: unknown }).action
+      : undefined;
+  switch (name) {
+    case "add_job":
+      return true;
+    case "today_plan":
+      return action === "add" || action === "complete" || action === "uncomplete" || action === "toggle";
+    case "job_note_write":
+      return action === "add" || action === undefined;
+    case "task_write":
+      return action === "create" || action === "complete" || action === "cancel";
+    case "reminder_write":
+      return action === "create" || action === undefined;
+    case "questions_write":
+      return action === "create";
+    default:
+      return false;
+  }
+}
+
+/** High-risk writes named in the MHNL-S3 frozen boundary. They remain
+ * blocking approvals in every permission mode, including rules and full. */
+export function isStrictlyBlockingWriteTool(name: string, freshNativeFull = false): boolean {
+  return (
+    name === "update_job" ||
+    name === "update_application_status" ||
+    name === "interview_write" ||
+    name === "resume_variant_write" ||
+    name === "update_application_profile" ||
+    name === "automation_write" ||
+    (name === "match_job" && freshNativeFull) ||
+    NOTION_CONFIRM_WRITES.includes(name) ||
+    FEISHU_CONFIRM_WRITES.includes(name)
+  );
+}
+
 export function agentToolApproval(name: string, freshNativeFull: boolean, mode: import("./preferences").PermissionMode = "ask"): "always" | "conditional" | "none" {
   // Question-bank writes are user-curated long-lived data. The card stays in
   // every permission mode — including rules/full — on both execution paths.
@@ -63,15 +111,13 @@ export function agentToolApproval(name: string, freshNativeFull: boolean, mode: 
   // P1/P2 business writes are user-curated durable data or automation state;
   // every permission mode keeps the approval card on both execution paths.
   if (P1P2_WRITE_TOOLS.includes(name)) return "always";
-  // Body edits apply immediately. Page deletion keeps a card in every mode, including full.
-  if (name === "notion_update_content") return "none";
   // Job/progress writes are user-visible business mutations and keep their
   // approval card in every permission mode, including rules/full.
   if (name === "update_job" || name === "update_application_status") return "always";
   // Canonical match_job's gate is constant in every mode (contract D3): the
   // durable execution binds to the admitted approval turn — no mode lifts it.
   if (name === "match_job" && freshNativeFull) return "always";
-  if (mode === "full" && ["add_job", "match_job", "notion_create_page", "notion_append_content", "notion_update_record"].includes(name)) return "none";
+  if (mode === "full" && ["add_job", "match_job"].includes(name)) return "none";
   if (mode === "rules" && ["add_job", "match_job"].includes(name)) return "none";
   if (NOTION_CONFIRM_WRITES.includes(name) || FEISHU_CONFIRM_WRITES.includes(name)) return "always";
   // Interview writes keep the approval card in every mode — the gate is part
