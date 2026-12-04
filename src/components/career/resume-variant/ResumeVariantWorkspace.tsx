@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
   createResumeExpression,
   createResumeSection,
@@ -37,16 +38,37 @@ import { parseResumeHeaderSnapshot } from "@/lib/career/resumeHeaderSnapshot";
 import { CAREER_MATERIAL_TYPE, EVIDENCE_STATUS } from "@/lib/career/identities";
 import { toastError, toastSuccess } from "@/lib/toast";
 import { useSaveStatus } from "@/context/SaveStatusContext";
-import { SaveStatusIndicator } from "@/components/SaveStatusIndicator";
 import { useI18n } from "@/i18n";
 import { ResumePreview } from "./ResumePreview";
 import { ResumeVersionDiffView } from "./ResumeVersionDiffView";
 import { ResumePagedPreview } from "./ResumePagedPreview";
 import { ResumePreviewPane } from "./ResumePreviewPane";
 import { ResumeBuilderDnd, BuilderSortable, BuilderSortableGroup, ResumeMaterialLibrary, type BuilderDrop, type LibraryDrag } from "./ResumeBuilderDnd";
-import { parseResumeLayoutConfig, resolveResumeExportFileBaseName } from "@/lib/career/resumeLayoutConfig";
-import { resolveResumeItemMeta, serializeResumeItemMetaSnapshot, type ResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
+import { parseResumeLayoutConfig, resolveResumeExportFileBaseName, serializeResumeLayoutConfig } from "@/lib/career/resumeLayoutConfig";
+import { resolveResumeItemMeta, resumeItemMetaMirrorTitle, serializeResumeItemMetaSnapshot, type ResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
+import { ResumeExpressionEditor } from "./ResumeExpressionEditor";
+import { ResumeWorkspaceToolbar } from "./ResumeWorkspaceToolbar";
+import {
+  createTemporaryResumeId,
+  expressionLocation,
+  insertExpressionInGraph,
+  insertItemInGraph,
+  isTemporaryResumeId,
+  mergeTemporaryRowsIntoGraph,
+  moveItemInGraph,
+  removeExpressionFromGraph,
+  removeItemFromGraph,
+  replaceExpressionIdInGraph,
+  reorderExpressionsInGraph,
+  reorderItemsInGraph,
+  reorderSectionsInGraph,
+  setResumeRowHiddenInGraph,
+  updateExpressionInGraph,
+  updateItemInGraph,
+  updateSectionInGraph,
+} from "./resumeEditorGraph";
 import type { ResumeDiffChange } from "@/lib/career/resumeVersionDiff";
+import type { ExpressionRow, ItemRow, MaterialOption, VersionGraph, VersionSummary } from "./resumeEditorTypes";
 import { setResumeContentHidden, attachResumeMaterial, addResumeEvidence, syncResumeMaterialTitle, updateResumeLayout, listResumeTargetJobs, updateResumeTargetJob, compareResumeVersions, ensureResumeWorkingDraft, saveResumeVersionCheckpoint, restoreResumeSnapshotToWorkingDraft, updateResumeSectionItemMeta, syncResumeEducationSection, syncResumeHeaderFromProfile } from "@/actions/resumeVariant.actions";
 import { ResumeExportControl } from "./ResumeExportControl";
 
@@ -63,71 +85,6 @@ const MATERIAL_TYPE_ORDER = [
   CAREER_MATERIAL_TYPE.EMPLOYMENT,
   CAREER_MATERIAL_TYPE.CUSTOM,
 ];
-
-type VersionSummary = {
-  id: string;
-  versionNumber: number;
-  status: string;
-  currentVersion: boolean;
-  label?: string | null;
-};
-
-type ExpressionRow = {
-  hiddenAt?: string | Date | null;
-  originRefId?: string | null;
-  id: string;
-  kind: string;
-  content: string;
-  sortOrder: number;
-  evidenceStatus: string;
-  evidenceLinks: { id: string; careerEvidenceId: string }[];
-};
-
-type ItemRow = {
-  hiddenAt?: string | Date | null;
-  originRefId?: string | null;
-  materialTitleSnapshot: string | null;
-  itemMetaSnapshot?: string | null;
-  id: string;
-  itemKind: string;
-  careerMaterialItemId: string | null;
-  sortOrder: number;
-  careerMaterialItem: {
-    id: string;
-    title: string;
-    type: string;
-    archivedAt: string | Date | null;
-  } | null;
-  expressions: ExpressionRow[];
-};
-
-type SectionRow = {
-  hiddenAt?: string | Date | null;
-  originRefId?: string | null;
-  id: string;
-  title: string;
-  systemKind: string | null;
-  sortOrder: number;
-  items: ItemRow[];
-};
-
-type VersionGraph = {
-  layoutConfig: string | null;
-  id: string;
-  versionNumber?: number;
-  status: string;
-  headerSnapshot: string | null;
-  resumeVariant: { id: string; name: string; archivedAt: string | Date | null };
-  submittedAttempts: { id: string }[];
-  sections: SectionRow[];
-};
-
-type MaterialOption = {
-  id: string;
-  title: string;
-  type: string;
-  evidence: { id: string; kind: string; content: string }[];
-};
 
 function statusKey(status: string): string {
   if (status === "FROZEN") return "resumeVariants.statusFrozen";
@@ -226,6 +183,25 @@ export function ResumeVariantWorkspace({
   const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [version, setVersion] = useState<VersionGraph | null>(null);
+  const versionRef = useRef<VersionGraph | null>(null);
+  const replaceVersionGraph = useCallback((next: VersionGraph | null) => {
+    versionRef.current = next;
+    setVersion(next);
+  }, []);
+  const mutateVersionGraph = useCallback((updater: (current: VersionGraph) => VersionGraph) => {
+    const current = versionRef.current;
+    if (!current) return;
+    replaceVersionGraph(updater(current));
+  }, [replaceVersionGraph]);
+  const mutationQueue = useRef<Promise<void>>(Promise.resolve());
+  const mutationFailures = useRef(0);
+  const temporaryIds = useRef(new Map<string, string>());
+  const pendingTemporaryExpressionCreates = useRef(new Set<string>());
+  const discardedTemporaryIds = useRef(new Set<string>());
+  const expressionRefs = useRef(new Map<string, HTMLTextAreaElement>());
+  const [pasteSplits, setPasteSplits] = useState<Record<string, string[]>>({});
+  const [libraryCollapsed, setLibraryCollapsed] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const headerDirty = useRef(false);
   const headerRevision = useRef(0);
   const [exportBusy, setExportBusy] = useState(false);
@@ -329,9 +305,9 @@ export function ResumeVariantWorkspace({
         return;
       }
       const loaded = graph.data as VersionGraph;
-      setVersion(loaded);
+      replaceVersionGraph(loaded);
       const changedVersion = loadedVersion.current !== loaded.id;
-      if (changedVersion) { setLiveExpressions({}); setLiveTitles({}); setLiveItemMeta({}); setComparison(null); headerDirty.current = false; }
+      if (changedVersion) { setLiveExpressions({}); setLiveTitles({}); setLiveItemMeta({}); setComparison(null); setPasteSplits({}); temporaryIds.current.clear(); pendingTemporaryExpressionCreates.current.clear(); discardedTemporaryIds.current.clear(); expressionRefs.current.clear(); headerDirty.current = false; }
       loadedVersion.current = loaded.id;
       const header = parseResumeHeaderSnapshot(loaded.headerSnapshot);
       if (!headerDirty.current) setHeaderForm({
@@ -347,7 +323,7 @@ export function ResumeVariantWorkspace({
         graduationCohort: header.graduationCohort ?? "",
       });
     },
-    [t, variantId],
+    [replaceVersionGraph, t, variantId],
   );
 
   useEffect(() => {
@@ -409,97 +385,549 @@ export function ResumeVariantWorkspace({
     }
   };
 
+  type MutationResult = { success: boolean; message?: string; data?: unknown };
+  type MutationOptions = {
+    onSuccess?: (data: unknown) => void | Promise<void>;
+    onError?: () => void;
+  };
+  const resolveServerId = useCallback((id: string) => temporaryIds.current.get(id) ?? id, []);
+
   const run = (
-    result: Promise<{ success: boolean; message?: string }>,
+    result: (resolveId: (id: string) => string) => Promise<MutationResult>,
     ok: string,
     announce: "toast" | "status" = "status",
+    options: MutationOptions = {},
   ): Promise<boolean> => {
-    const task = (async () => {
+    const task = mutationQueue.current.then(async () => {
       const seq = saveStatus.begin();
-      const resolved = await result;
-      if (!resolved.success) {
+      try {
+        const resolved = await result(resolveServerId);
+        if (!resolved.success) {
+          mutationFailures.current += 1;
+          saveStatus.finish(seq, false);
+          toastError(resolved.message || t("resumeVariants.saveFailed"), undefined, { sticky: true });
+          options.onError?.();
+          return false;
+        }
+        saveStatus.finish(seq, true);
+        await options.onSuccess?.(resolved.data);
+        if (announce === "toast") toastSuccess(ok);
+        return true;
+      } catch (error) {
+        mutationFailures.current += 1;
         saveStatus.finish(seq, false);
-        toastError(resolved.message || t("resumeVariants.saveFailed"), undefined, { sticky: true });
+        toastError(error instanceof Error ? error.message : t("resumeVariants.saveFailed"), undefined, { sticky: true });
+        options.onError?.();
         return false;
       }
-      saveStatus.finish(seq, true);
-      if (announce === "toast") toastSuccess(ok);
-      return true;
-    })();
+    });
+    mutationQueue.current = task.then(() => undefined, () => undefined);
     pendingSaves.current.add(task);
     void task.finally(() => pendingSaves.current.delete(task));
     return task;
   };
+
+  const refreshGraphSilently = async (versionId: string, reconcileEvidence?: { temporaryExpressionId: string; evidenceId: string; itemId?: string | null }) => {
+    const result = await getResumeVariantVersion(versionId);
+    if (!result.success) return;
+    const serverGraph = result.data as VersionGraph;
+    if (reconcileEvidence) {
+      for (const section of serverGraph.sections) {
+        for (const item of section.items) {
+          if (reconcileEvidence.itemId && item.id !== reconcileEvidence.itemId) continue;
+          const realExpression = item.expressions.find((expression) => expression.evidenceLinks.some((link) => link.careerEvidenceId === reconcileEvidence.evidenceId));
+          if (realExpression) {
+            temporaryIds.current.set(reconcileEvidence.temporaryExpressionId, realExpression.id);
+            break;
+          }
+        }
+      }
+    }
+    const currentGraph = versionRef.current;
+    replaceVersionGraph(currentGraph && currentGraph.id === serverGraph.id
+      ? mergeTemporaryRowsIntoGraph(serverGraph, currentGraph, (id) => temporaryIds.current.has(id))
+      : serverGraph);
+  };
+
+  const focusExpression = useCallback((id: string, atEnd = false) => {
+    requestAnimationFrame(() => {
+      const node = expressionRefs.current.get(id);
+      if (!node) return;
+      node.focus();
+      if (atEnd) node.setSelectionRange(node.value.length, node.value.length);
+    });
+  }, []);
 
   const reloadSelected = async (versionId = selectedVersionId) => {
     if (versionId) await load(versionId);
     else await load();
   };
 
-  const applyBuilder = async (action: Promise<{ success: boolean; message?: string }>) => {
-    if (await run(action, t("resumeVariants.saveSuccess"))) await reloadSelected();
+  const applyBuilder = async (
+    action: (resolveId: (id: string) => string) => Promise<MutationResult>,
+    options: MutationOptions = {},
+  ) => {
+    await run(action, t("resumeVariants.saveSuccess"), "status", options);
   };
+
   const sortBuilder = async (target: BuilderDrop, orderedIds: string[]) => {
-    await applyBuilder(target.kind === "section" ? reorderResumeSections({ versionId: target.parentId, orderedIds }) : target.kind === "item" ? reorderResumeSectionItems({ sectionId: target.parentId, orderedIds }) : reorderResumeExpressions({ itemId: target.parentId, orderedIds }));
+    const graph = versionRef.current;
+    if (!graph) return;
+    const originalIds = target.orderedIds;
+    if (target.kind === "section") mutateVersionGraph((current) => reorderSectionsInGraph(current, orderedIds));
+    else if (target.kind === "item") mutateVersionGraph((current) => reorderItemsInGraph(current, target.parentId, orderedIds));
+    else mutateVersionGraph((current) => reorderExpressionsInGraph(current, target.parentId, orderedIds));
+    await run(
+      (resolveId) => target.kind === "section"
+        ? reorderResumeSections({ versionId: target.parentId, orderedIds: orderedIds.map(resolveId) })
+        : target.kind === "item"
+          ? reorderResumeSectionItems({ sectionId: target.parentId, orderedIds: orderedIds.map(resolveId) })
+          : reorderResumeExpressions({ itemId: resolveId(target.parentId), orderedIds: orderedIds.map(resolveId) }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      {
+        onError: () => {
+          if (target.kind === "section") mutateVersionGraph((current) => reorderSectionsInGraph(current, originalIds));
+          else if (target.kind === "item") mutateVersionGraph((current) => reorderItemsInGraph(current, target.parentId, originalIds));
+          else mutateVersionGraph((current) => reorderExpressionsInGraph(current, target.parentId, originalIds));
+        },
+      },
+    );
   };
+
   const moveBuilderItem = async (itemId: string, targetSectionId: string, beforeItemId: string | null) => {
-    await applyBuilder(moveResumeSectionItem({ itemId, targetSectionId, beforeItemId }));
+    const graph = versionRef.current;
+    if (!graph) return;
+    const sourceSection = graph.sections.find((section) => section.items.some((item) => item.id === itemId));
+    const sourceIndex = sourceSection?.items.findIndex((item) => item.id === itemId) ?? -1;
+    const restoreBeforeId = sourceSection && sourceIndex >= 0 ? sourceSection.items[sourceIndex + 1]?.id ?? null : null;
+    if (!sourceSection) return;
+    mutateVersionGraph((current) => moveItemInGraph(current, itemId, targetSectionId, beforeItemId));
+    await run(
+      (resolveId) => moveResumeSectionItem({ itemId: resolveId(itemId), targetSectionId: resolveId(targetSectionId), beforeItemId: beforeItemId ? resolveId(beforeItemId) : null }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      { onError: () => mutateVersionGraph((current) => moveItemInGraph(current, itemId, sourceSection.id, restoreBeforeId)) },
+    );
   };
+
   const attachBuilder = async (source: LibraryDrag, target: BuilderDrop) => {
-    if (source.evidenceId && target.kind === "item" && target.materialId === source.materialId) await applyBuilder(addResumeEvidence({ itemId: target.id, evidenceId: source.evidenceId }));
-    else {
-      const section = version?.sections.find((s) => s.id === target.id || s.items.some((i) => i.id === target.id || i.expressions.some((e) => e.id === target.id)));
-      if (section) await applyBuilder(attachResumeMaterial({ sectionId: section.id, materialId: source.materialId, evidenceId: source.evidenceId }));
+    const graph = versionRef.current;
+    const material = materials.find((row) => row.id === source.materialId);
+    if (!graph || !material) return;
+    const sectionId = target.kind === "section" ? target.id : target.parentId;
+    const section = graph.sections.find((row) => row.id === sectionId);
+    if (!section) return;
+    let temporaryItemId: string | null = null;
+    let temporaryExpressionId: string | null = null;
+    const existingMaterialItem = section.items.find((row) => row.careerMaterialItemId === source.materialId);
+
+    if (source.evidenceId) {
+      const evidence = material.evidence.find((row) => row.id === source.evidenceId);
+      const existingItem = target.kind === "item" && target.materialId === source.materialId
+        ? section.items.find((row) => row.id === target.id)
+        : existingMaterialItem;
+      if (evidence && existingItem) {
+        temporaryExpressionId = createTemporaryResumeId("expression");
+        const expression: ExpressionRow = {
+          id: temporaryExpressionId,
+          kind: "BULLET",
+          content: evidence.content,
+          sortOrder: existingItem.expressions.length,
+          evidenceStatus: EVIDENCE_STATUS.LINKED,
+          evidenceLinks: [{ id: `tmp-link-${temporaryExpressionId}`, careerEvidenceId: evidence.id }],
+        };
+        mutateVersionGraph((current) => insertExpressionInGraph(current, existingItem.id, expression));
+      }
     }
+
+    if (!existingMaterialItem && !temporaryExpressionId) {
+      temporaryItemId = createTemporaryResumeId("item");
+      const meta = normalizeResumeItemMeta({ primaryTitle: material.title, summaryLine: material.summary ?? "" });
+      const selectedEvidence = source.evidenceId ? material.evidence.filter((evidence) => evidence.id === source.evidenceId) : material.evidence;
+      const item: ItemRow = {
+        id: temporaryItemId,
+        itemKind: material.type,
+        careerMaterialItemId: material.id,
+        sortOrder: section.items.length,
+        materialTitleSnapshot: material.title,
+        itemMetaSnapshot: serializeResumeItemMetaSnapshot(meta),
+        careerMaterialItem: { id: material.id, title: material.title, type: material.type, archivedAt: null },
+        expressions: selectedEvidence.map((evidence, index) => ({
+          id: createTemporaryResumeId("expression"),
+          kind: "BULLET",
+          content: evidence.content,
+          sortOrder: index,
+          evidenceStatus: EVIDENCE_STATUS.LINKED,
+          evidenceLinks: [{ id: `tmp-link-${evidence.id}`, careerEvidenceId: evidence.id }],
+        })),
+      };
+      mutateVersionGraph((current) => insertItemInGraph(current, section.id, item));
+    }
+
+    const directEvidenceAction = Boolean(source.evidenceId && target.kind === "item" && target.materialId === source.materialId);
+    await run(
+      (resolveId) => directEvidenceAction
+        ? addResumeEvidence({ itemId: resolveId(target.id), evidenceId: source.evidenceId! })
+        : attachResumeMaterial({ sectionId: section.id, materialId: source.materialId, evidenceId: source.evidenceId }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      {
+        onSuccess: async (data) => {
+          const created = data as { id?: string } | undefined;
+          if (created?.id && temporaryItemId) temporaryIds.current.set(temporaryItemId, created.id);
+          if (created?.id && temporaryExpressionId && directEvidenceAction) temporaryIds.current.set(temporaryExpressionId, created.id);
+          await refreshGraphSilently(
+            graph.id,
+            temporaryExpressionId && !directEvidenceAction && source.evidenceId
+              ? { temporaryExpressionId, evidenceId: source.evidenceId, itemId: target.kind === "item" ? target.id : existingMaterialItem?.id }
+              : undefined,
+          );
+        },
+        onError: () => {
+          if (temporaryItemId) mutateVersionGraph((current) => removeItemFromGraph(current, temporaryItemId!).graph);
+          if (temporaryExpressionId) mutateVersionGraph((current) => removeExpressionFromGraph(current, temporaryExpressionId!).graph);
+        },
+      },
+    );
   };
-  const visibility = (kind: "section" | "item" | "expression", id: string, hidden: boolean) => <Button size="sm" variant="ghost" onClick={() => void applyBuilder(setResumeContentHidden({ kind, id, hidden: !hidden }))}>{t(hidden ? "resumeBuilder.show" : "resumeBuilder.hide")}</Button>;
+
+  const toggleVisibility = async (kind: "section" | "item" | "expression", id: string, hidden: boolean) => {
+    if (kind === "expression" && isTemporaryResumeId(id)) {
+      mutateVersionGraph((current) => setResumeRowHiddenInGraph(current, kind, id, !hidden));
+      return true;
+    }
+    mutateVersionGraph((current) => setResumeRowHiddenInGraph(current, kind, id, !hidden));
+    return run(
+      (resolveId) => setResumeContentHidden({ kind, id: resolveId(id), hidden: !hidden }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      { onError: () => mutateVersionGraph((current) => setResumeRowHiddenInGraph(current, kind, id, hidden)) },
+    );
+  };
+  const visibility = (kind: "section" | "item" | "expression", id: string, hidden: boolean) => <Button size="sm" variant="ghost" onClick={() => void toggleVisibility(kind, id, hidden)}>{t(hidden ? "resumeBuilder.show" : "resumeBuilder.hide")}</Button>;
+
+  const clearLiveExpression = (id: string) => {
+    setLiveExpressions((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const clearLiveExpressionIfUnchanged = (id: string, content: string) => {
+    setLiveExpressions((current) => {
+      const active = current[id];
+      if (active === undefined || (active !== content && active.trim() !== content.trim())) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const persistExpressionContent = async (expression: ExpressionRow, itemId: string, content: string, kind = expression.kind): Promise<boolean> => {
+    const normalized = content.trim();
+    if (!normalized) {
+      toastError(t("resumeVariants.expressionPlaceholder"), undefined, { sticky: true });
+      return false;
+    }
+    const previousContent = expression.content;
+    const previousKind = expression.kind;
+    mutateVersionGraph((current) => updateExpressionInGraph(current, expression.id, (row) => ({ ...row, content: normalized, kind })));
+    if (isTemporaryResumeId(expression.id)) {
+      const temporaryId = expression.id;
+      if (pendingTemporaryExpressionCreates.current.has(temporaryId)) return true;
+      pendingTemporaryExpressionCreates.current.add(temporaryId);
+      return run(
+        (resolveId) => createResumeExpression({ itemId: resolveId(itemId), content: normalized, kind }),
+        t("resumeVariants.saveSuccess"),
+        "status",
+        {
+          onSuccess: (data) => {
+            pendingTemporaryExpressionCreates.current.delete(temporaryId);
+            const created = data as ExpressionRow | undefined;
+            if (!created?.id) return;
+            temporaryIds.current.set(temporaryId, created.id);
+            if (discardedTemporaryIds.current.has(temporaryId)) {
+              void run(
+                () => deleteResumeExpression(created.id),
+                t("resumeVariants.saveSuccess"),
+                "status",
+                {
+                  onError: () => mutateVersionGraph((current) => insertExpressionInGraph(
+                    current,
+                    resolveServerId(itemId),
+                    { ...created, evidenceLinks: created.evidenceLinks ?? [] },
+                    typeof created.sortOrder === "number" ? created.sortOrder : undefined,
+                  )),
+                },
+              );
+            } else {
+              const pendingRow = versionRef.current ? expressionLocation(versionRef.current, temporaryId)?.expression ?? null : null;
+              mutateVersionGraph((current) => replaceExpressionIdInGraph(current, temporaryId, created));
+              const latest = versionRef.current ? expressionLocation(versionRef.current, created.id) : null;
+              const desired = pendingRow ?? latest?.expression;
+              if (desired?.hiddenAt) {
+                void run(
+                  () => setResumeContentHidden({ kind: "expression", id: created.id, hidden: true }),
+                  t("resumeVariants.saveSuccess"),
+                  "status",
+                  { onError: () => mutateVersionGraph((current) => updateExpressionInGraph(current, created.id, (row) => ({ ...row, hiddenAt: null }))) },
+                );
+              }
+              if (desired?.evidenceLinks.length) {
+                void run(
+                  () => replaceResumeExpressionEvidence({ expressionId: created.id, evidenceIds: desired.evidenceLinks.map((link) => link.careerEvidenceId) }),
+                  t("resumeVariants.saveSuccess"),
+                  "status",
+                  { onError: () => mutateVersionGraph((current) => updateExpressionInGraph(current, created.id, (row) => ({ ...row, evidenceLinks: [], evidenceStatus: EVIDENCE_STATUS.UNLINKED }))) },
+                );
+              }
+              if (latest) {
+                const persistedIds = latest.item.expressions
+                  .map((row) => resolveServerId(row.id))
+                  .filter((id) => !isTemporaryResumeId(id));
+                if (persistedIds.length > 1 && persistedIds[persistedIds.length - 1] !== created.id) {
+                  void run(
+                    (resolveId) => reorderResumeExpressions({
+                      itemId: resolveId(latest.item.id),
+                      orderedIds: persistedIds.map(resolveId),
+                    }),
+                    t("resumeVariants.saveSuccess"),
+                  );
+                }
+              }
+              if (latest && desired && (desired.kind !== created.kind || desired.content !== created.content)) {
+                void persistExpressionContent(latest.expression, latest.item.id, desired.content, desired.kind);
+              }
+            }
+            setLiveExpressions((current) => {
+              const active = current[temporaryId];
+              if (active === undefined) return current;
+              const next = { ...current };
+              if (active !== normalized && active.trim() !== normalized) next[created.id] = active;
+              delete next[temporaryId];
+              return next;
+            });
+          },
+          onError: () => {
+            pendingTemporaryExpressionCreates.current.delete(temporaryId);
+            mutateVersionGraph((current) => removeExpressionFromGraph(current, temporaryId).graph);
+            clearLiveExpression(temporaryId);
+          },
+        },
+      );
+    }
+    return run(
+      (resolveId) => updateResumeExpression({ expressionId: resolveId(expression.id), content: normalized, kind }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      {
+        onSuccess: () => clearLiveExpressionIfUnchanged(expression.id, normalized),
+        onError: () => {
+          mutateVersionGraph((current) => updateExpressionInGraph(current, expression.id, (row) => (
+            row.content === normalized && row.kind === kind ? { ...row, content: previousContent, kind: previousKind } : row
+          )));
+          clearLiveExpressionIfUnchanged(expression.id, normalized);
+        },
+      },
+    );
+  };
+
+  const deleteExpressionById = async (expressionId: string): Promise<boolean> => {
+    const graph = versionRef.current;
+    if (!graph) return false;
+    const removal = removeExpressionFromGraph(graph, expressionId);
+    if (!removal.removed || !removal.itemId) return false;
+    replaceVersionGraph(removal.graph);
+    clearLiveExpression(expressionId);
+    setPasteSplits((current) => {
+      if (!(expressionId in current)) return current;
+      const next = { ...current };
+      delete next[expressionId];
+      return next;
+    });
+    if (isTemporaryResumeId(expressionId)) {
+      discardedTemporaryIds.current.add(expressionId);
+      return true;
+    }
+    return run(
+      (resolveId) => deleteResumeExpression(resolveId(expressionId)),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      {
+        onError: () => {
+          if (removal.itemId && removal.removed) mutateVersionGraph((current) => insertExpressionInGraph(current, removal.itemId!, removal.removed!, removal.index));
+        },
+      },
+    );
+  };
+
+  const insertExpressionAfter = (itemId: string, expressionId: string) => {
+    const graph = versionRef.current;
+    if (!graph) return;
+    const location = expressionLocation(graph, expressionId);
+    if (!location) return;
+    const temporaryId = createTemporaryResumeId("expression");
+    const row: ExpressionRow = {
+      id: temporaryId,
+      kind: location.expression.kind,
+      content: "",
+      sortOrder: location.index + 1,
+      evidenceStatus: EVIDENCE_STATUS.UNLINKED,
+      evidenceLinks: [],
+    };
+    mutateVersionGraph((current) => insertExpressionInGraph(current, itemId, row, location.index + 1));
+    setLiveExpressions((current) => ({ ...current, [temporaryId]: "" }));
+    focusExpression(temporaryId);
+  };
+
+  const addManualExpression = (item: ItemRow) => {
+    const content = (expressionDrafts[item.id] ?? "").trim();
+    if (!content) return;
+    const temporaryId = createTemporaryResumeId("expression");
+    const row: ExpressionRow = {
+      id: temporaryId,
+      kind: "BULLET",
+      content,
+      sortOrder: item.expressions.length,
+      evidenceStatus: EVIDENCE_STATUS.UNLINKED,
+      evidenceLinks: [],
+    };
+    mutateVersionGraph((current) => insertExpressionInGraph(current, item.id, row));
+    setExpressionDrafts((current) => ({ ...current, [item.id]: "" }));
+    setLiveExpressions((current) => ({ ...current, [temporaryId]: content }));
+    void persistExpressionContent(row, item.id, content);
+    focusExpression(temporaryId, true);
+  };
+
+  const handleExpressionBlur = (expression: ExpressionRow, itemId: string) => {
+    const value = liveExpressions[expression.id] ?? expression.content;
+    if (isTemporaryResumeId(expression.id)) {
+      if (!value.trim()) return;
+      if (value.trim() !== expression.content) void persistExpressionContent(expression, itemId, value);
+      return;
+    }
+    if (value !== expression.content) void persistExpressionContent(expression, itemId, value);
+  };
+
+  const toggleExpressionKind = (expression: ExpressionRow) => {
+    const nextKind = expression.kind === "BULLET" ? "BODY" : "BULLET";
+    if (isTemporaryResumeId(expression.id)) {
+      mutateVersionGraph((current) => updateExpressionInGraph(current, expression.id, (row) => ({ ...row, kind: nextKind })));
+      return;
+    }
+    mutateVersionGraph((current) => updateExpressionInGraph(current, expression.id, (row) => ({ ...row, kind: nextKind })));
+    void run(
+      (resolveId) => updateResumeExpression({ expressionId: resolveId(expression.id), kind: nextKind }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      { onError: () => mutateVersionGraph((current) => updateExpressionInGraph(current, expression.id, (row) => ({ ...row, kind: expression.kind }))) },
+    );
+  };
+
+  const splitPastedExpression = (expression: ExpressionRow, itemId: string) => {
+    const lines = pasteSplits[expression.id] ?? [];
+    if (lines.length < 2) return;
+    setPasteSplits((current) => {
+      const next = { ...current };
+      delete next[expression.id];
+      return next;
+    });
+    setLiveExpressions((current) => ({ ...current, [expression.id]: lines[0] }));
+    void persistExpressionContent(expression, itemId, lines[0]);
+    const graph = versionRef.current;
+    const location = graph ? expressionLocation(graph, expression.id) : null;
+    let insertAt = location ? location.index + 1 : 0;
+    let lastId = expression.id;
+    for (const line of lines.slice(1)) {
+      const temporaryId = createTemporaryResumeId("expression");
+      const row: ExpressionRow = {
+        id: temporaryId,
+        kind: expression.kind,
+        content: line,
+        sortOrder: insertAt,
+        evidenceStatus: EVIDENCE_STATUS.UNLINKED,
+        evidenceLinks: [],
+      };
+      mutateVersionGraph((current) => insertExpressionInGraph(current, itemId, row, insertAt));
+      setLiveExpressions((current) => ({ ...current, [temporaryId]: line }));
+      void persistExpressionContent(row, itemId, line);
+      insertAt += 1;
+      lastId = temporaryId;
+    }
+    focusExpression(lastId, true);
+  };
+
+  const handleEmptyExpressionBackspace = (expression: ExpressionRow, itemId: string) => {
+    const graph = versionRef.current;
+    const location = graph ? expressionLocation(graph, expression.id) : null;
+    const previous = location && location.index > 0 ? location.item.expressions[location.index - 1] : null;
+    void deleteExpressionById(expression.id);
+    if (previous) focusExpression(previous.id, true);
+  };
 
   const flushDraft = async (): Promise<boolean> => {
-    if (!version || !editable) return true;
+    if (!versionRef.current || !editable) return true;
     if (headerSaveTimer.current) {
       clearTimeout(headerSaveTimer.current);
       headerSaveTimer.current = null;
     }
+    const failureCheckpoint = mutationFailures.current;
     await waitForPendingSaves();
+    const initialGraph = versionRef.current;
+    if (!initialGraph) return true;
+    const versionId = initialGraph.id;
     if (headerDirty.current) {
-      if (!(await run(updateResumeHeaderSnapshot({ versionId: version.id, ...headerForm, links: headerForm.links.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) }), t("resumeVariants.saveSuccess")))) return false;
+      const form = headerFormRef.current;
+      if (!(await run(
+        () => updateResumeHeaderSnapshot({ versionId, ...form, links: form.links.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) }),
+        t("resumeVariants.saveSuccess"),
+      ))) return false;
       headerDirty.current = false;
     }
-    for (const section of version.sections) {
-      const title = liveTitles[section.id];
-      if (title !== undefined && title !== section.title) {
-        if (!title.trim()) { toastError(t("resumeVariants.sectionTitlePlaceholder")); return false; }
-        if (!(await run(updateResumeSection({ sectionId: section.id, title }), t("resumeVariants.saveSuccess")))) return false;
-        setLiveTitles((current) => { if (current[section.id] !== title) return current; const next = { ...current }; delete next[section.id]; return next; });
-      }
-      for (const item of section.items) {
-        const draftMeta = liveItemMeta[item.id];
-        if (draftMeta !== undefined) {
-          const normalizedMeta = normalizeResumeItemMeta(draftMeta);
-          if (!sameResumeItemMeta(normalizedMeta, resolveResumeItemMeta(item))) {
-            if (!(await run(updateResumeSectionItemMeta({ itemId: item.id, meta: normalizedMeta }), t("resumeVariants.saveSuccess")))) return false;
-            setLiveItemMeta((current) => {
-              const active = current[item.id];
-              if (!active || !sameResumeItemMeta(normalizeResumeItemMeta(active), normalizedMeta)) return current;
-              const next = { ...current };
-              delete next[item.id];
-              return next;
-            });
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      const graphToFlush = versionRef.current;
+      if (!graphToFlush || graphToFlush.id !== versionId) return false;
+      let flushedMutation = false;
+      for (const section of graphToFlush.sections) {
+        const title = liveTitles[section.id];
+        if (title !== undefined && title !== section.title) {
+          if (!title.trim()) { toastError(t("resumeVariants.sectionTitlePlaceholder"), undefined, { sticky: true }); return false; }
+          if (!(await run(() => updateResumeSection({ sectionId: section.id, title }), t("resumeVariants.saveSuccess")))) return false;
+          flushedMutation = true;
+          setLiveTitles((current) => { if (current[section.id] !== title) return current; const next = { ...current }; delete next[section.id]; return next; });
+        }
+        for (const item of section.items) {
+          const draftMeta = liveItemMeta[item.id];
+          if (draftMeta !== undefined) {
+            const normalizedMeta = normalizeResumeItemMeta(draftMeta);
+            if (!sameResumeItemMeta(normalizedMeta, resolveResumeItemMeta(item))) {
+              if (!(await saveItemMeta(item, normalizedMeta))) return false;
+              flushedMutation = true;
+            }
+          }
+          for (const expression of item.expressions) {
+            const content = liveExpressions[expression.id];
+            if (isTemporaryResumeId(expression.id) && !(content ?? expression.content).trim()) {
+              mutateVersionGraph((current) => removeExpressionFromGraph(current, expression.id).graph);
+              clearLiveExpression(expression.id);
+              continue;
+            }
+            if (content !== undefined && content !== expression.content) {
+              if (!(await persistExpressionContent(expression, item.id, content))) return false;
+              flushedMutation = true;
+              clearLiveExpressionIfUnchanged(expression.id, content);
+            }
           }
         }
-        for (const expression of item.expressions) {
-          const content = liveExpressions[expression.id];
-          if (content !== undefined && content !== expression.content) {
-            if (!content.trim()) { toastError(t("resumeVariants.expressionPlaceholder")); return false; }
-            if (!(await run(updateResumeExpression({ expressionId: expression.id, content }), t("resumeVariants.saveSuccess")))) return false;
-            setLiveExpressions((current) => { if (current[expression.id] !== content) return current; const next = { ...current }; delete next[expression.id]; return next; });
-          }
-        }
       }
+      if (!flushedMutation) break;
     }
     await waitForPendingSaves();
-    await reloadSelected(version.id);
-    return true;
+    return mutationFailures.current === failureCheckpoint;
   };
 
   const openMaterialPicker = async (sectionId: string) => {
@@ -517,7 +945,7 @@ export function ResumeVariantWorkspace({
     const revision = headerRevision.current;
     const form = headerFormRef.current;
     const ok = await run(
-      updateResumeHeaderSnapshot({
+      () => updateResumeHeaderSnapshot({
         versionId: version.id,
         fullName: form.fullName,
         headline: form.headline,
@@ -558,7 +986,7 @@ export function ResumeVariantWorkspace({
       clearTimeout(headerSaveTimer.current);
       headerSaveTimer.current = null;
     }
-    const ok = await run(syncResumeHeaderFromProfile(version.id), t("resumeVariants.saveSuccess"), "toast");
+    const ok = await run(() => syncResumeHeaderFromProfile(version.id), t("resumeVariants.saveSuccess"), "toast");
     if (ok) {
       headerDirty.current = false;
       await reloadSelected(version.id);
@@ -566,39 +994,57 @@ export function ResumeVariantWorkspace({
   };
   const saveItemMeta = async (item: ItemRow, meta: ResumeItemMetaSnapshot) => {
     const normalized = normalizeResumeItemMeta(meta);
-    const action = (async () => {
-      const result = await updateResumeSectionItemMeta({ itemId: item.id, meta: normalized });
-      if (result.success) {
-        const updated = result.data as ItemRow;
-        setVersion((current) => current ? {
-          ...current,
-          sections: current.sections.map((section) => ({
-            ...section,
-            items: section.items.map((row) => row.id === item.id ? { ...row, ...updated } : row),
-          })),
-        } : current);
-        setLiveItemMeta((current) => {
-          const active = current[item.id];
-          if (!active || !sameResumeItemMeta(normalizeResumeItemMeta(active), normalized)) return current;
-          const next = { ...current };
-          delete next[item.id];
-          return next;
-        });
-      }
-      return result;
-    })();
-    return run(action, t("resumeVariants.saveSuccess"));
+    const previousMeta = item.itemMetaSnapshot ?? null;
+    const previousTitle = item.materialTitleSnapshot;
+    const serialized = serializeResumeItemMetaSnapshot(normalized);
+    mutateVersionGraph((current) => updateItemInGraph(current, item.id, (row) => ({
+      ...row,
+      itemMetaSnapshot: serialized,
+      materialTitleSnapshot: resumeItemMetaMirrorTitle(normalized) ?? row.materialTitleSnapshot,
+    })));
+    return run(
+      (resolveId) => updateResumeSectionItemMeta({ itemId: resolveId(item.id), meta: normalized }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      {
+        onSuccess: (data) => {
+          const updated = data as ItemRow | undefined;
+          if (!updated?.id) return;
+          mutateVersionGraph((current) => updateItemInGraph(current, item.id, (row) => ({ ...row, ...updated })));
+          setLiveItemMeta((current) => {
+            const active = current[item.id];
+            if (!active || !sameResumeItemMeta(normalizeResumeItemMeta(active), normalized)) return current;
+            const next = { ...current };
+            delete next[item.id];
+            return next;
+          });
+        },
+        onError: () => {
+          mutateVersionGraph((current) => updateItemInGraph(current, item.id, (row) => ({
+            ...row,
+            itemMetaSnapshot: previousMeta,
+            materialTitleSnapshot: previousTitle,
+          })));
+          setLiveItemMeta((current) => {
+            const active = current[item.id];
+            if (!active || !sameResumeItemMeta(normalizeResumeItemMeta(active), normalized)) return current;
+            const next = { ...current };
+            delete next[item.id];
+            return next;
+          });
+        },
+      },
+    );
   };
   const applyCompactLayout = () => {
-    if (!version) return;
-    void applyBuilder(updateResumeLayout({ versionId: version.id, template: "compact-cn", density: "compact", marginMm: 10, pageTarget: 1 }));
+    updateLayoutConfig({ template: "compact-cn", density: "compact", marginMm: 10, pageTarget: 1 });
   };
 
   const addSection = async () => {
     if (!version) return;
     const title = sectionTitle.trim() || t("resumeVariants.sectionTitlePlaceholder");
     const ok = await run(
-      createResumeSection({ versionId: version.id, title }),
+      () => createResumeSection({ versionId: version.id, title }),
       t("resumeVariants.saveSuccess"),
       "toast",
     );
@@ -611,16 +1057,16 @@ export function ResumeVariantWorkspace({
   const confirmAction = async () => {
     if (!confirm || !version) return;
     if (confirm.kind === "section") {
-      const ok = await run(deleteResumeSection(confirm.id), t("resumeVariants.saveSuccess"), "toast");
+      const ok = await run(() => deleteResumeSection(confirm.id), t("resumeVariants.saveSuccess"), "toast");
       if (ok) await reloadSelected(version.id);
     } else if (confirm.kind === "item") {
-      const ok = await run(deleteResumeSectionItem(confirm.id), t("resumeVariants.saveSuccess"), "toast");
+      const ok = await run(() => deleteResumeSectionItem(confirm.id), t("resumeVariants.saveSuccess"), "toast");
       if (ok) await reloadSelected(version.id);
     } else if (confirm.kind === "version") {
-      const ok = await run(deleteResumeVersion(confirm.id), t("resumeVariants.deleteVersionSuccess"), "toast");
+      const ok = await run(() => deleteResumeVersion(confirm.id), t("resumeVariants.deleteVersionSuccess"), "toast");
       if (ok) await load();
     } else if (confirm.kind === "restore") {
-      const ok = await run(restoreResumeSnapshotToWorkingDraft(confirm.id), t("resumeVariants.restoreSnapshotSuccess"), "toast");
+      const ok = await run(() => restoreResumeSnapshotToWorkingDraft(confirm.id), t("resumeVariants.restoreSnapshotSuccess"), "toast");
       if (ok) await load();
     }
     setConfirm(null);
@@ -641,6 +1087,33 @@ export function ResumeVariantWorkspace({
     setSnapshotLabel("");
     const data = result.data as { workingDraftId?: string } | undefined;
     await load(data?.workingDraftId);
+  };
+
+  const updateLayoutConfig = (patch: Partial<ReturnType<typeof parseResumeLayoutConfig>>) => {
+    const currentVersion = versionRef.current;
+    if (!currentVersion || !editable) return;
+    const previous = currentVersion.layoutConfig;
+    const nextLayout = { ...parseResumeLayoutConfig(previous), ...patch };
+    mutateVersionGraph((current) => ({ ...current, layoutConfig: serializeResumeLayoutConfig(previous, nextLayout) }));
+    void run(
+      () => updateResumeLayout({ versionId: currentVersion.id, ...patch }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      { onError: () => mutateVersionGraph((current) => ({ ...current, layoutConfig: previous })) },
+    );
+  };
+
+  const changeTargetJob = (jobId: string | null) => {
+    if (!versionRef.current) return;
+    const previous = targetJob;
+    const next = jobId ?? "";
+    setTargetJob(next);
+    void run(
+      () => updateResumeTargetJob({ versionId: versionRef.current!.id, jobId }),
+      t("resumeVariants.saveSuccess"),
+      "status",
+      { onError: () => setTargetJob(previous) },
+    );
   };
 
   const continueEditing = async () => {
@@ -697,50 +1170,34 @@ export function ResumeVariantWorkspace({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <Link className="text-sm text-primary underline" href="/dashboard/profile/resumes">
-            {t("resumeVariants.backToList")}
-          </Link>
-          <h1 className="mt-2 text-xl font-semibold">{variantName}</h1>
-          <p className="text-sm text-muted-foreground">
-            {t(statusKey(version.status))}
-            {editable ? "" : ` · ${t("resumeVariants.readOnly")}`}
-          </p>
-          {version.submittedAttempts.length > 0 ? (
-            <p className="mt-1 text-xs text-muted-foreground">{t("resumeVariants.statusLockedHint")}</p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Autosave feedback sits inside the editor's own action row rather
-              than a window-wide status bar. */}
-          <SaveStatusIndicator />
-          <ResumeExportControl key={version.id} versionId={version.id} status={version.status} beforeExport={flushDraft} onBusyChange={setExportBusy}
-            archived={isArchived} fileBaseName={exportBaseName} />
-          {editable ? (
-            <>
-              <Input
-                aria-label={t("resumeVariants.snapshotLabel")}
-                className="h-9 w-44"
-                value={snapshotLabel}
-                maxLength={120}
-                placeholder={t("resumeVariants.snapshotLabelPlaceholder")}
-                onChange={(event) => setSnapshotLabel(event.target.value)}
-              />
-              <Button variant="outline" onClick={() => void saveSnapshot()}>
-                {t("resumeVariants.saveSnapshot")}
-              </Button>
-            </>
-          ) : isLegacyFrozenCurrent ? (
-            <Button variant="outline" onClick={() => void continueEditing()}>
-              {t("resumeVariants.continueEditing")}
-            </Button>
-          ) : !isArchived && (version.status === "FROZEN" || version.status === "SUBMITTED") ? (
-            <Button variant="outline" onClick={() => setConfirm({ kind: "restore", id: version.id })}>
-              {t("resumeVariants.restoreToWorkingDraft")}
-            </Button>
-          ) : null}
-        </div>
+      <ResumeWorkspaceToolbar
+        variantName={variantName}
+        nameEditable={false}
+        onRename={() => undefined}
+        targetJob={targetJob}
+        jobs={jobs}
+        targetDisabled={Boolean(version.resumeVariant.archivedAt)}
+        onTargetJobChange={changeTargetJob}
+        layout={layout}
+        layoutEditable={editable}
+        onLayoutChange={updateLayoutConfig}
+        historyVersionNumber={version.versionNumber ?? versions.find((row) => row.id === version.id)?.versionNumber ?? 0}
+        onOpenHistory={() => setHistoryOpen(true)}
+        snapshotLabel={snapshotLabel}
+        onSnapshotLabelChange={setSnapshotLabel}
+        onSaveSnapshot={() => void saveSnapshot()}
+        snapshotEditable={editable}
+        exportControl={<ResumeExportControl key={version.id} versionId={version.id} status={version.status} beforeExport={flushDraft} onBusyChange={setExportBusy} archived={isArchived} fileBaseName={exportBaseName} />}
+        statusAction={editable ? null : isLegacyFrozenCurrent ? (
+          <Button size="sm" variant="outline" onClick={() => void continueEditing()}>{t("resumeVariants.continueEditing")}</Button>
+        ) : !isArchived && (version.status === "FROZEN" || version.status === "SUBMITTED") ? (
+          <Button size="sm" variant="outline" onClick={() => setConfirm({ kind: "restore", id: version.id })}>{t("resumeVariants.restoreToWorkingDraft")}</Button>
+        ) : null}
+        dangerAction={<Button size="sm" variant="destructive" disabled={statusLocked} onClick={() => setConfirm({ kind: "version", id: version.id })}>{t("resumeVariants.deleteVersion")}</Button>}
+      />
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>{t(statusKey(version.status))}{editable ? "" : ` · ${t("resumeVariants.readOnly")}`}</span>
+        {version.submittedAttempts.length > 0 ? <span>{t("resumeVariants.statusLockedHint")}</span> : null}
       </div>
 
       {isViewingHistoricalSnapshot && workingDraftVersion ? (
@@ -755,54 +1212,17 @@ export function ResumeVariantWorkspace({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap gap-2" data-testid="resume-version-switcher">
-        {versions.map((row) => (
-          <Button
-            key={row.id}
-            size="sm"
-            variant={row.id === version.id ? "default" : "outline"}
-            onClick={async () => { if (await flushDraft()) await load(row.id); }}
-          >
-            {t("resumeVariants.versionNumber", { number: row.versionNumber })}
-            {" · "}
-            {t(statusKey(row.status))}
-            {row.label ? ` · ${row.label}` : ""}
-            {row.currentVersion ? ` · ${t("resumeVariants.currentVersion")}` : ""}
-          </Button>
-        ))}
-      </div>
-
-      <div className="flex flex-wrap items-end gap-3 rounded-lg border p-3">
-        <label className="text-sm">{t("resumeBuilder.targetJob")}<select className="ml-2 max-w-xs rounded border bg-background p-2" value={targetJob} disabled={Boolean(version.resumeVariant.archivedAt)} onChange={(e) => void applyBuilder(updateResumeTargetJob({ versionId: version.id, jobId: e.target.value || null }))}>
-          <option value="">{t("resumeBuilder.noTargetJob")}</option>
-          {targetJob && !jobs.some((job) => job.id === targetJob) && <option value={targetJob}>{t("resumeBuilder.unavailableJob")}</option>}
-          {jobs.map((job) => <option key={job.id} value={job.id}>{job.company?.label ? `${job.company.label} · ` : ""}{job.title}</option>)}
-        </select></label>
-        <label className="text-sm">{t("resumeBuilder.template")}<select className="ml-2 rounded border bg-background p-2" value={layout.template} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, template: e.target.value === "compact-cn" ? "compact-cn" : "standard" }))}>
-          <option value="compact-cn">{t("resumeBuilder.compactCnTemplate")}</option><option value="standard">{t("resumeBuilder.standardTemplate")}</option>
-        </select></label>
-        <label className="text-sm">{t("resumeBuilder.density")}<select className="ml-2 rounded border bg-background p-2" value={layout.density} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, density: e.target.value === "compact" ? "compact" : e.target.value === "comfortable" ? "comfortable" : "normal" }))}>
-          <option value="compact">{t("resumeBuilder.densityCompact")}</option><option value="normal">{t("resumeBuilder.densityNormal")}</option><option value="comfortable">{t("resumeBuilder.densityComfortable")}</option>
-        </select></label>
-        <label className="text-sm">{t("resumeBuilder.marginMm")}<select className="ml-2 rounded border bg-background p-2" value={layout.marginMm} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, marginMm: Number(e.target.value) === 10 ? 10 : Number(e.target.value) === 12 ? 12 : 15 }))}>
-          <option value="10">10mm</option><option value="12">12mm</option><option value="15">15mm</option>
-        </select></label>
-        <label className="text-sm">{t("resumeBuilder.pageTarget")}<select className="ml-2 rounded border bg-background p-2" value={layout.pageTarget ?? ""} disabled={!editable} onChange={(e) => void applyBuilder(updateResumeLayout({ versionId: version.id, pageTarget: e.target.value === "1" ? 1 : e.target.value === "2" ? 2 : null }))}>
-          <option value="">{t("resumeBuilder.unlimitedPages")}</option><option value="1">1</option><option value="2">2</option>
-        </select></label>
-        <label className="min-w-64 text-sm">{t("resumeBuilder.exportFileNamePattern")}
-          <Input key={`${version.id}:${layout.exportFileNamePattern ?? ""}`} className="mt-1" defaultValue={layout.exportFileNamePattern ?? ""} placeholder={t("resumeBuilder.exportFileNamePatternHint")} disabled={!editable} onBlur={(e) => {
-            const value = e.target.value.trim() || null;
-            if (value !== layout.exportFileNamePattern) void applyBuilder(updateResumeLayout({ versionId: version.id, exportFileNamePattern: value }));
-          }} />
-        </label>
-        <Button variant="outline" disabled={statusLocked} onClick={() => setConfirm({ kind: "version", id: version.id })}>{t("resumeVariants.deleteVersion")}</Button>
-        <label className="text-sm">{t("resumeBuilder.compare")}<select aria-label={t("resumeBuilder.compare")} className="ml-2 rounded border bg-background p-2" value={compareId} onChange={(e) => { setCompareId(e.target.value); setComparison(null); }}><option value="">—</option>{versions.filter((v) => v.id !== version.id).map((v) => <option key={v.id} value={v.id}>v{v.versionNumber}</option>)}</select></label>
-        <Button variant="outline" disabled={!compareId} onClick={async () => { const result = await compareResumeVersions({ beforeId: compareId, afterId: version.id }); if (result.success) setComparison(result.data as typeof comparison); else toastError(result.message); }}>{t("resumeBuilder.compare")}</Button>
-      </div>
       <ResumeBuilderDnd disabled={!editable} onSort={sortBuilder} onAttach={attachBuilder} onMoveItem={moveBuilderItem}>
-      <div className="grid items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-        <ResumeMaterialLibrary materials={materials.filter((material) => material.type !== CAREER_MATERIAL_TYPE.EDUCATION)} sections={version.sections} disabled={!editable} onAdd={(source, sectionId) => void applyBuilder(attachResumeMaterial({ sectionId, materialId: source.materialId, evidenceId: source.evidenceId }))} />
+      <div className="grid items-start gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
+        <ResumeMaterialLibrary
+          materials={materials.filter((material) => material.type !== CAREER_MATERIAL_TYPE.EDUCATION)}
+          sections={version.sections}
+          disabled={!editable}
+          collapsed={libraryCollapsed}
+          onToggleCollapsed={setLibraryCollapsed}
+          addedMaterialIds={new Set(version.sections.flatMap((section) => section.items.map((item) => item.careerMaterialItemId).filter((id): id is string => Boolean(id))))}
+          onAdd={(source, sectionId) => void attachBuilder(source, { kind: "section", id: sectionId, parentId: version.id, orderedIds: [] })}
+        />
         <div className="flex min-w-0 flex-col items-stretch gap-4 lg:flex-row">
         <div className="min-w-0 flex-1 space-y-4">
 
@@ -892,12 +1312,25 @@ export function ResumeVariantWorkspace({
                       onBlur={(event) => {
                         const title = event.target.value.trim();
                         if (!title || title === section.title) return;
+                        const previousTitle = section.title;
+                        mutateVersionGraph((current) => updateSectionInGraph(current, section.id, (row) => ({ ...row, title })));
                         void run(
-                          updateResumeSection({ sectionId: section.id, title }),
+                          () => updateResumeSection({ sectionId: section.id, title }),
                           t("resumeVariants.saveSuccess"),
-                        ).then((ok) => {
-                          if (ok) { setLiveTitles((current) => { if (current[section.id]?.trim() !== title) return current; const next = { ...current }; delete next[section.id]; return next; }); void reloadSelected(version.id); }
-                        });
+                          "status",
+                          {
+                            onSuccess: () => setLiveTitles((current) => { if (current[section.id]?.trim() !== title) return current; const next = { ...current }; delete next[section.id]; return next; }),
+                            onError: () => {
+                              mutateVersionGraph((current) => updateSectionInGraph(current, section.id, (row) => row.title === title ? { ...row, title: previousTitle } : row));
+                              setLiveTitles((current) => {
+                                if (current[section.id]?.trim() !== title) return current;
+                                const next = { ...current };
+                                delete next[section.id];
+                                return next;
+                              });
+                            },
+                          },
+                        );
                       }}
                     />
                   ) : (
@@ -906,7 +1339,20 @@ export function ResumeVariantWorkspace({
                   {editable ? (
                     <div className="flex flex-wrap gap-1">
                       {section.systemKind === "EDUCATION" ? (
-                        <Button size="sm" variant="outline" onClick={() => void applyBuilder(syncResumeEducationSection(section.id))}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void applyBuilder(() => syncResumeEducationSection(section.id), {
+                            onSuccess: async () => {
+                              setLiveItemMeta((current) => {
+                                const next = { ...current };
+                                for (const row of section.items) delete next[row.id];
+                                return next;
+                              });
+                              await refreshGraphSilently(version.id);
+                            },
+                          })}
+                        >
                           {t("resumeBuilder.syncEducation")}
                         </Button>
                       ) : null}
@@ -922,12 +1368,7 @@ export function ResumeVariantWorkspace({
                             -1,
                           );
                           if (!ordered) return;
-                          void run(
-                            reorderResumeSections({ versionId: version.id, orderedIds: ordered }),
-                            t("resumeVariants.saveSuccess"),
-                          ).then((ok) => {
-                            if (ok) void reloadSelected(version.id);
-                          });
+                          void sortBuilder({ id: section.id, kind: "section", parentId: version.id, orderedIds: version.sections.map((row) => row.id) }, ordered);
                         }}
                       >
                         {t("resumeVariants.moveUp")}
@@ -943,12 +1384,7 @@ export function ResumeVariantWorkspace({
                             1,
                           );
                           if (!ordered) return;
-                          void run(
-                            reorderResumeSections({ versionId: version.id, orderedIds: ordered }),
-                            t("resumeVariants.saveSuccess"),
-                          ).then((ok) => {
-                            if (ok) void reloadSelected(version.id);
-                          });
+                          void sortBuilder({ id: section.id, kind: "section", parentId: version.id, orderedIds: version.sections.map((row) => row.id) }, ordered);
                         }}
                       >
                         {t("resumeVariants.moveDown")}
@@ -1000,15 +1436,7 @@ export function ResumeVariantWorkspace({
                                     -1,
                                   );
                                   if (!ordered) return;
-                                  void run(
-                                    reorderResumeSectionItems({
-                                      sectionId: section.id,
-                                      orderedIds: ordered,
-                                    }),
-                                    t("resumeVariants.saveSuccess"),
-                                  ).then((ok) => {
-                                    if (ok) void reloadSelected(version.id);
-                                  });
+                                  void sortBuilder({ id: item.id, kind: "item", parentId: section.id, materialId: item.careerMaterialItemId, orderedIds: section.items.map((row) => row.id) }, ordered);
                                 }}
                               >
                                 {t("resumeVariants.moveUp")}
@@ -1024,15 +1452,7 @@ export function ResumeVariantWorkspace({
                                     1,
                                   );
                                   if (!ordered) return;
-                                  void run(
-                                    reorderResumeSectionItems({
-                                      sectionId: section.id,
-                                      orderedIds: ordered,
-                                    }),
-                                    t("resumeVariants.saveSuccess"),
-                                  ).then((ok) => {
-                                    if (ok) void reloadSelected(version.id);
-                                  });
+                                  void sortBuilder({ id: item.id, kind: "item", parentId: section.id, materialId: item.careerMaterialItemId, orderedIds: section.items.map((row) => row.id) }, ordered);
                                 }}
                               >
                                 {t("resumeVariants.moveDown")}
@@ -1041,14 +1461,32 @@ export function ResumeVariantWorkspace({
                                 <label className="text-xs">{t("resumeVariants.moveToSection")}
                                   <select aria-label={t("resumeVariants.moveToSection")} className="ml-1 rounded border bg-background p-1" value={section.id} onChange={(event) => {
                                     const targetSectionId = event.target.value;
-                                    if (targetSectionId && targetSectionId !== section.id) void applyBuilder(moveResumeSectionItem({ itemId: item.id, targetSectionId, beforeItemId: null }));
+                                    if (targetSectionId && targetSectionId !== section.id) void moveBuilderItem(item.id, targetSectionId, null);
                                   }}>
                                     {version.sections.map((row) => <option key={row.id} value={row.id}>{row.title}</option>)}
                                   </select>
                                 </label>
                               ) : null}
                               {visibility("item", item.id, Boolean(item.hiddenAt))}
-                              {item.careerMaterialItemId && <Button size="sm" variant="ghost" onClick={() => void applyBuilder(syncResumeMaterialTitle(item.id))}>{t("resumeBuilder.syncTitle")}</Button>}
+                              {item.careerMaterialItemId && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => void applyBuilder(() => syncResumeMaterialTitle(item.id), {
+                                    onSuccess: async () => {
+                                      setLiveItemMeta((current) => {
+                                        if (!(item.id in current)) return current;
+                                        const next = { ...current };
+                                        delete next[item.id];
+                                        return next;
+                                      });
+                                      await refreshGraphSilently(version.id);
+                                    },
+                                  })}
+                                >
+                                  {t("resumeBuilder.syncTitle")}
+                                </Button>
+                              )}
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -1078,148 +1516,35 @@ export function ResumeVariantWorkspace({
                           </p>
                         ) : (
                           <BuilderSortableGroup ids={item.expressions.map((e) => e.id)}>{item.expressions.map((expression, expressionIndex) => (
-                            <BuilderSortable key={expression.id} disabled={!editable || section.systemKind === "EDUCATION"} hidden={Boolean(expression.hiddenAt)} data={{ id: expression.id, kind: "expression", parentId: item.id, orderedIds: item.expressions.map((e) => e.id) }}><div className="rounded-md bg-muted/40 p-2">
-                              {editable ? (
-                                <Textarea
-                                  value={liveExpressions[expression.id] ?? expression.content}
-                                  onChange={(e) => setLiveExpressions((current) => ({ ...current, [expression.id]: e.target.value }))}
-                                  onBlur={(event) => {
-                                    const content = event.target.value.trim();
-                                    if (!content || content === expression.content) return;
-                                    void run(
-                                      updateResumeExpression({
-                                        expressionId: expression.id,
-                                        content,
-                                      }),
-                                      t("resumeVariants.saveSuccess"),
-                                    ).then((ok) => {
-                                      if (ok) { setLiveExpressions((current) => { if (current[expression.id]?.trim() !== content) return current; const next = { ...current }; delete next[expression.id]; return next; }); void reloadSelected(version.id); }
-                                    });
-                                  }}
-                                />
-                              ) : (
-                                <p className="whitespace-pre-wrap text-sm">{expression.content}</p>
-                              )}
-                              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                                {expression.evidenceStatus === EVIDENCE_STATUS.UNLINKED ? (
-                                  <span className="text-amber-700">
-                                    {t("resumeVariants.unlinked")} · {t("resumeVariants.unlinkedWarning")}
-                                  </span>
-                                ) : (
-                                  <span>
-                                    {t("resumeVariants.linkedEvidence", {
-                                      count: expression.evidenceLinks.length,
-                                    })}
-                                  </span>
-                                )}
-                                {editable ? (
-                                  <>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      onClick={() => {
-                                        void run(
-                                          updateResumeExpression({
-                                            expressionId: expression.id,
-                                            kind: expression.kind === "BULLET" ? "BODY" : "BULLET",
-                                          }),
-                                          t("resumeVariants.saveSuccess"),
-                                        ).then((ok) => {
-                                          if (ok) void reloadSelected(version.id);
-                                        });
-                                      }}
-                                    >
-                                      {t(expression.kind === "BULLET" ? "resumeBuilder.setBody" : "resumeBuilder.setBullet")}
-                                    </Button>
-                                    {visibility("expression", expression.id, Boolean(expression.hiddenAt))}
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={async () => {
-                                        if (item.careerMaterialItemId && materials.length === 0) {
-                                          const result = await listResumeCareerMaterials();
-                                          if (result.success) {
-                                            setMaterials((result.data as MaterialOption[]) ?? []);
-                                          }
-                                        }
-                                        setEvidenceExpression({
-                                          expression,
-                                          materialId: item.careerMaterialItemId,
-                                        });
-                                        setSelectedEvidenceIds(
-                                          expression.evidenceLinks.map((link) => link.careerEvidenceId),
-                                        );
-                                      }}
-                                    >
-                                      {t("resumeVariants.linkEvidence")}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={expressionIndex === 0}
-                                      onClick={() => {
-                                        const ordered = moveIds(
-                                          item.expressions.map((row) => row.id),
-                                          expressionIndex,
-                                          -1,
-                                        );
-                                        if (!ordered) return;
-                                        void run(
-                                          reorderResumeExpressions({
-                                            itemId: item.id,
-                                            orderedIds: ordered,
-                                          }),
-                                          t("resumeVariants.saveSuccess"),
-                                        ).then((ok) => {
-                                          if (ok) void reloadSelected(version.id);
-                                        });
-                                      }}
-                                    >
-                                      {t("resumeVariants.moveUp")}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={expressionIndex === item.expressions.length - 1}
-                                      onClick={() => {
-                                        const ordered = moveIds(
-                                          item.expressions.map((row) => row.id),
-                                          expressionIndex,
-                                          1,
-                                        );
-                                        if (!ordered) return;
-                                        void run(
-                                          reorderResumeExpressions({
-                                            itemId: item.id,
-                                            orderedIds: ordered,
-                                          }),
-                                          t("resumeVariants.saveSuccess"),
-                                        ).then((ok) => {
-                                          if (ok) void reloadSelected(version.id);
-                                        });
-                                      }}
-                                    >
-                                      {t("resumeVariants.moveDown")}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      onClick={() => {
-                                        void run(
-                                          deleteResumeExpression(expression.id),
-                                          t("resumeVariants.saveSuccess"),
-                                          "toast",
-                                        ).then((ok) => {
-                                          if (ok) void reloadSelected(version.id);
-                                        });
-                                      }}
-                                    >
-                                      {t("resumeVariants.deleteExpression")}
-                                    </Button>
-                                  </>
-                                ) : null}
-                              </div>
-                            </div></BuilderSortable>
+                            <BuilderSortable key={expression.id} disabled={!editable || section.systemKind === "EDUCATION"} hidden={Boolean(expression.hiddenAt)} data={{ id: expression.id, kind: "expression", parentId: item.id, orderedIds: item.expressions.map((e) => e.id), label: expression.content }}>
+                              <ResumeExpressionEditor
+                                expression={expression}
+                                value={liveExpressions[expression.id] ?? expression.content}
+                                editable={editable}
+                                pendingSplitCount={pasteSplits[expression.id]?.length ?? 0}
+                                onValueChange={(value) => setLiveExpressions((current) => ({ ...current, [expression.id]: value }))}
+                                onBlur={() => handleExpressionBlur(expression, item.id)}
+                                onEnter={() => insertExpressionAfter(item.id, expression.id)}
+                                onBackspaceEmpty={() => handleEmptyExpressionBackspace(expression, item.id)}
+                                onPasteLines={(lines) => setPasteSplits((current) => ({ ...current, [expression.id]: lines }))}
+                                onSplitPaste={() => splitPastedExpression(expression, item.id)}
+                                onToggleKind={() => toggleExpressionKind(expression)}
+                                onToggleHidden={() => void toggleVisibility("expression", expression.id, Boolean(expression.hiddenAt))}
+                                onOpenEvidence={async () => {
+                                  if (item.careerMaterialItemId && materials.length === 0) {
+                                    const result = await listResumeCareerMaterials();
+                                    if (result.success) setMaterials((result.data as MaterialOption[]) ?? []);
+                                  }
+                                  setEvidenceExpression({ expression, materialId: item.careerMaterialItemId });
+                                  setSelectedEvidenceIds(expression.evidenceLinks.map((link) => link.careerEvidenceId));
+                                }}
+                                onDelete={() => void deleteExpressionById(expression.id)}
+                                registerRef={(node) => {
+                                  if (node) expressionRefs.current.set(expression.id, node);
+                                  else expressionRefs.current.delete(expression.id);
+                                }}
+                              />
+                            </BuilderSortable>
                           ))}</BuilderSortableGroup>
                         )}
                         {editable ? (
@@ -1240,16 +1565,7 @@ export function ResumeVariantWorkspace({
                               onClick={() => {
                                 const content = (expressionDrafts[item.id] ?? "").trim();
                                 if (!content) return;
-                                void run(
-                                  createResumeExpression({ itemId: item.id, content }),
-                                  t("resumeVariants.saveSuccess"),
-                                  "toast",
-                                ).then((ok) => {
-                                  if (ok) {
-                                    setExpressionDrafts((current) => ({ ...current, [item.id]: "" }));
-                                    void reloadSelected(version.id);
-                                  }
-                                });
+                                addManualExpression(item);
                               }}
                             >
                               {t("resumeVariants.addExpression")}
@@ -1276,7 +1592,7 @@ export function ResumeVariantWorkspace({
                         variant="outline"
                         onClick={() => {
                           void run(
-                            createResumeSectionItem({
+                            () => createResumeSectionItem({
                               sectionId: section.id,
                               itemKind: section.systemKind === "EDUCATION" ? "EDUCATION" : undefined,
                             }),
@@ -1300,11 +1616,67 @@ export function ResumeVariantWorkspace({
         </div>
       </div>
       </ResumeBuilderDnd>
-      <Dialog open={comparison !== null} onOpenChange={(open) => { if (!open) setComparison(null); }}><DialogContent className="!max-w-[95vw] max-h-[90vh] overflow-y-auto"><DialogHeader><DialogTitle>{t("resumeBuilder.compare")}</DialogTitle></DialogHeader>
-        {comparison && <><p className="text-xs text-muted-foreground">{t("resumeBuilder.auditHint")}</p>
-        <ResumeVersionDiffView changes={comparison.changes} />
-        <div className="grid gap-3 lg:grid-cols-2"><ResumePreview headerSnapshot={comparison.before.headerSnapshot} sections={comparison.before.sections} layoutConfig={comparison.before.layoutConfig} /><ResumePreview headerSnapshot={comparison.after.headerSnapshot} sections={comparison.after.sections} layoutConfig={comparison.after.layoutConfig} /></div></>}
-      </DialogContent></Dialog>
+      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+        <SheetContent side="right" className="w-[95vw] overflow-y-auto sm:max-w-4xl">
+          <SheetHeader>
+            <SheetTitle>{t("resumeBuilder.historySnapshotsWithVersion", { number: version.versionNumber ?? 0 })}</SheetTitle>
+          </SheetHeader>
+          <div className="mt-4 grid gap-4 md:grid-cols-[190px_minmax(0,1fr)]">
+            <div className="space-y-2" data-testid="resume-version-switcher">
+              {[...versions].sort((a, b) => b.versionNumber - a.versionNumber).map((row) => {
+                const time = row.frozenAt ?? row.createdAt ?? null;
+                const submitted = (row.submittedAttempts?.length ?? 0) > 0 || row.status === "SUBMITTED";
+                return (
+                  <div key={row.id} className={`rounded-lg border p-2 text-sm ${row.id === version.id ? "border-primary bg-primary/5" : ""}`}>
+                    <button type="button" className="w-full text-left" onClick={async () => { if (await flushDraft()) await load(row.id); }}>
+                      <span className="flex items-center justify-between gap-2 font-medium">
+                        <span>{t("resumeVariants.versionNumber", { number: row.versionNumber })}</span>
+                        {submitted ? <span className="rounded-full bg-blue-500/10 px-1.5 py-0.5 text-[11px] text-blue-700 dark:text-blue-300">{t("resumeBuilder.submittedBadge")}</span> : null}
+                      </span>
+                      {row.label ? <span className="mt-1 block text-xs">{row.label}</span> : null}
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {time ? new Date(time).toLocaleString() : t(statusKey(row.status))}
+                        {row.currentVersion ? ` · ${t("resumeVariants.currentVersion")}` : ""}
+                      </span>
+                    </button>
+                    {!row.currentVersion && !isArchived && (row.status === "FROZEN" || row.status === "SUBMITTED") ? (
+                      <Button type="button" size="sm" variant="outline" className="mt-2 h-7 w-full text-xs" onClick={() => setConfirm({ kind: "restore", id: row.id })}>
+                        {t("resumeVariants.restoreToWorkingDraft")}
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-sm">{t("resumeBuilder.compare")}
+                  <select aria-label={t("resumeBuilder.compare")} className="ml-2 rounded border bg-background p-2" value={compareId} onChange={(event) => { setCompareId(event.target.value); setComparison(null); }}>
+                    <option value="">—</option>
+                    {versions.filter((row) => row.id !== version.id).map((row) => <option key={row.id} value={row.id}>v{row.versionNumber}</option>)}
+                  </select>
+                </label>
+                <Button variant="outline" size="sm" disabled={!compareId} onClick={async () => {
+                  if (!(await flushDraft())) return;
+                  const result = await compareResumeVersions({ beforeId: compareId, afterId: version.id });
+                  if (result.success) setComparison(result.data as typeof comparison);
+                  else toastError(result.message);
+                }}>{t("resumeBuilder.compare")}</Button>
+              </div>
+              {comparison ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-muted-foreground">{t("resumeBuilder.auditHint")}</p>
+                  <ResumeVersionDiffView changes={comparison.changes} before={comparison.before} after={comparison.after} />
+                  <div className="grid gap-3 xl:grid-cols-2">
+                    <ResumePreview headerSnapshot={comparison.before.headerSnapshot} sections={comparison.before.sections} layoutConfig={comparison.before.layoutConfig} />
+                    <ResumePreview headerSnapshot={comparison.after.headerSnapshot} sections={comparison.after.sections} layoutConfig={comparison.after.layoutConfig} />
+                  </div>
+                </div>
+              ) : <p className="text-sm text-muted-foreground">{t("resumeBuilder.selectSnapshotToCompare")}</p>}
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
 
       {editable ? (
         <p className="text-xs text-muted-foreground">{t("resumeVariants.freezeHint")}</p>
@@ -1339,19 +1711,11 @@ export function ResumeVariantWorkspace({
                     className="block w-full rounded-md border px-3 py-2 text-left text-sm hover:bg-accent"
                     onClick={() => {
                       if (!materialSectionId) return;
-                      void run(
-                        attachResumeMaterial({
-                          sectionId: materialSectionId,
-                          materialId: material.id,
-                        }),
-                        t("resumeVariants.saveSuccess"),
-                        "toast",
-                      ).then((ok) => {
-                        if (ok) {
-                          setMaterialSectionId(null);
-                          void reloadSelected(version.id);
-                        }
-                      });
+                      setMaterialSectionId(null);
+                      void attachBuilder(
+                        { kind: "material", materialId: material.id, label: material.title },
+                        { kind: "section", id: materialSectionId, parentId: version.id, orderedIds: [] },
+                      );
                     }}
                   >
                     {material.title}
@@ -1406,19 +1770,33 @@ export function ResumeVariantWorkspace({
                 size="sm"
                 onClick={() => {
                   if (!evidenceExpression) return;
-                  void run(
-                    replaceResumeExpressionEvidence({
-                      expressionId: evidenceExpression.expression.id,
-                      evidenceIds: selectedEvidenceIds,
-                    }),
-                    t("resumeVariants.saveSuccess"),
-                    "toast",
-                  ).then((ok) => {
-                    if (ok) {
-                      setEvidenceExpression(null);
-                      void reloadSelected(version.id);
-                    }
-                  });
+                  const target = evidenceExpression.expression;
+                  const previousLinks = target.evidenceLinks;
+                  const previousStatus = target.evidenceStatus;
+                  const nextLinks = selectedEvidenceIds.map((evidenceId) => ({ id: `tmp-evidence-link-${target.id}-${evidenceId}`, careerEvidenceId: evidenceId }));
+                  mutateVersionGraph((current) => updateExpressionInGraph(current, target.id, (row) => ({
+                    ...row,
+                    evidenceLinks: nextLinks,
+                    evidenceStatus: nextLinks.length ? EVIDENCE_STATUS.LINKED : EVIDENCE_STATUS.UNLINKED,
+                  })));
+                  setEvidenceExpression(null);
+                  if (!isTemporaryResumeId(target.id)) {
+                    void run(
+                      (resolveId) => replaceResumeExpressionEvidence({
+                        expressionId: resolveId(target.id),
+                        evidenceIds: selectedEvidenceIds,
+                      }),
+                      t("resumeVariants.saveSuccess"),
+                      "status",
+                      {
+                        onSuccess: (data) => {
+                          const updated = data as ExpressionRow | undefined;
+                          if (updated?.id) mutateVersionGraph((current) => updateExpressionInGraph(current, target.id, (row) => ({ ...row, ...updated })));
+                        },
+                        onError: () => mutateVersionGraph((current) => updateExpressionInGraph(current, target.id, (row) => ({ ...row, evidenceLinks: previousLinks, evidenceStatus: previousStatus }))),
+                      },
+                    );
+                  }
                 }}
               >
                 {t("common.save")}

@@ -162,9 +162,10 @@ describe("Resume Variant V1 product polish UI", () => {
     saveCheckpoint.mockResolvedValue({ success: true, data: { workingDraftId: "ver-2" } });
 
     render(<ResumeVariantWorkspace variantId="var-1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Save snapshot" }));
     const label = await screen.findByLabelText("Snapshot label");
     await userEvent.type(label, "Compress to one page");
-    await userEvent.click(screen.getByRole("button", { name: "Save snapshot" }));
+    await userEvent.click(screen.getAllByRole("button", { name: "Save snapshot" }).at(-1)!);
 
     await waitFor(() => expect(saveCheckpoint).toHaveBeenCalledWith({ versionId: "ver-1", label: "Compress to one page" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
@@ -178,7 +179,7 @@ describe("Resume Variant V1 product polish UI", () => {
     const item = {
       id: "edu-item", itemKind: "EDUCATION", careerMaterialItemId: "mat-edu", materialTitleSnapshot: "University · BSc Computer Science",
       itemMetaSnapshot: JSON.stringify({ primaryTitle: "University", secondaryTitle: "BSc Computer Science", dateRangeText: "2022 – 2026", locationText: "Shanghai", summaryLine: "GPA 3.9/4.0" }),
-      sortOrder: 0, careerMaterialItem: { id: "mat-edu", title: "University", type: "EDUCATION", archivedAt: null }, expressions: [],
+      sortOrder: 0, careerMaterialItem: { id: "mat-edu", title: "University", type: "EDUCATION", archivedAt: null }, expressions: [{ id: "edu-exp", kind: "BODY", content: "BSc Computer Science", sortOrder: 0, evidenceStatus: "UNLINKED", evidenceLinks: [] }],
     };
     getVersion.mockResolvedValue({ success: true, data: draftGraph({
       sections: [{ id: "sec-edu", title: "Education", systemKind: "EDUCATION", sortOrder: 0, items: [item] }],
@@ -196,7 +197,9 @@ describe("Resume Variant V1 product polish UI", () => {
     expect(screen.queryByText("Education library entry")).not.toBeInTheDocument();
     expect(screen.getByText("Project library entry")).toBeInTheDocument();
     expect(screen.queryByLabelText("Move to section")).not.toBeInTheDocument();
-    expect(screen.queryAllByLabelText("Drag handle")).toHaveLength(0);
+    const educationItemRow = document.querySelector('[data-resume-sortable="edu-item"]') as HTMLElement;
+    expect(educationItemRow).toBeTruthy();
+    expect(within(educationItemRow).queryByLabelText(/Drag to assemble or reorder/)).not.toBeInTheDocument();
 
     const primary = screen.getByLabelText("Primary title (school/company/project)");
     await user.clear(primary);
@@ -294,8 +297,9 @@ describe("Resume Variant V1 product polish UI", () => {
       <ResumeVariantWorkspace variantId="var-1" initialVersionId="ver-1" />,
     );
     expect(await screen.findByText(/Read-only/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /History snapshots/ }));
     expect(
-      screen.getByRole("button", { name: /v1\s+·\s+Submitted/ }),
+      await screen.findByRole("button", { name: /v1[\s\S]*Submitted/ }),
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(getVersion).toHaveBeenCalledWith("ver-1"),
@@ -353,7 +357,7 @@ describe("Resume Variant V1 product polish UI", () => {
     expect(await screen.findByRole("button", { name: "Save snapshot" })).toBeInTheDocument();
   });
 
-  it("does not expose literal UNLINKED in the workspace UI", async () => {
+  it("keeps unlinked evidence quiet while preserving the evidence action", async () => {
     getVariant.mockResolvedValue({
       success: true,
       data: { name: "Campus", currentVersionId: "ver-1" },
@@ -399,12 +403,13 @@ describe("Resume Variant V1 product polish UI", () => {
 
     render(<ResumeVariantWorkspace variantId="var-1" />);
     expect((await screen.findAllByText("Shipped a campus tool")).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Not linked to supporting facts/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not linked to supporting facts/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Link evidence (0)")).toBeInTheDocument();
     expect(screen.getByText(/Add resume wording/)).toBeInTheDocument();
     expect(screen.queryByText("UNLINKED")).not.toBeInTheDocument();
   });
 
-  it("shows productized UNLINKED copy in zh-CN", async () => {
+  it("does not show a permanent unlinked-evidence warning in zh-CN", async () => {
     getVariant.mockResolvedValue({
       success: true,
       data: { name: "Campus", currentVersionId: "ver-1" },
@@ -454,7 +459,8 @@ describe("Resume Variant V1 product polish UI", () => {
       </I18nProvider>,
     );
     expect((await screen.findAllByText("完成校园工具")).length).toBeGreaterThan(0);
-    expect(screen.getByText(/未关联事实依据/)).toBeInTheDocument();
+    expect(screen.queryByText(/未关联事实依据/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("关联证据（0）")).toBeInTheDocument();
     expect(screen.queryByText("UNLINKED")).not.toBeInTheDocument();
   });
 
