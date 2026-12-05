@@ -28,6 +28,21 @@ import { diffResumeVersions } from "./resumeVersionDiff";
 
 const artifactCleanupStorage = new AsyncLocalStorage<string[]>();
 
+/**
+ * Wraps an outer transaction (e.g. checkpointConversationTool) so any orphaned
+ * resume artifact keys recorded by ResumeVariantService inside that transaction
+ * are deleted from disk only after the outer transaction commits.
+ */
+export async function runWithResumeArtifactCleanupAfterCommit<T>(
+  operation: () => Promise<T>,
+  uploadsRoot?: string,
+): Promise<T> {
+  const storageKeys: string[] = [];
+  const result = await artifactCleanupStorage.run(storageKeys, operation);
+  await removeResumeArtifactBytesAfterCommit(storageKeys, uploadsRoot);
+  return result;
+}
+
 const IMMUTABLE = new Set<string>([
   RESUME_VERSION_STATUS.FROZEN,
   RESUME_VERSION_STATUS.SUBMITTED,
@@ -126,6 +141,24 @@ export class ResumeVariantService {
     await assertResumeV1Writable(this.db, this.env);
   }
 
+  /**
+   * Executes inside a new Prisma transaction when backed by a full PrismaClient,
+   * or reuses the current transaction client when callers already own an outer
+   * transaction (e.g. agent checkpointConversationTool).
+   */
+  private runTransaction<T>(
+    operation: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { timeout?: number },
+  ): Promise<T> {
+    const maybeClient = this.db as Partial<PrismaClient>;
+    if (typeof maybeClient.$transaction === "function") {
+      return options
+        ? maybeClient.$transaction(operation, options)
+        : maybeClient.$transaction(operation);
+    }
+    return operation(this.db as unknown as Prisma.TransactionClient);
+  }
+
   async createVariant(input: {
     name: string;
     targetJobOpportunityId?: string | null;
@@ -146,7 +179,7 @@ export class ResumeVariantService {
     );
     const headerSnapshot = sanitizeResumeHeaderSnapshot(input.headerSnapshot);
 
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const variant = await tx.resumeVariant.create({
         data: {
           userId: this.userId,
@@ -202,7 +235,7 @@ export class ResumeVariantService {
     await this.gate();
     const name = input.name.trim();
     if (!name) throw new CareerRuntimeError("VARIANT_NAME_REQUIRED", "Resume variant name is required");
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const variant = await tx.resumeVariant.create({ data: { id: input.id, userId: this.userId, name } });
       const version = await tx.resumeVariantVersion.create({ data: {
         resumeVariantId: variant.id, versionNumber: 1, status: RESUME_VERSION_STATUS.DRAFT,
@@ -314,7 +347,7 @@ export class ResumeVariantService {
     if (variant.archivedAt) {
       return variant;
     }
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const archived = await tx.resumeVariant.update({
         where: { id: variant.id },
         data: { archivedAt: new Date() },
@@ -635,7 +668,7 @@ export class ResumeVariantService {
 
   async updateTargetJob(versionId: string, jobId: string | null) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const version = await this.requireOwnedVersion(versionId, tx);
       this.assertNotArchived(version.resumeVariant.archivedAt);
       // Target belongs to the variant; changing it never mutates frozen version content.
@@ -811,7 +844,7 @@ export class ResumeVariantService {
    */
   async setStatus(versionId: string, status: "DRAFT" | "FROZEN" | "SUBMITTED") {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const version = await this.requireOwnedVersion(versionId, tx);
       this.assertNotArchived(version.resumeVariant.archivedAt);
       if (version.status === status) return version;
@@ -842,7 +875,7 @@ export class ResumeVariantService {
   /** Deletes a version with no submission provenance or deep-match references. */
   async deleteVersion(versionId: string) {
     await this.gate();
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const version = await this.requireOwnedVersion(versionId, tx);
       this.assertNotArchived(version.resumeVariant.archivedAt);
       if (await this.isSubmittedReference(versionId, tx)) {
@@ -900,7 +933,7 @@ export class ResumeVariantService {
 
   async markSubmitted(versionId: string) {
     await this.gate();
-    return this.db.$transaction((tx) => this.markSubmittedInTransaction(tx, versionId));
+    return this.runTransaction((tx) => this.markSubmittedInTransaction(tx, versionId));
   }
 
   async markSubmittedInTransaction(tx: Prisma.TransactionClient, versionId: string) {
@@ -976,9 +1009,14 @@ export class ResumeVariantService {
 
   /** Runs a draft mutation transaction and deletes orphaned export bytes only after commit. */
   async withArtifactCleanup<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    if (artifactCleanupStorage.getStore()) {
+      // An outer caller (e.g. runWithResumeArtifactCleanupAfterCommit around
+      // checkpointConversationTool) owns the commit boundary and cleanup.
+      return this.runTransaction(operation);
+    }
     const storageKeys: string[] = [];
     const result = await artifactCleanupStorage.run(storageKeys, () =>
-      this.db.$transaction(operation),
+      this.runTransaction(operation),
     );
     await removeResumeArtifactBytesAfterCommit(storageKeys, this.uploadsRoot);
     return result;
@@ -1033,7 +1071,7 @@ export class ResumeVariantService {
       const versionNumber = (latest?.versionNumber ?? 0) + 1;
 
       try {
-        return await this.db.$transaction(async (tx) => {
+        return await this.runTransaction(async (tx) => {
           const version = await tx.resumeVariantVersion.create({
             data: {
               resumeVariantId: variant.id,
@@ -1096,7 +1134,7 @@ export class ResumeVariantService {
     await this.gate();
     for (let attempt = 0; attempt <= VERSION_NUMBER_UNIQUE_RETRY; attempt += 1) {
       try {
-        return await this.db.$transaction(async (tx) => {
+        return await this.runTransaction(async (tx) => {
           const variant = await tx.resumeVariant.findFirst({
             where: { id: variantId, userId: this.userId },
             include: { currentVersion: { select: { id: true, status: true } } },
@@ -1137,7 +1175,7 @@ export class ResumeVariantService {
     }
     for (let attempt = 0; attempt <= VERSION_NUMBER_UNIQUE_RETRY; attempt += 1) {
       try {
-        return await this.db.$transaction(async (tx) => {
+        return await this.runTransaction(async (tx) => {
           const version = await this.requireOwnedVersion(versionId, tx);
           this.assertNotArchived(version.resumeVariant.archivedAt);
           this.assertDraft(version.status);
@@ -1288,7 +1326,7 @@ export class ResumeVariantService {
       select: { id: true },
     }))?.id;
     if (!sourceVersionId) throw new CareerRuntimeError("VERSION_NOT_FOUND", "Resume version not found");
-    return this.db.$transaction(async (tx) => {
+    return this.runTransaction(async (tx) => {
       const variant = await tx.resumeVariant.create({
         data: { userId: this.userId, name, targetJobOpportunityId },
       });
@@ -2056,7 +2094,7 @@ export class ResumeVariantService {
   }
 
   private async copyVersionGraph(sourceVersionId: string, fields: HeaderFields) {
-    return this.db.$transaction((tx) => this.copyVersionGraphInTransaction(tx, sourceVersionId, fields, {}));
+    return this.runTransaction((tx) => this.copyVersionGraphInTransaction(tx, sourceVersionId, fields, {}));
   }
 
   private async copyVersionGraphInTransaction(

@@ -805,6 +805,14 @@ export async function executeAutomationWrite(input: { userId: string; rawInput: 
   const { calculateNextRunAt } = await import("@/lib/scraper/schedule");
   const { syncSchedulerState } = await import("@/lib/scheduler");
   const db = input.db ?? prisma;
+  // Never call syncSchedulerState() while holding an open SQLite Prisma
+  // transaction: reapStaleRuns() writes through the top-level db connection
+  // and self-deadlocks against the active tx write lock. Callers that wrap
+  // this executor in a transaction must sync the scheduler after commit.
+  const inTransaction = typeof (db as Partial<PrismaClient>).$transaction !== "function";
+  const syncSchedulerIfCommitted = async () => {
+    if (!inTransaction) await syncSchedulerState();
+  };
   const raw = input.rawInput;
   const action = text(raw.action);
   try {
@@ -815,7 +823,7 @@ export async function executeAutomationWrite(input: { userId: string; rawInput: 
       if (!existing) return fail("Automation not found. Call list_automations again and use a current id.", { automationId });
       const active = typeof raw.active === "boolean" ? raw.active : existing.status !== "active";
       const row = await db.automation.update({ where: { id: existing.id }, data: { status: active ? "active" : "paused", nextRunAt: active ? calculateNextRunAt(existing.scheduleHour) : null } });
-      await syncSchedulerState();
+      await syncSchedulerIfCommitted();
       return { status: "ok", action, saved: true, automationId: row.id, name: row.name, automationStatus: row.status, nextRunAt: iso(row.nextRunAt) };
     }
     if (action === "save") {
@@ -836,7 +844,7 @@ export async function executeAutomationWrite(input: { userId: string; rawInput: 
         }
         if (!Object.keys(data).length) return validation("Pass at least one automation field to update.");
         const row = await db.automation.update({ where: { id: existing.id }, data });
-        await syncSchedulerState();
+        await syncSchedulerIfCommitted();
         return { status: "ok", action: "update", saved: true, automationId: row.id, name: row.name, automationStatus: row.status, nextRunAt: iso(row.nextRunAt) };
       }
       const name = text(raw.name);
@@ -869,7 +877,7 @@ export async function executeAutomationWrite(input: { userId: string; rawInput: 
           status: "active",
         },
       });
-      await syncSchedulerState();
+      await syncSchedulerIfCommitted();
       return { status: "ok", action: "create", saved: true, automationId: row.id, name: row.name, automationStatus: row.status, nextRunAt: iso(row.nextRunAt) };
     }
     return validation("action must be save or toggle.");
