@@ -6,22 +6,34 @@ import "server-only";
  * deterministic prefilter → structured extraction → match → proposal.
  * Per-item failures degrade to FAILED scan rows and never abort the round.
  */
+import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
 import { extractRecruitmentFacts, isRecruitmentCandidate } from "./classify";
 import { matchExtraction } from "./match";
 import { fetchNeteaseMessages, type NeteaseCursor } from "./neteaseImap";
+import {
+  fetchOutlookMessages,
+  resolveOutlookAccessTokenDetailed,
+  type OutlookCursor,
+} from "./outlook";
 import { createIntakeProposal } from "./proposal";
 import { loadCredential } from "./store";
 import {
   EMAIL_ERROR,
   EMAIL_SCAN_STATUS,
+  EMAIL_SYNC_POLICY,
   EmailError,
+  type NormalizedMailItem,
 } from "./types";
 
 type Db = Pick<
   PrismaClient,
-  "emailConnection" | "emailSyncState" | "emailMessageScan" | "emailIntakeProposal"
+  | "emailConnection"
+  | "emailSyncState"
+  | "emailMessageScan"
+  | "emailIntakeProposal"
+  | "jobOpportunity"
 >;
 
 // In-process single-flight per connection: a double-clicked refresh can
@@ -40,6 +52,65 @@ export type EmailSyncSummary = {
   aiUnavailable: boolean;
 };
 
+type FetchRoundResult = {
+  items: NormalizedMailItem[];
+  cursor: unknown;
+  truncated: boolean;
+  invalidMessages?: number;
+};
+
+function parseNeteaseCursor(raw: string | null | undefined): NeteaseCursor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as NeteaseCursor;
+    return typeof parsed?.uidvalidity === "number" &&
+      typeof parsed?.lastUid === "number"
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseOutlookCursor(raw: string | null | undefined): OutlookCursor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as OutlookCursor;
+    return (parsed?.kind === "nextLink" || parsed?.kind === "deltaLink") &&
+      typeof parsed?.url === "string"
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function internetMessageIdHash(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function liveConnectionRevision(
+  db: Db,
+  connectionId: string,
+): Promise<number | null> {
+  const row = await db.emailConnection.findFirst({
+    where: { id: connectionId, status: "CONNECTED" },
+    select: { revision: true },
+  });
+  return row?.revision ?? null;
+}
+
+async function assertConnectionActive(
+  db: Db,
+  connectionId: string,
+  expectedRevision: number,
+): Promise<void> {
+  if ((await liveConnectionRevision(db, connectionId)) !== expectedRevision) {
+    throw new EmailError(EMAIL_ERROR.NOT_CONNECTED);
+  }
+}
+
 export async function syncEmailConnection(input: {
   userId: string;
   connectionId: string;
@@ -55,7 +126,7 @@ export async function syncEmailConnection(input: {
   if (connection.status !== "CONNECTED") {
     throw new EmailError(EMAIL_ERROR.NOT_CONNECTED);
   }
-  if (connection.provider !== "NETEASE") {
+  if (connection.provider !== "NETEASE" && connection.provider !== "OUTLOOK") {
     throw new EmailError(EMAIL_ERROR.PROVIDER_NOT_IMPLEMENTED);
   }
   if (inflightSyncs.has(connection.id)) {
@@ -70,6 +141,8 @@ export async function syncEmailConnection(input: {
         id: connection.id,
         provider: connection.provider,
         accountEmail: connection.accountEmail,
+        status: connection.status,
+        revision: connection.revision,
         encryptedCredential: connection.encryptedCredential,
         credentialIv: connection.credentialIv,
       },
@@ -87,6 +160,8 @@ async function runSyncRound(
       id: string;
       provider: string;
       accountEmail: string;
+      status: string;
+      revision: number;
       encryptedCredential: string | null;
       credentialIv: string | null;
     };
@@ -103,58 +178,99 @@ async function runSyncRound(
     aiUnavailable: false,
   };
 
-  const bundle = await loadCredential(input.connection);
-  if (!bundle) {
-    throw new EmailError(EMAIL_ERROR.SECRET_UNREADABLE);
-  }
-
   const state = await db.emailSyncState.findUnique({
     where: { connectionId: input.connection.id },
   });
-  const cursor = state?.cursorJson
-    ? (JSON.parse(state.cursorJson) as NeteaseCursor)
-    : null;
 
-  await db.emailSyncState.upsert({
-    where: { connectionId: input.connection.id },
-    create: {
-      connectionId: input.connection.id,
-      userId: input.userId,
-      lastAttemptAt: new Date(),
-    },
-    update: { lastAttemptAt: new Date() },
-  });
+  await assertConnectionActive(db, input.connection.id, input.connection.revision);
+  if (state) {
+    await db.emailSyncState.updateMany({
+      where: { connectionId: input.connection.id },
+      data: { lastAttemptAt: new Date() },
+    });
+  } else {
+    await db.emailSyncState.create({
+      data: {
+        connectionId: input.connection.id,
+        userId: input.userId,
+        lastAttemptAt: new Date(),
+      },
+    });
+  }
 
-  let result;
+  let result: FetchRoundResult;
+  let connectionRevision = input.connection.revision;
   try {
-    result = await fetchNeteaseMessages(
-      bundle,
-      input.connection.accountEmail,
-      cursor,
-    );
+    if (input.connection.provider === "OUTLOOK") {
+      const resolved = await resolveOutlookAccessTokenDetailed({
+        connection: input.connection,
+        db,
+      });
+      // A legitimate refresh increments the revision exactly once through its
+      // CAS. Any later increment means reauth/disconnect and must abort writes.
+      connectionRevision = resolved.revision;
+      result = await fetchOutlookMessages({
+        accessToken: resolved.accessToken,
+        cursor: parseOutlookCursor(state?.cursorJson),
+      });
+    } else {
+      const bundle = await loadCredential(input.connection);
+      if (!bundle || bundle.kind !== "NETEASE_AUTH_CODE") {
+        throw new EmailError(EMAIL_ERROR.SECRET_UNREADABLE);
+      }
+      result = await fetchNeteaseMessages(
+        bundle,
+        input.connection.accountEmail,
+        parseNeteaseCursor(state?.cursorJson),
+      );
+    }
   } catch (error) {
     const code =
       error instanceof EmailError ? error.code : EMAIL_ERROR.CONNECT_FAILED;
-    await db.emailConnection.updateMany({
-      where: { id: input.connection.id },
+    const reauth =
+      code === EMAIL_ERROR.AUTH_CODE_INVALID ||
+      code === EMAIL_ERROR.REAUTH_REQUIRED ||
+      code === EMAIL_ERROR.SECRET_UNREADABLE ||
+      code === EMAIL_ERROR.OAUTH_ADMIN_CONSENT_REQUIRED;
+    const updated = await db.emailConnection.updateMany({
+      where: {
+        id: input.connection.id,
+        status: "CONNECTED",
+        revision: connectionRevision,
+      },
       data: {
         lastError: code,
-        ...(code === EMAIL_ERROR.AUTH_CODE_INVALID
-          ? { status: "REAUTH_REQUIRED" }
+        ...(reauth
+          ? {
+              status: "REAUTH_REQUIRED",
+              encryptedCredential: null,
+              credentialIv: null,
+              revision: { increment: 1 },
+            }
           : {}),
       },
     });
-    await db.emailSyncState.updateMany({
-      where: { connectionId: input.connection.id },
-      data: { lastError: code, failureCount: { increment: 1 } },
-    });
+    if (updated.count === 1) {
+      await db.emailSyncState.updateMany({
+        where: { connectionId: input.connection.id },
+        data: { lastError: code, failureCount: { increment: 1 } },
+      });
+    }
     throw error;
   }
 
+  // Disconnect/reauth during the network round increments the revision and
+  // aborts before any scan row or proposal can be recreated. A legitimate
+  // token refresh is already reflected in connectionRevision.
+  await assertConnectionActive(db, input.connection.id, connectionRevision);
+  const activeRevision = connectionRevision;
+
   summary.fetched = result.items.length;
   summary.truncated = result.truncated;
+  summary.errors += result.invalidMessages ?? 0;
 
   for (const item of result.items) {
+    await assertConnectionActive(db, input.connection.id, activeRevision);
     try {
       const scan = await db.emailMessageScan.upsert({
         where: {
@@ -167,16 +283,27 @@ async function runSyncRound(
           userId: input.userId,
           connectionId: input.connection.id,
           providerMessageId: item.providerMessageId,
+          internetMessageIdHash: internetMessageIdHash(item.internetMessageId),
+          threadKey: item.threadKey ?? null,
           folderKey: item.folderKey,
           subject: item.subject ?? "",
           fromAddress: item.fromAddress ?? "",
+          fromDisplayName: item.fromDisplayName ?? null,
           receivedAt: item.receivedAt,
           contentHash: item.contentHash,
           scanStatus: EMAIL_SCAN_STATUS.PENDING,
         },
         update: {
+          internetMessageIdHash: internetMessageIdHash(item.internetMessageId),
+          threadKey: item.threadKey ?? null,
+          folderKey: item.folderKey,
           subject: item.subject ?? "",
           fromAddress: item.fromAddress ?? "",
+          fromDisplayName: item.fromDisplayName ?? null,
+          receivedAt: item.receivedAt,
+          // Deliberately not updated here: the returned row must expose the
+          // previously committed hash so unchanged-terminal detection can
+          // compare old vs new. Terminal outcomes below commit the new hash.
         },
       });
 
@@ -196,6 +323,7 @@ async function runSyncRound(
           data: {
             scanStatus: EMAIL_SCAN_STATUS.NOT_HR,
             classification: "NOT_HR",
+            contentHash: item.contentHash,
             scanErrorCode: null,
           },
         });
@@ -208,6 +336,7 @@ async function runSyncRound(
         scanId: scan.id,
         item,
       });
+      await assertConnectionActive(db, input.connection.id, activeRevision);
 
       if (extraction.status === "NOT_CONFIGURED") {
         await db.emailMessageScan.updateMany({
@@ -239,6 +368,7 @@ async function runSyncRound(
           data: {
             scanStatus: EMAIL_SCAN_STATUS.NOT_HR,
             classification: "NOT_HR",
+            contentHash: item.contentHash,
             scanErrorCode: null,
           },
         });
@@ -250,6 +380,7 @@ async function runSyncRound(
       const matches = await matchExtraction({
         userId: input.userId,
         extraction: facts,
+        db,
       });
       const proposal = await createIntakeProposal({
         userId: input.userId,
@@ -258,17 +389,22 @@ async function runSyncRound(
         item,
         extraction: facts,
         matches,
+        db,
       });
       await db.emailMessageScan.updateMany({
         where: { id: scan.id },
         data: {
           scanStatus: EMAIL_SCAN_STATUS.PROPOSED,
           classification: facts.kind,
+          contentHash: item.contentHash,
           scanErrorCode: null,
         },
       });
       if (proposal.created) summary.proposalsCreated++;
-    } catch {
+    } catch (error) {
+      if (error instanceof EmailError && error.code === EMAIL_ERROR.NOT_CONNECTED) {
+        throw error;
+      }
       summary.errors++;
       try {
         await db.emailMessageScan.updateMany({
@@ -284,7 +420,11 @@ async function runSyncRound(
     }
   }
 
-  // Cursor + bookkeeping commit only after the round completes.
+  await assertConnectionActive(db, input.connection.id, activeRevision);
+
+  // Cursor + bookkeeping commit only after the round completes. Both writes
+  // are conditional/no-op after disconnect: the sync-state row is gone and the
+  // connection revision no longer matches.
   await db.emailSyncState.updateMany({
     where: { connectionId: input.connection.id },
     data: {
@@ -297,13 +437,17 @@ async function runSyncRound(
         : {
             initialSyncCompletedAt: new Date(),
             syncWindowStartAt: new Date(
-              Date.now() - 30 * 86_400_000,
+              Date.now() - EMAIL_SYNC_POLICY.INITIAL_WINDOW_DAYS * 86_400_000,
             ),
           }),
     },
   });
   await db.emailConnection.updateMany({
-    where: { id: input.connection.id },
+    where: {
+      id: input.connection.id,
+      status: "CONNECTED",
+      revision: activeRevision,
+    },
     data: { lastSyncAt: new Date(), lastError: null },
   });
 
