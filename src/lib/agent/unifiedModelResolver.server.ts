@@ -181,11 +181,18 @@ export async function resolveUnifiedRouterConfig(
  * missing, version mismatch, model unsupported, auth expired/disconnected),
  * this throws honestly and NEVER silently downgrades to APP_ORCHESTRATED.
  */
+export type UnifiedExplicitSelection = {
+  connectionId: string;
+  model: string;
+};
+
 export async function resolveUnifiedStepConfig(
   userId: string,
   step: PlannedRouteStep,
   options: {
     conversationId: string;
+    /** Explicit model pick locked onto the unified conversation via the composer model picker. */
+    explicitSelection?: UnifiedExplicitSelection | null;
     /** Explicit diagnostic or legacy opt-out to run Codex via APP_ORCHESTRATED. */
     forceAppOrchestrated?: boolean;
     /** @deprecated Legacy alias; false maps to forceAppOrchestrated. */
@@ -193,40 +200,84 @@ export async function resolveUnifiedStepConfig(
   },
   db: PrismaClient = prisma,
 ): Promise<ResolvedUnifiedStepTarget> {
-  const purpose = agentRoleAssignmentPurpose(step.role);
-  const resolution = await resolveBusinessAIConfig({ userId, purpose }, db);
-  if (resolution.status === "INVALID_ASSIGNMENT") {
-    throw new AIBusinessError(
-      resolution.code,
-      `Model configuration for ${step.role} is unavailable (${resolution.code}). Update it in Settings > Model Configuration.`,
-    );
-  }
-  if (resolution.status !== "RESOLVED") {
-    throw new AIBusinessError(
-      AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
-      `No model configured for ${step.role} or Default Model. Configure one in Settings > Model Configuration.`,
-    );
-  }
+  const connectionSelect = {
+    id: true,
+    status: true,
+    backendKind: true,
+    provider: true,
+    authType: true,
+    credentialRef: true,
+    runtimeProfileRef: true,
+    accountIdentity: true,
+    archivedAt: true,
+  } as const;
 
-  const connection = await db.aIConnection.findFirst({
-    where: { id: resolution.connectionId, userId },
-    select: {
-      id: true,
-      status: true,
-      backendKind: true,
-      provider: true,
-      authType: true,
-      credentialRef: true,
-      runtimeProfileRef: true,
-      accountIdentity: true,
-      archivedAt: true,
-    },
-  });
-  if (!connection || connection.archivedAt) {
-    throw new AIBusinessError(
-      AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
-      `Connection for ${step.role} is unavailable.`,
-    );
+  let selectedConnectionId: string;
+  let selectedModel: string;
+  let selectedProvider: string;
+  let selectedBackendKind: string;
+  let configSource: UnifiedConfigSource;
+  let isManaged = false;
+  let connection: {
+    id: string;
+    status: string;
+    backendKind: string;
+    provider: string;
+    authType: string;
+    credentialRef: string | null;
+    runtimeProfileRef: string | null;
+    accountIdentity: string | null;
+    archivedAt: Date | null;
+  } | null;
+
+  if (options.explicitSelection?.connectionId && options.explicitSelection?.model) {
+    connection = await db.aIConnection.findFirst({
+      where: { id: options.explicitSelection.connectionId, userId },
+      select: connectionSelect,
+    });
+    if (!connection || connection.archivedAt) {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
+        `Selected connection for ${step.role} is unavailable.`,
+      );
+    }
+    selectedConnectionId = connection.id;
+    selectedModel = options.explicitSelection.model;
+    selectedProvider = connection.provider;
+    selectedBackendKind = connection.backendKind;
+    configSource = "explicit";
+  } else {
+    const purpose = agentRoleAssignmentPurpose(step.role);
+    const resolution = await resolveBusinessAIConfig({ userId, purpose }, db);
+    if (resolution.status === "INVALID_ASSIGNMENT") {
+      throw new AIBusinessError(
+        resolution.code,
+        `Model configuration for ${step.role} is unavailable (${resolution.code}). Update it in Settings > Model Configuration.`,
+      );
+    }
+    if (resolution.status !== "RESOLVED") {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
+        `No model configured for ${step.role} or Default Model. Configure one in Settings > Model Configuration.`,
+      );
+    }
+
+    connection = await db.aIConnection.findFirst({
+      where: { id: resolution.connectionId, userId },
+      select: connectionSelect,
+    });
+    if (!connection || connection.archivedAt) {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
+        `Connection for ${step.role} is unavailable.`,
+      );
+    }
+    selectedConnectionId = resolution.connectionId;
+    selectedModel = resolution.model;
+    selectedProvider = resolution.provider;
+    selectedBackendKind = resolution.backendKind;
+    configSource = mapConfigSource(resolution);
+    isManaged = isManagedResolution(resolution);
   }
   const cls = classifyAIConnection(connection);
   if (cls === "INVALID") {
@@ -234,6 +285,9 @@ export async function resolveUnifiedStepConfig(
       AI_BUSINESS_ERROR_CODES.UNSUPPORTED_PROVIDER_RUNTIME_COMBINATION,
       `Connection for ${step.role} has no usable identity.`,
     );
+  }
+  if (cls === "MANAGED") {
+    isManaged = true;
   }
 
   let executionPath: typeof APP_PATH | typeof NATIVE_PATH = APP_PATH;
@@ -259,7 +313,7 @@ export async function resolveUnifiedStepConfig(
     const report = await nativeReadinessReport(
       userId,
       connection.id,
-      resolution.model,
+      selectedModel,
       db,
     );
     if (!report.ok) {
@@ -277,17 +331,17 @@ export async function resolveUnifiedStepConfig(
   if (executionPath === APP_PATH) {
     await checkStreamingTurnReadiness({
       connection,
-      model: resolution.model,
+      model: selectedModel,
       userId,
     });
   }
 
   let managedAiProvenance: ManagedAiProvenanceV1 | undefined;
-  if (isManagedResolution(resolution)) {
+  if (isManaged) {
     const bindInput = {
       userId,
-      connectionId: resolution.connectionId,
-      model: resolution.model,
+      connectionId: selectedConnectionId,
+      model: selectedModel,
       business: "CAREER_DIALOGUE",
       resourceKey: `conversation:${options.conversationId}`,
     };
@@ -307,12 +361,12 @@ export async function resolveUnifiedStepConfig(
   return {
     role: step.role,
     objective: step.objective,
-    connectionId: resolution.connectionId,
-    model: resolution.model,
-    provider: resolution.provider,
-    backendKind: resolution.backendKind,
+    connectionId: selectedConnectionId,
+    model: selectedModel,
+    provider: selectedProvider,
+    backendKind: selectedBackendKind,
     executionPath,
-    configSource: mapConfigSource(resolution),
+    configSource,
     connectionClass: cls,
     managedAiProvenance,
   };
@@ -328,6 +382,7 @@ export async function precheckUnifiedPlanSteps(
   steps: readonly PlannedRouteStep[],
   options: {
     conversationId: string;
+    explicitSelection?: UnifiedExplicitSelection | null;
     forceAppOrchestrated?: boolean;
     preferNative?: boolean;
   },

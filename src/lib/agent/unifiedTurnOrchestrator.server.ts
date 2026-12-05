@@ -286,6 +286,8 @@ export async function unifiedChatResponse(input: {
     executionPath: string;
     context: string | null;
     agentTaskId: string | null;
+    resolvedConnectionId?: string | null;
+    resolvedModel?: string | null;
   };
   request: ConversationRequest;
   operation: "send" | "regenerate" | "approval" | "retry_step" | "reanswer";
@@ -346,6 +348,15 @@ export async function unifiedChatResponse(input: {
     conversationContext.forceAppOrchestrated === true ||
     (conversation.chatMode === "LEGACY_ROLE_BOUND" &&
       conversation.executionPath === APP_PATH);
+  // Honor explicit model picks locked onto a unified conversation via the
+  // composer model picker (AWU-MODEL) instead of falling back to Settings.
+  const explicitSelection =
+    conversation.resolvedConnectionId && conversation.resolvedModel
+      ? {
+          connectionId: conversation.resolvedConnectionId,
+          model: conversation.resolvedModel,
+        }
+      : null;
 
   // --- Operation: retry_step safety check & state load (D05/D06/D07) ---
   let existingRetryTurn: {
@@ -445,7 +456,7 @@ export async function unifiedChatResponse(input: {
       precheckedLayer0Steps = await precheckUnifiedPlanSteps(
         userId,
         layer0.plan.steps,
-        { conversationId, forceAppOrchestrated },
+        { conversationId, explicitSelection, forceAppOrchestrated },
       );
     } catch (error) {
       return NextResponse.json(agentErrorEnvelope(error), { status: 503 });
@@ -555,7 +566,7 @@ export async function unifiedChatResponse(input: {
         lockedSteps = await precheckUnifiedPlanSteps(
           userId,
           plan.steps,
-          { conversationId, forceAppOrchestrated },
+          { conversationId, explicitSelection, forceAppOrchestrated },
         );
       }
 

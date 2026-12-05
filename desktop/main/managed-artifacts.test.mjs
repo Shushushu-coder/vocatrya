@@ -15,13 +15,24 @@ describe("Built artifact hosted secret gate", () => {
       expect(scanManagedSecrets(root).sort()).toEqual(["client.js", "resource.bin", "services/managed-ai/gateway.js"]);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
-  it.each(["SYNTHETIC_MANAGED_GATEWAY_SECRET_M3", "ManagedAiQuotaPeriod", "ManagedAiUsage", "setSubscription", "HostedSchemaMigration"])("detects M3 marker or hosted authority %s in binary artifacts", marker => {
+  it.each(["SYNTHETIC_MANAGED_GATEWAY_SECRET_M3", "ManagedAiQuotaPeriod", "ManagedAiUsage", "validateSubscriptionLocked", "externalSubscriptionRef", "HostedSchemaMigration"])("detects M3 marker or hosted authority %s in binary artifacts", marker => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "m3-artifacts-"));
     try {
       fs.writeFileSync(path.join(root, "shared.js"), "ManagedInvocation ManagedTextResult executionState modelKey public DTO");
       expect(scanManagedSecrets(root)).toEqual([]);
       fs.writeFileSync(path.join(root, "artifact.bin"), Buffer.concat([Buffer.from([0, 255]), Buffer.from(marker), Buffer.from([0])]));
       expect(scanManagedSecrets(root)).toEqual(["artifact.bin"]);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  it("allows third-party imapflow setSubscription helper while still rejecting hosted subscription authority", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "m3-imapflow-"));
+    try {
+      const imapDir = path.join(root, "node_modules", "imapflow", "dist", "cjs", "commands");
+      fs.mkdirSync(imapDir, { recursive: true });
+      fs.writeFileSync(path.join(imapDir, "subscription.js"), "module.exports = { setSubscription: async () => true };");
+      expect(scanManagedSecrets(root)).toEqual([]);
+      fs.writeFileSync(path.join(root, "leaked.js"), "UPDATE Subscription SET externalSubscriptionRef=? WHERE id=?");
+      expect(scanManagedSecrets(root)).toEqual(["leaked.js"]);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
   it("assembly filters temporary files inside standalone directory links before packaging", () => {
