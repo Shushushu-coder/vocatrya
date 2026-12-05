@@ -45,6 +45,7 @@ import {
   AgentListJobNotesSchema,
   AgentListJobsSchema,
   AgentListQuestionsSchema,
+  AgentQueryWorkspaceSqlSchema,
   AgentListRemindersSchema,
   AgentListResumeVariantsSchema,
   AgentListTasksSchema,
@@ -70,6 +71,7 @@ import { buildGetResumeTool } from "@/lib/agent/tools/getResume";
 import { buildListJobsTool } from "@/lib/agent/tools/listJobs";
 import { buildListInterviewsTool } from "@/lib/agent/tools/listInterviews";
 import { buildListQuestionsTool } from "@/lib/agent/tools/listQuestions";
+import { buildQueryWorkspaceSqlTool } from "@/lib/agent/tools/queryWorkspaceSql";
 import { buildSearchPastConversationsTool } from "@/lib/agent/tools/searchPastConversations";
 import { buildTodayPlanReadTool } from "@/lib/agent/tools/todayPlan";
 import { buildReadWebpageTool } from "@/lib/agent/tools/readWebpage";
@@ -137,6 +139,7 @@ const RESULT_MAX_CHARS = 8000;
 export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_jobs",
   "list_questions",
+  "query_workspace_sql",
   "get_job",
   "list_interviews",
   "get_resume",
@@ -204,6 +207,8 @@ const P1P2_AGGREGATE_WRITE_TOOLS = new Set([
 
 /** Caps the allowlist a ticket may carry — must match the desktop-side bound. */
 export const NATIVE_BUSINESS_TOOLS_MAX = 48;
+/** Static bridge surface size before role/integration intersection or slicing. */
+export const NATIVE_BUSINESS_TOOL_COUNT = NATIVE_BUSINESS_TOOLS.size;
 /** Backward-compatible alias for Slice 1 callers. */
 export const NATIVE_BUSINESS_READ_TOOLS_MAX = NATIVE_BUSINESS_TOOLS_MAX;
 
@@ -214,6 +219,7 @@ export function isNativeBusinessWriteTool(name: string): boolean {
 const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   list_jobs: AgentListJobsSchema,
   list_questions: AgentListQuestionsSchema,
+  query_workspace_sql: AgentQueryWorkspaceSqlSchema,
   get_job: AgentGetJobSchema,
   list_interviews: AgentListInterviewsSchema,
   get_resume: AgentGetResumeSchema,
@@ -258,9 +264,15 @@ async function nativeWebpageMessages(
 export function nativeBusinessAllowedTools(
   input: Parameters<typeof effectiveAgentToolNames>[0],
 ): string[] {
-  return effectiveAgentToolNames(input)
-    .filter((name) => NATIVE_BUSINESS_TOOLS.has(name))
-    .slice(0, NATIVE_BUSINESS_TOOLS_MAX);
+  const effective = effectiveAgentToolNames(input).filter((name) => NATIVE_BUSINESS_TOOLS.has(name));
+  // §8.4.2 explicitly belongs to the Codex native MCP bridge surface even
+  // when that bridge ticket is not bound to one of the three evolved in-app
+  // roles; the SQL executor still enforces the same userId/read-only locks.
+  if (!effective.includes("query_workspace_sql")) {
+    const afterQuestions = effective.indexOf("list_questions") + 1;
+    effective.splice(afterQuestions > 0 ? afterQuestions : 0, 0, "query_workspace_sql");
+  }
+  return effective.slice(0, NATIVE_BUSINESS_TOOLS_MAX);
 }
 
 export interface NativeBusinessTicketRecord {
@@ -338,11 +350,12 @@ export function mintNativeBusinessTicket(input: {
     ? input.permissionMode
     : "ask";
 
-  // Defense-in-depth: re-intersect with the effective surface even for the
-  // NULL legacy role. NULL still receives the general registry, but
-  // questions_write is pilot-only by contract and must not leak through it.
+  // Defense-in-depth: re-intersect with the effective bridge surface even
+  // for the NULL legacy role. questions_write stays pilot-only by contract,
+  // while query_workspace_sql is intentionally part of the Codex bridge
+  // surface independent of the three evolved in-app roles.
   const roleCeiling = new Set(
-    effectiveAgentToolNames({
+    nativeBusinessAllowedTools({
       agentRole,
       freshNativeFull,
       notionTools: NOTION_ALL_TOOL_NAMES,
@@ -436,6 +449,8 @@ function findReadToolExecutor(
       return buildListJobsTool(record.userId) as unknown as ExecutableTool;
     case "list_questions":
       return buildListQuestionsTool(record.userId) as unknown as ExecutableTool;
+    case "query_workspace_sql":
+      return buildQueryWorkspaceSqlTool(record.userId, { db: db ?? prisma }) as unknown as ExecutableTool;
     case "get_job":
       return buildGetJobTool(record.userId, record.pageJobId ?? undefined) as unknown as ExecutableTool;
     case "list_interviews":

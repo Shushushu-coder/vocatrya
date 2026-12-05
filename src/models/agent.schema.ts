@@ -698,6 +698,21 @@ export const AgentListQuestionsSchema = z.object({
 
 export type AgentListQuestionsInput = z.infer<typeof AgentListQuestionsSchema>;
 
+// query_workspace_sql takes exactly one flat SQL string. Ownership is bound
+// server-side; userId, raw table names, bind parameters, multiple statements,
+// writes and DDL are rejected by the workspace SQL validator before SQLite.
+export const AgentQueryWorkspaceSqlSchema = z.object({
+  sql: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe(
+      "One read-only SELECT or WITH ... SELECT query over only these virtual views: v_active_jobs, v_interviews, v_questions, v_tasks, v_resumes. Do not use raw table names, userId, semicolons, comments, bind parameters, PRAGMA, ATTACH, writes, or DDL. Results are limited to 50 rows and 16KB.",
+    ),
+});
+
+export type AgentQueryWorkspaceSqlInput = z.infer<typeof AgentQueryWorkspaceSqlSchema>;
+
 const questionAnswerField = z
   .string()
   .max(APP_CONSTANTS.MAX_QUESTION_ANSWER_LENGTH)

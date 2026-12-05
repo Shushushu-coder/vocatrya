@@ -14,6 +14,7 @@ import type { AgentNativeToolPartData } from "@/models/agent.model";
 export const NATIVE_TOOL_LABEL_KEYS: Record<string, string> = {
   list_jobs: "nativeSession.tool.listJobs",
   list_questions: "nativeSession.tool.listQuestions",
+  query_workspace_sql: "nativeSession.tool.queryWorkspaceSql",
   questions_write: "nativeSession.tool.questionsWrite",
   get_job: "nativeSession.tool.getJob",
   get_resume: "nativeSession.tool.getResume",

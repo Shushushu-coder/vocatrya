@@ -26,6 +26,10 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
   const names = ["add_job", "update_job", "update_application_status", "list_jobs", "list_questions",
+    // §8.4.2 is an evolved-role/Codex-bridge read primitive. The NULL legacy
+    // general-assistant surface must not inherit it merely because NULL
+    // historically skips role filtering.
+    ...(role ? ["query_workspace_sql"] : []),
     // questions_write is pilot-only by contract. In particular the NULL
     // legacy general-assistant surface must not inherit it merely because
     // NULL historically skips role filtering.
