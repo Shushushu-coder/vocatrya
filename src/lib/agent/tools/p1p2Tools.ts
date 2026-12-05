@@ -2,6 +2,7 @@ import "server-only";
 import { tool, type ToolSet } from "ai";
 import type { z } from "zod";
 import prisma from "@/lib/db";
+import { runWithResumeArtifactCleanupAfterCommit } from "@/lib/career/resumeVariantService";
 import { checkpointConversationTool, type ConversationRequest } from "../conversationRequest";
 import { AGENT_TOOL_DESCRIPTIONS } from "../prompt";
 import {
@@ -62,7 +63,17 @@ function writeTool<Schema extends z.ZodType>(args: {
     execute: async (raw, { toolCallId }) => {
       const run = (db?: AgentBusinessDb) => args.execute({ userId: args.userId, rawInput: (raw ?? {}) as RawInput, pageJobId: args.pageJobId, db });
       if (args.request) {
-        return checkpointConversationTool(args.request, { toolName: args.name, toolCallId, input: raw }, async tx => run(tx));
+        const invokeCheckpoint = () =>
+          checkpointConversationTool(args.request!, { toolName: args.name, toolCallId, input: raw }, async tx => run(tx));
+        const result = args.name === "resume_variant_write"
+          ? await runWithResumeArtifactCleanupAfterCommit(invokeCheckpoint)
+          : await invokeCheckpoint();
+        // Post-commit scheduler sync: never run inside the SQLite tx lock.
+        if (args.name === "automation_write" && (result as { saved?: unknown } | null)?.saved === true) {
+          const { syncSchedulerState } = await import("@/lib/scheduler");
+          await syncSchedulerState().catch(() => undefined);
+        }
+        return result;
       }
       return run(prisma as AgentBusinessDb);
     },

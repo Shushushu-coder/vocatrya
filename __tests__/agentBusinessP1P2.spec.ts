@@ -263,4 +263,157 @@ describe("P2 resume variant management", () => {
       expect(JSON.stringify(detailed.variant)).toContain("Built a SQLite-first job tracker");
     }
   });
+
+  it("edits DRAFT expressions and header inside an outer Prisma transaction without nested $transaction failure", async () => {
+    await activateFullFresh();
+    // Mirror checkpointConversationTool: the write executor receives a Prisma
+    // TransactionClient (which has no $transaction method) rather than the
+    // top-level PrismaClient.
+    const created = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "create", name: "Tx Variant" },
+      }),
+    );
+    expect(created).toMatchObject({ status: "ok", saved: true, draftCreated: true });
+    const variantId = (created as { variantId: string }).variantId;
+    const versionId = (created as { versionId: string }).versionId;
+
+    const section = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "create_section", versionId, title: "Experience", systemKind: "EXPERIENCE" },
+      }),
+    );
+    expect(section).toMatchObject({ status: "ok", saved: true });
+    const sectionId = (section as { sectionId: string }).sectionId;
+
+    const item = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "create_item", sectionId, itemKind: "PROJECT" },
+      }),
+    );
+    expect(item).toMatchObject({ status: "ok", saved: true });
+    const itemId = (item as { itemId: string }).itemId;
+
+    const expr = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "create_expression", itemId, kind: "BULLET", content: "Original bullet" },
+      }),
+    );
+    expect(expr).toMatchObject({ status: "ok", saved: true });
+    const expressionId = (expr as { expressionId: string }).expressionId;
+
+    const updatedExpr = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "update_expression", expressionId, content: "Updated bullet inside tx" },
+      }),
+    );
+    expect(updatedExpr).toMatchObject({ status: "ok", saved: true, expressionId });
+
+    const updatedHeader = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "update_header", versionId, fullName: "Alice Lin", headline: "Backend Engineer" },
+      }),
+    );
+    expect(updatedHeader).toMatchObject({ status: "ok", saved: true, versionId });
+
+    const storedExpr = await prisma.resumeExpression.findUniqueOrThrow({ where: { id: expressionId } });
+    expect(storedExpr.content).toBe("Updated bullet inside tx");
+
+    // FROZEN version must still refuse expression edits inside a transaction.
+    await prisma.resumeVariantVersion.update({
+      where: { id: versionId },
+      data: { status: "FROZEN", frozenAt: new Date() },
+    });
+    const frozenRefusal = await prisma.$transaction(async (tx) =>
+      executeResumeVariantWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "update_expression", expressionId, content: "Should fail on frozen" },
+      }),
+    );
+    expect(frozenRefusal).toMatchObject({ status: "failed", saved: false });
+    expect((await prisma.resumeExpression.findUniqueOrThrow({ where: { id: expressionId } })).content).toBe(
+      "Updated bullet inside tx",
+    );
+  });
+
+  it("updates and toggles an existing automation inside an outer SQLite transaction without self-deadlocking", async () => {
+    const profile = await prisma.profile.create({ data: { userId } });
+    const legacyResume = await prisma.resume.create({
+      data: { profileId: profile.id, title: "Legacy CV" },
+    });
+    const automation = await prisma.automation.create({
+      data: {
+        userId,
+        name: "Initial Automation",
+        jobBoard: "lagou",
+        keywords: "backend",
+        location: "Shanghai",
+        resumeId: legacyResume.id,
+        matchThreshold: 80,
+        scheduleHour: 9,
+        status: "active",
+      },
+    });
+
+    // Previously this called syncSchedulerState() -> reapStaleRuns() on the
+    // top-level db client while holding the SQLite tx write lock, causing a
+    // self-deadlock until timeout/cancellation.
+    const updated = await prisma.$transaction(async (tx) =>
+      executeAutomationWrite({
+        userId,
+        db: tx,
+        rawInput: {
+          action: "save",
+          automationId: automation.id,
+          name: "Updated Automation",
+          keywords: "backend,platform",
+          location: "Suzhou",
+          matchThreshold: 85,
+          scheduleHour: 10,
+        },
+      }),
+    );
+    expect(updated).toMatchObject({ status: "ok", action: "update", saved: true, automationId: automation.id });
+
+    const paused = await prisma.$transaction(async (tx) =>
+      executeAutomationWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "toggle", automationId: automation.id, active: false },
+      }),
+    );
+    expect(paused).toMatchObject({ status: "ok", action: "toggle", saved: true, automationStatus: "paused" });
+
+    const resumed = await prisma.$transaction(async (tx) =>
+      executeAutomationWrite({
+        userId,
+        db: tx,
+        rawInput: { action: "toggle", automationId: automation.id, active: true },
+      }),
+    );
+    expect(resumed).toMatchObject({ status: "ok", action: "toggle", saved: true, automationStatus: "active" });
+
+    const stored = await prisma.automation.findUniqueOrThrow({ where: { id: automation.id } });
+    expect(stored).toMatchObject({
+      name: "Updated Automation",
+      keywords: "backend,platform",
+      location: "Suzhou",
+      matchThreshold: 85,
+      scheduleHour: 10,
+      status: "active",
+    });
+  });
 });
