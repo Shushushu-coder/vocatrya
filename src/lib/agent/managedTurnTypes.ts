@@ -14,6 +14,7 @@ import type { ConversationRequest } from "./conversationRequest";
 import type { PermissionMode } from "./preferences";
 import type { TurnPrefixMetrics } from "./turnMetrics";
 import type { UnifiedMessageMetadata } from "./unifiedChatTypes";
+import type { TurnExecutionPlan } from "./turnExecutionPlan";
 
 export const AGENT_PROTOCOL_ERROR_CODES = {
   TOOL_NOT_ALLOWED: AI_BUSINESS_ERROR_CODES.AGENT_TOOL_NOT_ALLOWED,
@@ -92,6 +93,8 @@ export type NativeAgentTurnInput = {
   messageMetadata?: UnifiedMessageMetadata;
   pastConversationsSearchEnabled?: boolean;
   longTermMemoryEnabled?: boolean;
+  /** D10 precompiled execution plan for this single step/turn. */
+  executionPlan?: Readonly<TurnExecutionPlan>;
   /** Injected for tests; production uses the default clients. */
   deps?: NativeTurnDeps;
 };

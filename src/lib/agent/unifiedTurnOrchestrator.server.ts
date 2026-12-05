@@ -68,7 +68,7 @@ import {
   executeNativeTurn,
   NATIVE_PATH,
 } from "./nativeSession.server";
-import { nativeBusinessAllowedTools } from "./nativeBusinessMcp.server";
+import { resolveTurnExecutionPlan } from "./turnExecutionPlan";
 import {
   AGENT_NATIVE_SEARCH_PART_TYPE,
   AGENT_NATIVE_TOOL_PART_TYPE,
@@ -78,7 +78,11 @@ import {
   type AgentNativeToolPartData,
 } from "@/models/agent.model";
 import { agentImagePlaceholder, agentMediaPlaceholder } from "./agentImages";
-import { agentErrorEnvelope, formatAgentStreamError } from "./errors";
+import {
+  agentErrorEnvelope,
+  formatAgentStreamError,
+  turnKeyForConversationRequest,
+} from "./errors";
 import type { TaskSessionContext } from "./task/agentTaskBootstrap";
 import { scheduleTaskHandoff } from "./task/agentTaskHandoffTrigger";
 import {
@@ -440,12 +444,18 @@ export async function unifiedChatResponse(input: {
   });
 
   // Pre-resolve Router config BEFORE opening the stream if Layer 1 will run (D07 fail-fast).
+  const turnCorrelationContext = {
+    conversationId,
+    requestId: request.requestId,
+    turnKey: turnKeyForConversationRequest(request),
+    executionPath: "APP_ORCHESTRATED",
+  };
   let routerTarget: Awaited<ReturnType<typeof resolveUnifiedRouterConfig>> | null = null;
   if (!layer0.hit) {
     try {
       routerTarget = await resolveUnifiedRouterConfig(userId);
     } catch (error) {
-      return NextResponse.json(agentErrorEnvelope(error), { status: 503 });
+      return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
     }
   }
 
@@ -459,7 +469,7 @@ export async function unifiedChatResponse(input: {
         { conversationId, explicitSelection, forceAppOrchestrated },
       );
     } catch (error) {
-      return NextResponse.json(agentErrorEnvelope(error), { status: 503 });
+      return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
     }
   }
 
@@ -717,6 +727,21 @@ export async function unifiedChatResponse(input: {
             : {}),
         };
 
+        const executionPlan = resolveTurnExecutionPlan({
+          executionPath: step.executionPath,
+          freshNativeFull,
+          canonicalJobs,
+          agentRole: step.role,
+          permissionMode,
+          notionTools,
+          feishuTools,
+          taskExtraTools: taskSession?.extraTools,
+          unified: true,
+          forceTodayPlanSuggestOnly: isStep2,
+          pastConversationsSearchEnabled,
+          longTermMemoryEnabled,
+        });
+
         try {
           if (step.executionPath === NATIVE_PATH) {
             // --- Native Codex Step (D08-Q2 per-role binding) ---
@@ -750,15 +775,7 @@ export async function unifiedChatResponse(input: {
               ? `${syncPrefix}\n\n[CURRENT USER REQUEST]\n${userText}`
               : userText;
 
-            const allowedBusinessTools = nativeBusinessAllowedTools({
-              agentRole: step.role,
-              freshNativeFull,
-              notionTools,
-              feishuTools,
-              taskExtraTools: taskSession?.extraTools,
-              unified: true,
-              pastConversationsSearchEnabled,
-            });
+            const allowedBusinessTools = executionPlan.allowedToolNames;
             const turnKey = userMessageId ?? request.requestId;
             const instructions =
               buildAgentChatSystemPrompt(locale, {
@@ -812,7 +829,9 @@ export async function unifiedChatResponse(input: {
               canonicalJobs,
               pageJobId: pageContext?.jobId ?? null,
               pageResumeId: pageContext?.resumeId ?? null,
-              taskExtraTools: taskSession?.extraTools,
+              taskExtraTools: executionPlan.taskExtraTools,
+              pastConversationsSearchEnabled: executionPlan.memoryFlags.pastConversationsSearchEnabled,
+              longTermMemoryEnabled: executionPlan.memoryFlags.longTermMemoryEnabled,
               roleKey: step.role,
               unified: true,
               stepId,
@@ -1069,8 +1088,9 @@ export async function unifiedChatResponse(input: {
               unified: true,
               forceTodayPlanSuggestOnly: isStep2,
               messageMetadata: stepMetadata,
-              pastConversationsSearchEnabled,
-              longTermMemoryEnabled,
+              pastConversationsSearchEnabled: executionPlan.memoryFlags.pastConversationsSearchEnabled,
+              longTermMemoryEnabled: executionPlan.memoryFlags.longTermMemoryEnabled,
+              executionPlan,
             });
 
             stepContextSize = result.contextSize;
@@ -1212,6 +1232,10 @@ export async function unifiedChatResponse(input: {
               message: formatAgentStreamError(stepError, {
                 provider: step.provider,
                 model: step.model,
+                conversationId,
+                requestId: request.requestId,
+                turnKey: userMessageId ?? request.requestId,
+                executionPath: step.executionPath,
               }),
             });
             break;
@@ -1226,7 +1250,7 @@ export async function unifiedChatResponse(input: {
       if (!turnSignal.aborted && !(error instanceof Error && error.name === "AbortError")) {
         turnFailed = true;
       }
-      return formatAgentStreamError(error);
+      return formatAgentStreamError(error, turnCorrelationContext);
     },
     onFinish: async ({ messages: finalMessages, isAborted }) => {
       const stopped = isAborted || turnSignal.aborted;

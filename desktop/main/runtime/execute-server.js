@@ -174,10 +174,13 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
 
       if (pathname === NATIVE_STREAM_PATH) {
         const session = payload.nativeSession;
-        const allowed = ["conversationId", "threadId", "runtimeVersion", "runtimeProfileRef", "configHash"];
+        const allowed = ["conversationId", "requestId", "turnKey", "executionPath", "threadId", "runtimeVersion", "runtimeProfileRef", "configHash"];
         const valid = session && typeof session === "object" && !Array.isArray(session) &&
           Object.keys(session).every(key => allowed.includes(key)) &&
           typeof session.conversationId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(session.conversationId) &&
+          (session.requestId === undefined || (typeof session.requestId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(session.requestId))) &&
+          (session.turnKey === undefined || (typeof session.turnKey === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(session.turnKey))) &&
+          (session.executionPath === undefined || session.executionPath === "NATIVE_CODEX_V1") &&
           (session.threadId === null || (typeof session.threadId === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(session.threadId))) &&
           ["runtimeVersion", "runtimeProfileRef", "configHash"].every(key => session[key] === undefined || (typeof session[key] === "string" && session[key].length <= 256));
         // Slice-1 business bridge descriptor: shape-checked here; the runtime
@@ -207,8 +210,37 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
         res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
         const write = event => { if (!res.destroyed) res.write(JSON.stringify(event) + "\n"); };
         const result = await service.executeNativeSession({ ticket, connectionId, model, prompt, instructions: payload.instructions,
-          nativeSession: session, nativeBusinessMcp: mcp, images, timeoutMs, signal: controller.signal, onEvent: event => { if (event.type !== "error") write(event); },
+          nativeSession: session,
+          correlation: {
+            conversationId: session.conversationId,
+            requestId: session.requestId,
+            turnKey: session.turnKey,
+            executionPath: session.executionPath || "NATIVE_CODEX_V1",
+          },
+          nativeBusinessMcp: mcp, images, timeoutMs, signal: controller.signal, onEvent: event => { if (event.type !== "error") write(event); },
         });
+        if (!result.ok) {
+          const errorCategory =
+            result.code === "NATIVE_CANCELLED"
+              ? "USER_ABORTED"
+              : (result.code === "AI_EXECUTION_TIMEOUT" ||
+                  result.code === "GATEWAY_TIMEOUT" ||
+                  result.code === "GATEWAY_NETWORK" ||
+                  result.code === "GATEWAY_RESPONSE" ||
+                  result.code === "BACKEND_UNAVAILABLE" ||
+                  result.code === "NATIVE_PROCESS_EXIT" ||
+                  result.code === "NATIVE_STREAM_BROKEN")
+                ? "TRANSIENT_UPSTREAM"
+                : "AUTH_QUOTA_CONFIG";
+          console.error("[execute-server] native_turn_failed", JSON.stringify({
+            code: result.code,
+            conversationId: session.conversationId,
+            requestId: session.requestId,
+            turnKey: session.turnKey,
+            executionPath: session.executionPath || "NATIVE_CODEX_V1",
+            errorCategory,
+          }));
+        }
         write(result.ok ? { type: "completed", text: result.text } : { type: "error", code: result.code });
         if (!res.destroyed) res.end();
         return;

@@ -157,12 +157,12 @@ test('tampered or extra mcp_servers keys fail the config self-check',()=>{
   }
 });
 
-test('Slice-2 allowlist supports up to 24 tools including write tools while still rejecting >24 or non-allowlisted tools',()=>{
+test('Slice-2 allowlist supports up to 48 tools including write tools while still rejecting >48 or non-allowlisted tools',()=>{
   const twentyTools=['list_jobs','get_job','get_resume','today_plan_read','add_job','today_plan','review_resume','match_job','notion_search','notion_read','notion_create_page','notion_append_content','notion_update_record','notion_update_content','notion_delete_pages','feishu_search_docs','feishu_read_doc','feishu_create_doc','feishu_append_content','feishu_update_content'];
   const sanitized=sanitizeNativeMcpConfig({url:MCP.url,bearerTokenEnvVar:NATIVE_MCP_TOKEN_ENV,token:'nbt_slice2',allowedTools:twentyTools});
   assert.ok(sanitized);
   assert.equal(sanitized.allowedTools.length,20);
-  const twentyFive=Array.from({length:25},(_,i)=>`tool_${i}`);
+  const twentyFive=Array.from({length:49},(_,i)=>`tool_${i}`);
   assert.equal(sanitizeNativeMcpConfig({url:MCP.url,bearerTokenEnvVar:NATIVE_MCP_TOKEN_ENV,token:'nbt_over',allowedTools:twentyFive}),null);
 
   const writeMcp={url:MCP.url,envVar:NATIVE_MCP_TOKEN_ENV,token:'nbt_w',allowedTools:['list_jobs','add_job','today_plan']};

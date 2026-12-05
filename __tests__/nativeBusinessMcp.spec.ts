@@ -1136,12 +1136,12 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
     const fullCreateReceipt = JSON.parse(fullCreate.ok ? fullCreate.content[0].text : '{}');
     expect(fullCreateReceipt).toMatchObject({
       saved: false,
-      status: 'queued',
-      code: 'QUEUED',
+      status: 'approval_required',
+      code: 'APPROVAL_REQUIRED',
       tool: NOTION_TOOL.createPage,
     });
-    expect(typeof fullCreateReceipt.taskId).toBe('string');
-    expect(kickRunner).toHaveBeenCalledTimes(1);
+    expect(typeof fullCreateReceipt.proposalId).toBe('string');
+    expect(kickRunner).not.toHaveBeenCalled();
 
     const fullDelete = await executeNativeBusinessToolCall({
       record: ticketFull,

@@ -547,6 +547,8 @@ export async function* executeNativeTurn(input: {
   pageJobId?: string | null;
   pageResumeId?: string | null;
   taskExtraTools?: readonly string[] | null;
+  pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
   /** D08 unified per-role native binding support. */
   roleKey?: string;
   unified?: boolean;
@@ -594,6 +596,8 @@ export async function* executeNativeTurn(input: {
     pageJobId: input.pageJobId,
     pageResumeId: input.pageResumeId,
     taskExtraTools: input.taskExtraTools,
+    pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
+    longTermMemoryEnabled: input.longTermMemoryEnabled,
     stepId: input.stepId,
     unified,
     forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
@@ -605,7 +609,7 @@ export async function* executeNativeTurn(input: {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ ticket: ticket.ticket, connectionId, model, prompt, instructions, permissionScope: "NATIVE_SESSION_V1",
         ...(input.images?.length ? { images: input.images } : {}),
-        nativeSession: { conversationId: request.conversationId, threadId: binding?.threadId ?? null,
+        nativeSession: { conversationId: request.conversationId, requestId: request.requestId, turnKey: input.turnKey ?? request.requestId, executionPath: NATIVE_PATH, threadId: binding?.threadId ?? null,
           ...(binding ? { runtimeVersion: binding.runtimeVersion, runtimeProfileRef: binding.runtimeProfileRef, configHash: binding.configHash } : {}) },
         nativeBusinessMcp: {
           url: `${origin}/api/internal/native-business-mcp`,

@@ -74,7 +74,9 @@ import { buildAgentTools } from "@/lib/agent/tools";
 import { measureTurnPrefix, type TurnPrefixMetrics } from "@/lib/agent/turnMetrics";
 import {
   agentErrorEnvelope,
+  agentTurnCorrelationFields,
   formatAgentStreamError,
+  turnKeyForConversationRequest,
 } from "@/lib/agent/errors";
 import { getUserSettings } from "@/actions/userSettings.actions";
 import {
@@ -276,9 +278,20 @@ async function accountChatResponse({
       archivedAt: true,
     },
   });
+  const turnKey = turnKeyForConversationRequest(request);
+  const correlation = agentTurnCorrelationFields({
+    conversationId,
+    requestId: request.requestId,
+    turnKey,
+    executionPath: "APP_ORCHESTRATED",
+  });
   const errorContext = {
     provider: connection?.provider ?? "account runtime",
     model: lock.model ?? undefined,
+    conversationId,
+    requestId: request.requestId,
+    turnKey,
+    executionPath: "APP_ORCHESTRATED",
   };
   const deny = (error: unknown) =>
     NextResponse.json(agentErrorEnvelope(error, errorContext), { status: 503 });
@@ -358,6 +371,7 @@ async function accountChatResponse({
   });
   if (!prepared.ok) {
     logTurn({
+      ...correlation,
       ...routeFields,
       provider: managed ? "managed:VOCATRYA" : `account:${connection.provider}`,
       backendKind: connection.backendKind,
@@ -530,6 +544,7 @@ async function accountChatResponse({
       const { tool, state, outcome } = outcomeOf(responseMessage);
       runInSpan(turnSpan, () =>
         logTurn({
+          ...correlation,
           ...routeFields,
           provider: managed ? "managed:VOCATRYA" : `account:${connection.provider}`,
           backendKind: connection.backendKind,
@@ -901,7 +916,21 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       { status: 503 },
     );
   }
-  const errorContext = { provider, model: modelName };
+  const turnKey = turnKeyForConversationRequest(request);
+  const correlation = agentTurnCorrelationFields({
+    conversationId,
+    requestId: request.requestId,
+    turnKey,
+    executionPath: "APP_ORCHESTRATED",
+  });
+  const errorContext = {
+    provider,
+    model: modelName,
+    conversationId,
+    requestId: request.requestId,
+    turnKey,
+    executionPath: "APP_ORCHESTRATED",
+  };
 
   let model;
   try {
@@ -1214,6 +1243,7 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
     onFinish: async ({ messages: finalMessages, responseMessage, isAborted }) => {
       const { tool, state, outcome } = outcomeOf(responseMessage);
       const fields = {
+        ...correlation,
         provider,
         model: modelName,
         tool,

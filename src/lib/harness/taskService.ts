@@ -40,6 +40,8 @@ export type HarnessClaim = {
   /** Set by claimNextHarnessTask — the dispatcher reads it to pick the
    *  executor; absent on direct claimHarnessTask calls. */
   kind?: string;
+  /** Stable requestKey from HarnessTask for cross-process correlation logs. */
+  requestKey?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -292,7 +294,7 @@ export async function claimNextHarnessTask(
     },
     orderBy: { createdAt: "asc" },
     take: 5,
-    select: { id: true, claimEpoch: true, kind: true },
+    select: { id: true, claimEpoch: true, kind: true, requestKey: true },
   });
   for (const candidate of candidates) {
     const claim = await claimHarnessTask(db, {
@@ -301,7 +303,13 @@ export async function claimNextHarnessTask(
       leaseMs: input.leaseMs,
       now,
     });
-    if (claim) return { ...claim, kind: candidate.kind };
+    if (claim) {
+      return {
+        ...claim,
+        kind: candidate.kind,
+        requestKey: candidate.requestKey,
+      };
+    }
   }
   return null;
 }
