@@ -36,12 +36,28 @@ export type OutlookCredentialBundle = {
   clientId: string;
 };
 
+/**
+ * Google OAuth token envelope. Same contract as the Microsoft bundle — the
+ * desktop client id is public application metadata and the tokens never
+ * exist outside this sealed bundle.
+ */
+export type GoogleCredentialBundle = {
+  v: 1;
+  kind: "GOOGLE_OAUTH";
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  scope?: string;
+  clientId: string;
+};
+
 export type EmailCredentialBundle =
   | NeteaseCredentialBundle
-  | OutlookCredentialBundle;
+  | OutlookCredentialBundle
+  | GoogleCredentialBundle;
 
-/** In-flight Microsoft OAuth flow, sealed between authorize redirect and callback. */
-export type OutlookPendingFlow = {
+/** In-flight OAuth flow, sealed between authorize redirect and callback. */
+export type OAuthPendingFlow = {
   v: 1;
   state: string;
   codeVerifier: string;
@@ -49,6 +65,9 @@ export type OutlookPendingFlow = {
   clientId: string;
   expiresAt: number;
 };
+
+/** Backwards-compatible alias from the S2 module layout. */
+export type OutlookPendingFlow = OAuthPendingFlow;
 
 type SealedRow = {
   encryptedCredential: string | null;
@@ -112,7 +131,7 @@ export async function loadCredential(
       return bundle;
     }
     if (
-      bundle.kind === "MICROSOFT_OAUTH" &&
+      (bundle.kind === "MICROSOFT_OAUTH" || bundle.kind === "GOOGLE_OAUTH") &&
       typeof bundle.accessToken === "string" &&
       typeof bundle.clientId === "string"
     ) {
@@ -124,28 +143,31 @@ export async function loadCredential(
   }
 }
 
-export async function sealOutlookPendingFlow(
-  flow: OutlookPendingFlow,
+export async function sealOAuthPendingFlow(
+  flow: OAuthPendingFlow,
 ): Promise<{ pendingCipher: string; pendingIv: string }> {
   const sealed = await sealEmailSecret(JSON.stringify(flow));
   return { pendingCipher: sealed.encryptedKey, pendingIv: sealed.iv };
 }
+
+/** Backwards-compatible alias from the S2 module layout. */
+export const sealOutlookPendingFlow = sealOAuthPendingFlow;
 
 /**
  * Unseal an in-flight OAuth flow. An unreadable pending flow is treated as
  * absent: the connection was never established on this install and the user
  * can simply restart authorization. Token bundles use the stricter loader above.
  */
-export async function loadOutlookPendingFlow(
+export async function loadOAuthPendingFlow(
   row: PendingRow,
-): Promise<OutlookPendingFlow | null> {
+): Promise<OAuthPendingFlow | null> {
   if (!row.pendingCipher || !row.pendingIv) return null;
   try {
     const plaintext = await resolveApiKeySecret({
       encryptedKey: row.pendingCipher,
       iv: row.pendingIv,
     });
-    const flow = JSON.parse(plaintext) as OutlookPendingFlow;
+    const flow = JSON.parse(plaintext) as OAuthPendingFlow;
     if (
       flow?.v !== 1 ||
       typeof flow.state !== "string" ||
@@ -161,3 +183,6 @@ export async function loadOutlookPendingFlow(
     return null;
   }
 }
+
+/** Backwards-compatible alias from the S2 module layout. */
+export const loadOutlookPendingFlow = loadOAuthPendingFlow;

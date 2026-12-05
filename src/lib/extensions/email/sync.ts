@@ -10,6 +10,11 @@ import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
 import { extractRecruitmentFacts, isRecruitmentCandidate } from "./classify";
+import {
+  fetchGmailMessages,
+  resolveGmailAccessTokenDetailed,
+  type GmailCursor,
+} from "./gmail";
 import { matchExtraction } from "./match";
 import { fetchNeteaseMessages, type NeteaseCursor } from "./neteaseImap";
 import {
@@ -85,6 +90,33 @@ function parseOutlookCursor(raw: string | null | undefined): OutlookCursor | nul
   }
 }
 
+function parseGmailCursor(raw: string | null | undefined): GmailCursor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as GmailCursor;
+    if (parsed?.kind === "history" && typeof parsed.startHistoryId === "string") {
+      return parsed;
+    }
+    if (
+      parsed?.kind === "fullList" &&
+      typeof parsed.anchorHistoryId === "string" &&
+      (typeof parsed.pageToken === "string" || parsed.pageToken === null)
+    ) {
+      return parsed;
+    }
+    if (
+      parsed?.kind === "historyList" &&
+      typeof parsed.startHistoryId === "string" &&
+      typeof parsed.pageToken === "string"
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function internetMessageIdHash(value: string | null | undefined): string | null {
   if (!value) return null;
   return createHash("sha256").update(value).digest("hex");
@@ -126,7 +158,11 @@ export async function syncEmailConnection(input: {
   if (connection.status !== "CONNECTED") {
     throw new EmailError(EMAIL_ERROR.NOT_CONNECTED);
   }
-  if (connection.provider !== "NETEASE" && connection.provider !== "OUTLOOK") {
+  if (
+    connection.provider !== "NETEASE" &&
+    connection.provider !== "OUTLOOK" &&
+    connection.provider !== "GMAIL"
+  ) {
     throw new EmailError(EMAIL_ERROR.PROVIDER_NOT_IMPLEMENTED);
   }
   if (inflightSyncs.has(connection.id)) {
@@ -212,6 +248,16 @@ async function runSyncRound(
       result = await fetchOutlookMessages({
         accessToken: resolved.accessToken,
         cursor: parseOutlookCursor(state?.cursorJson),
+      });
+    } else if (input.connection.provider === "GMAIL") {
+      const resolved = await resolveGmailAccessTokenDetailed({
+        connection: input.connection,
+        db,
+      });
+      connectionRevision = resolved.revision;
+      result = await fetchGmailMessages({
+        accessToken: resolved.accessToken,
+        cursor: parseGmailCursor(state?.cursorJson),
       });
     } else {
       const bundle = await loadCredential(input.connection);

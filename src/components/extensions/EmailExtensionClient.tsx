@@ -18,14 +18,21 @@ import {
   disconnectEmailConnectionAction,
   dismissEmailIntakeProposalAction,
   getEmailExtensionStateAction,
+  startGmailConnectAction,
   startOutlookConnectAction,
   syncEmailConnectionAction,
 } from "@/actions/emailExtension.actions";
 
 type Copy = Record<string, string>;
 
-function errorKey(code: string | undefined, t: Copy): string {
+function errorKey(code: string | undefined, t: Copy, provider?: string): string {
   if (!code) return t["error.generic"];
+  // Provider-specific overrides (error.gmail.* / error.outlook.*) win over the
+  // shared copy so e.g. a reauth hint names the right provider.
+  if (provider) {
+    const providerKey = `error.${provider.toLowerCase()}.${code}`;
+    if (t[providerKey]) return t[providerKey];
+  }
   const key = `error.${code}`;
   return t[key] ?? t["error.generic"];
 }
@@ -37,7 +44,8 @@ export function EmailExtensionClient() {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
+  const [outlookAuthUrl, setOutlookAuthUrl] = useState<string | null>(null);
+  const [gmailAuthUrl, setGmailAuthUrl] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [authCode, setAuthCode] = useState("");
   const [matchChoice, setMatchChoice] = useState<Record<string, string>>({});
@@ -55,8 +63,13 @@ export function EmailExtensionClient() {
     state?.connections.some(
       (connection) => connection.provider === "OUTLOOK" && connection.oauthPending,
     ) ?? false;
+  const gmailConnecting =
+    state?.connections.some(
+      (connection) => connection.provider === "GMAIL" && connection.oauthPending,
+    ) ?? false;
+  const oauthConnecting = outlookConnecting || gmailConnecting;
 
-  // Microsoft consent opens in the system browser while this desktop page
+  // Provider consent opens in the system browser while this desktop page
   // stays open. Refresh on return focus, and poll while a first-connect flow
   // is pending so success/failure appears without a manual reload.
   useEffect(() => {
@@ -64,12 +77,12 @@ export function EmailExtensionClient() {
       void refresh();
     };
     window.addEventListener("focus", onFocus);
-    const timer = outlookConnecting ? window.setInterval(onFocus, 2000) : undefined;
+    const timer = oauthConnecting ? window.setInterval(onFocus, 2000) : undefined;
     return () => {
       window.removeEventListener("focus", onFocus);
       if (timer !== undefined) window.clearInterval(timer);
     };
-  }, [refresh, outlookConnecting]);
+  }, [refresh, oauthConnecting]);
 
   const connect = async () => {
     setBusy("connect");
@@ -92,12 +105,12 @@ export function EmailExtensionClient() {
     try {
       const result = await startOutlookConnectAction();
       if (!result.success) {
-        setActionError(errorKey(result.code, t));
+        setActionError(errorKey(result.code, t, "OUTLOOK"));
         return;
       }
       // Keep a clickable fallback: browsers may block a popup opened after
       // the async server-action round trip.
-      setAuthorizationUrl(result.data.authorizationUrl);
+      setOutlookAuthUrl(result.data.authorizationUrl);
       await refresh();
       window.open(result.data.authorizationUrl, "_blank", "noopener,noreferrer");
     } finally {
@@ -105,21 +118,40 @@ export function EmailExtensionClient() {
     }
   };
 
-  const disconnect = async (connectionId: string) => {
+  const connectGmail = async () => {
+    setBusy("gmail-connect");
+    setActionError(null);
+    setSyncNotice(null);
+    try {
+      const result = await startGmailConnectAction();
+      if (!result.success) {
+        setActionError(errorKey(result.code, t, "GMAIL"));
+        return;
+      }
+      setGmailAuthUrl(result.data.authorizationUrl);
+      await refresh();
+      window.open(result.data.authorizationUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async (connectionId: string, provider: string) => {
     setBusy(`disconnect:${connectionId}`);
     setActionError(null);
     try {
       const result = await disconnectEmailConnectionAction({ connectionId });
       if (result.success) {
         setState(result.data);
-        setAuthorizationUrl(null);
-      } else setActionError(errorKey(result.code, t));
+        if (provider === "OUTLOOK") setOutlookAuthUrl(null);
+        if (provider === "GMAIL") setGmailAuthUrl(null);
+      } else setActionError(errorKey(result.code, t, provider));
     } finally {
       setBusy(null);
     }
   };
 
-  const sync = async (connectionId: string) => {
+  const sync = async (connectionId: string, provider: string) => {
     setBusy(`sync:${connectionId}`);
     setActionError(null);
     setSyncNotice(null);
@@ -131,7 +163,7 @@ export function EmailExtensionClient() {
         setSyncNotice(
           `${t["sync.summary"]}: ${s.fetched} ${t["sync.fetched"]}, ${s.proposalsCreated} ${t["sync.proposals"]}, ${s.skippedNoise} ${t["sync.skipped"]}, ${s.errors} ${t["sync.errors"]}${s.aiUnavailable ? " — " + t["sync.aiUnavailable"] : ""}`,
         );
-      } else setActionError(errorKey(result.code, t));
+      } else setActionError(errorKey(result.code, t, provider));
     } finally {
       setBusy(null);
     }
@@ -169,6 +201,7 @@ export function EmailExtensionClient() {
   const connections = state?.connections ?? [];
   const proposals = state?.pendingProposals ?? [];
   const outlookConfigured = state?.capabilities.outlook === true;
+  const gmailConfigured = state?.capabilities.gmail === true;
 
   return (
     <div className="space-y-6">
@@ -280,9 +313,9 @@ export function EmailExtensionClient() {
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">{t["outlook.subtitle"]}</p>
           <div className="flex flex-wrap gap-2">
-            {authorizationUrl ? (
+            {outlookAuthUrl ? (
               <Button asChild variant="outline">
-                <a href={authorizationUrl} target="_blank" rel="noopener noreferrer">
+                <a href={outlookAuthUrl} target="_blank" rel="noopener noreferrer">
                   {t["outlook.openAuthorize"]}
                 </a>
               </Button>
@@ -305,12 +338,46 @@ export function EmailExtensionClient() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{t["gmail.title"]}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">{t["gmail.subtitle"]}</p>
+          <div className="flex flex-wrap gap-2">
+            {gmailAuthUrl ? (
+              <Button asChild variant="outline">
+                <a href={gmailAuthUrl} target="_blank" rel="noopener noreferrer">
+                  {t["gmail.openAuthorize"]}
+                </a>
+              </Button>
+            ) : null}
+            <Button
+              onClick={() => void connectGmail()}
+              disabled={busy !== null || !gmailConfigured}
+            >
+              {busy === "gmail-connect" ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : null}
+              {gmailConnecting ? t["gmail.connecting"] : t["gmail.connect"]}
+            </Button>
+          </div>
+          {!gmailConfigured && state ? (
+            <p className="text-xs text-muted-foreground">{t["gmail.unavailable"]}</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t["gmail.hint"]}</p>
+          )}
+        </CardContent>
+      </Card>
+
       {connections.map((connection) => (
         <Card key={connection.id}>
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <CardTitle className="text-base">
               {connection.accountEmail.startsWith("pending:")
-                ? t["outlook.pendingAccount"]
+                ? connection.provider === "GMAIL"
+                  ? t["gmail.pendingAccount"]
+                  : t["outlook.pendingAccount"]
                 : connection.accountEmail}
             </CardTitle>
             <Badge variant={connection.status === "CONNECTED" ? "default" : "secondary"}>
@@ -329,7 +396,7 @@ export function EmailExtensionClient() {
             </div>
             {connection.lastError ? (
               <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {errorKey(connection.lastError, t)}
+                {errorKey(connection.lastError, t, connection.provider)}
               </p>
             ) : null}
             <div className="flex flex-wrap gap-2">
@@ -348,10 +415,25 @@ export function EmailExtensionClient() {
                     : t["connection.reconnect"]}
                 </Button>
               ) : null}
+              {connection.provider === "GMAIL" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void connectGmail()}
+                  disabled={busy !== null || !gmailConfigured}
+                >
+                  {busy === "gmail-connect" ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : null}
+                  {connection.status === "REAUTH_REQUIRED"
+                    ? t["connection.reauth"]
+                    : t["connection.reconnect"]}
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void sync(connection.id)}
+                onClick={() => void sync(connection.id, connection.provider)}
                 disabled={busy !== null || connection.status !== "CONNECTED"}
               >
                 {busy === `sync:${connection.id}` ? (
@@ -364,7 +446,7 @@ export function EmailExtensionClient() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => void disconnect(connection.id)}
+                onClick={() => void disconnect(connection.id, connection.provider)}
                 disabled={busy !== null}
               >
                 <Unplug className="mr-2 h-4 w-4" />
