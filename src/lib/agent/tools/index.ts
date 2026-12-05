@@ -10,6 +10,7 @@ import { buildUpdateJobTool } from "./updateJob";
 import { buildUpdateApplicationStatusTool } from "./updateApplicationStatus";
 import { buildListJobsTool } from "./listJobs";
 import { buildListQuestionsTool } from "./listQuestions";
+import { buildQueryWorkspaceSqlTool } from "./queryWorkspaceSql";
 import { buildQuestionsWriteTool } from "./questionsWrite";
 import { buildGetJobTool } from "./getJob";
 import { buildGetResumeTool } from "./getResume";
@@ -129,6 +130,7 @@ export function buildAgentTools(ctx: {
     // Question-bank reads are shared across all three roles; writes are
     // registered here but pruned to Pilot by effectiveAgentToolNames.
     list_questions: buildListQuestionsTool(ctx.userId),
+    query_workspace_sql: buildQueryWorkspaceSqlTool(ctx.userId),
     questions_write: buildQuestionsWriteTool(ctx.userId, {
       request: ctx.request,
     }),
@@ -298,6 +300,7 @@ export {
   buildUpdateApplicationStatusTool,
   buildListJobsTool,
   buildListQuestionsTool,
+  buildQueryWorkspaceSqlTool,
   buildQuestionsWriteTool,
   buildGetJobTool,
   buildGetResumeTool,

@@ -1,6 +1,6 @@
 import { effectiveAgentToolNames, agentToolApproval } from "@/lib/agent/toolPermissions";
 it("intersects role, runtime and extension availability", () => {
-  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read", "suggest_role"]);
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "query_workspace_sql", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read", "suggest_role"]);
   // Master long-term memory switch off keeps user_memory out of every surface.
   expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
   expect(effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
@@ -20,6 +20,7 @@ it("intersects role, runtime and extension availability", () => {
   // The legacy NULL surface reads the shared bank but must not inherit the
   // Pilot-only write merely because it skips role filtering.
   expect(general).toContain("list_questions");
+  expect(general).not.toContain("query_workspace_sql");
   expect(general).not.toContain("questions_write");
   const pilot = effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true });
   expect(pilot).toContain("list_questions");
@@ -46,6 +47,7 @@ it("describes conditional local and mandatory external approvals accurately", ()
   expect(agentToolApproval("update_application_status", false, "full")).toBe("always");
   expect(agentToolApproval("match_job", true)).toBe("always");
   expect(agentToolApproval("match_job", false)).toBe("none");
+  expect(agentToolApproval("query_workspace_sql", true, "full")).toBe("none");
   expect(agentToolApproval("notion_create_page", false)).toBe("always");
   expect(agentToolApproval("notion_create_page", false, "full")).toBe("always");
   expect(agentToolApproval("notion_append_content", false, "full")).toBe("always");

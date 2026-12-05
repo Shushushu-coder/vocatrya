@@ -11,6 +11,7 @@ import {
   executeNativeBusinessToolCall,
   findNativeBusinessTool,
   NATIVE_BUSINESS_MCP_TOKEN_ENV,
+  NATIVE_BUSINESS_TOOL_COUNT,
   NATIVE_BUSINESS_TOOLS_MAX,
 } from '@/lib/agent/nativeBusinessMcp.server';
 import { normalizeNativeToolEvent } from '@/lib/agent/nativeSession.server';
@@ -212,6 +213,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       'add_job',
       'list_jobs',
       'list_questions',
+      'query_workspace_sql',
       'get_job',
       'list_interviews',
       'interview_write',
@@ -238,6 +240,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     });
     expect(withIntegrations).toContain('add_job');
     expect(withIntegrations).toContain('list_questions');
+    expect(withIntegrations).toContain('query_workspace_sql');
     expect(withIntegrations).toContain('questions_write');
     expect(withIntegrations).toContain('update_job');
     expect(withIntegrations).toContain('update_application_status');
@@ -259,11 +262,13 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(insight).toContain('match_job');
     expect(insight).toContain('today_plan_read');
     expect(insight).toContain('list_questions');
+    expect(insight).toContain('query_workspace_sql');
     expect(insight).not.toContain('questions_write');
     expect(insight).not.toContain('today_plan');
     expect(insight).not.toContain('add_job');
     expect(insight).not.toContain(NOTION_TOOL.createPage);
-    expect(NATIVE_BUSINESS_TOOLS_MAX).toBeGreaterThanOrEqual(20);
+    expect(NATIVE_BUSINESS_TOOL_COUNT).toBeLessThanOrEqual(NATIVE_BUSINESS_TOOLS_MAX);
+    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(44);
   });
 
   it('tools/call runs an owned core read and returns bounded text', async () => {
@@ -454,11 +459,20 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
   });
 
   it('tools/list projection exposes allowlisted read & write tools with accurate MCP annotations', () => {
-    const ticket = mint(['list_jobs', 'add_job', 'today_plan', NOTION_TOOL.deletePages]);
+    const ticket = mint(['list_jobs', 'query_workspace_sql', 'add_job', 'today_plan', NOTION_TOOL.deletePages]);
     expect(findNativeBusinessTool(ticket, 'list_jobs')?.annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
     });
+    expect(findNativeBusinessTool(ticket, 'query_workspace_sql')).toMatchObject({
+      description: expect.stringContaining('five safe virtual views'),
+      annotations: expect.objectContaining({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      }),
+    });
+    expect(findNativeBusinessTool(ticket, 'query_workspace_sql')?.inputSchema).toBeDefined();
     expect(findNativeBusinessTool(ticket, 'add_job')?.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: false,

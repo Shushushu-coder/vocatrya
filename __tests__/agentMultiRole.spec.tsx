@@ -75,6 +75,7 @@ describe("per-role tool allowlists", () => {
       const tools = buildAgentTools({ ...toolCtx, agentRole });
       expect(Object.keys(tools)).toContain("generate_cover_letter");
       expect(Object.keys(tools)).toContain("user_memory");
+      expect(Object.keys(tools)).not.toContain("query_workspace_sql");
       expect(Object.keys(tools)).toHaveLength(23);
     }
     const memoryOffTools = buildAgentTools({ ...toolCtx, agentRole: "pilot", longTermMemoryEnabled: false });

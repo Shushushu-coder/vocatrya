@@ -4,6 +4,7 @@ export const AGENT_TOOL_LABEL_KEYS = {
   update_application_status: "agent.tools.updateApplicationStatus",
   list_jobs: "agent.tools.listJobs",
   list_questions: "agent.tools.listQuestions",
+  query_workspace_sql: "agent.tools.queryWorkspaceSql",
   questions_write: "agent.tools.questionsWrite",
   get_job: "agent.tools.getJob",
   get_resume: "agent.tools.getResume",
