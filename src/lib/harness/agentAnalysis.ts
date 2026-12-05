@@ -29,6 +29,7 @@ import type {
 } from "@/models/agent.model";
 import type { ResumeReviewData } from "@/models/ai.schemas";
 import { log } from "@/lib/telemetry";
+import { agentTurnCorrelationFields } from "@/lib/agent/errors";
 import {
   appendTaskEvent,
   failClaimedTask,
@@ -694,6 +695,11 @@ export async function executeAgentAnalysisTask(
     if (!(error instanceof TaskFailure)) {
       log.error("[harness] agent analysis task crashed", {
         taskId: claim.taskId,
+        ...agentTurnCorrelationFields({
+          requestId: claim.requestKey,
+          executionPath: "HARNESS_TASK",
+          error,
+        }),
         error: String(error),
       });
     }

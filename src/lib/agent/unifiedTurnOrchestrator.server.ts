@@ -78,7 +78,11 @@ import {
   type AgentNativeToolPartData,
 } from "@/models/agent.model";
 import { agentImagePlaceholder, agentMediaPlaceholder } from "./agentImages";
-import { agentErrorEnvelope, formatAgentStreamError } from "./errors";
+import {
+  agentErrorEnvelope,
+  formatAgentStreamError,
+  turnKeyForConversationRequest,
+} from "./errors";
 import type { TaskSessionContext } from "./task/agentTaskBootstrap";
 import { scheduleTaskHandoff } from "./task/agentTaskHandoffTrigger";
 import {
@@ -440,12 +444,18 @@ export async function unifiedChatResponse(input: {
   });
 
   // Pre-resolve Router config BEFORE opening the stream if Layer 1 will run (D07 fail-fast).
+  const turnCorrelationContext = {
+    conversationId,
+    requestId: request.requestId,
+    turnKey: turnKeyForConversationRequest(request),
+    executionPath: "APP_ORCHESTRATED",
+  };
   let routerTarget: Awaited<ReturnType<typeof resolveUnifiedRouterConfig>> | null = null;
   if (!layer0.hit) {
     try {
       routerTarget = await resolveUnifiedRouterConfig(userId);
     } catch (error) {
-      return NextResponse.json(agentErrorEnvelope(error), { status: 503 });
+      return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
     }
   }
 
@@ -459,7 +469,7 @@ export async function unifiedChatResponse(input: {
         { conversationId, explicitSelection, forceAppOrchestrated },
       );
     } catch (error) {
-      return NextResponse.json(agentErrorEnvelope(error), { status: 503 });
+      return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
     }
   }
 
@@ -1222,6 +1232,10 @@ export async function unifiedChatResponse(input: {
               message: formatAgentStreamError(stepError, {
                 provider: step.provider,
                 model: step.model,
+                conversationId,
+                requestId: request.requestId,
+                turnKey: userMessageId ?? request.requestId,
+                executionPath: step.executionPath,
               }),
             });
             break;
@@ -1236,7 +1250,7 @@ export async function unifiedChatResponse(input: {
       if (!turnSignal.aborted && !(error instanceof Error && error.name === "AbortError")) {
         turnFailed = true;
       }
-      return formatAgentStreamError(error);
+      return formatAgentStreamError(error, turnCorrelationContext);
     },
     onFinish: async ({ messages: finalMessages, isAborted }) => {
       const stopped = isAborted || turnSignal.aborted;

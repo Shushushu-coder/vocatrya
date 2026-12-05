@@ -12,7 +12,14 @@ import { STREAM_ERROR_PREFIX } from "./streamError";
 
 export { parseAgentStreamError } from "./streamError";
 
-type ErrorContext = { provider?: string; model?: string };
+type ErrorContext = {
+  provider?: string;
+  model?: string;
+  conversationId?: string | null;
+  requestId?: string | null;
+  turnKey?: string | null;
+  executionPath?: string | null;
+};
 
 export const AGENT_ERROR_CATEGORY = {
   TRANSIENT_UPSTREAM: "TRANSIENT_UPSTREAM",
@@ -140,6 +147,13 @@ export function mapAgentError(
   log.error("[agent-chat] error", {
     error: String(error),
     stack: error instanceof Error ? error.stack : undefined,
+    ...agentTurnCorrelationFields({
+      conversationId: context.conversationId,
+      requestId: context.requestId,
+      turnKey: context.turnKey,
+      executionPath: context.executionPath,
+      error,
+    }),
   });
 
   if (error instanceof AIUnavailableError) return error.message;

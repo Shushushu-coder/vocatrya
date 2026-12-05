@@ -3,7 +3,9 @@ import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
 import {
   AGENT_ERROR_CATEGORY,
   classifyAgentError,
+  mapAgentError,
 } from "@/lib/agent/errors";
+import { log } from "@/lib/telemetry";
 import { runNativeStreamingTurnWithFirstPacketRetry } from "@/lib/agent/careerDialogueTurn";
 import type { NativeAgentTurnInput, NativeAgentTurnResult } from "@/lib/agent/managedTurnTypes";
 import { AIBusinessError } from "@/lib/ai/connections";
@@ -129,5 +131,66 @@ describe("agent error taxonomy and first-packet retry", () => {
       },
     )).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
     expect(calls).toBe(1);
+  });
+
+  it("flushes buffered control chunks on control-only success and marks merge() committed", async () => {
+    const written: unknown[] = [];
+    await runNativeStreamingTurnWithFirstPacketRetry(
+      turnInput({ write: (chunk) => written.push(chunk), merge: () => undefined }),
+      async (input) => {
+        input.writer.write({ type: "start", messageId: "assistant-1" } as never);
+        input.writer.write({ type: "finish" } as never);
+        return result();
+      },
+    );
+    expect(written).toEqual([
+      { type: "start", messageId: "assistant-1" },
+      { type: "finish" },
+    ]);
+
+    const mergedWritten: unknown[] = [];
+    let mergeCalls = 0;
+    await expect(
+      runNativeStreamingTurnWithFirstPacketRetry(
+        turnInput({
+          write: (chunk) => mergedWritten.push(chunk),
+          merge: () => undefined,
+        }),
+        async (input) => {
+          mergeCalls += 1;
+          input.writer.write({ type: "start", messageId: "assistant-2" } as never);
+          input.writer.merge(new ReadableStream() as never);
+          throw new Error("fetch failed");
+        },
+      ),
+    ).rejects.toThrow("fetch failed");
+    expect(mergeCalls).toBe(1);
+    expect(mergedWritten).toEqual([{ type: "start", messageId: "assistant-2" }]);
+  });
+
+  it("includes sanitized correlation IDs and errorCategory in mapAgentError logs", () => {
+    const spy = vi.spyOn(log, "error").mockImplementation(() => undefined);
+    try {
+      mapAgentError(new Error("fetch failed"), {
+        provider: "DEEPSEEK",
+        model: "deepseek-chat",
+        conversationId: "conv-123",
+        requestId: "req-456",
+        turnKey: "msg-789",
+        executionPath: "APP_ORCHESTRATED",
+      });
+      expect(spy).toHaveBeenCalledWith(
+        "[agent-chat] error",
+        expect.objectContaining({
+          conversationId: "conv-123",
+          requestId: "req-456",
+          turnKey: "msg-789",
+          executionPath: "APP_ORCHESTRATED",
+          errorCategory: AGENT_ERROR_CATEGORY.TRANSIENT_UPSTREAM,
+        }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

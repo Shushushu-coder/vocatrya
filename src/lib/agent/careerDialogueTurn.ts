@@ -31,9 +31,18 @@ function isVisibleOrToolChunk(chunk: UIMessageChunk): boolean {
  * buffered prelude is discarded and the single retry can emit one clean stream. */
 function createZeroSideEffectWriter(
   writer: UIMessageStreamWriter,
-): { writer: UIMessageStreamWriter; committed: () => boolean } {
+): {
+  writer: UIMessageStreamWriter;
+  committed: () => boolean;
+  flush: () => void;
+} {
   const buffered: UIMessageChunk[] = [];
   let committed = false;
+  const flushBuffered = () => {
+    if (buffered.length > 0) {
+      for (const pending of buffered.splice(0)) writer.write(pending);
+    }
+  };
   const tapped = {
     write: (chunk: UIMessageChunk) => {
       if (committed) {
@@ -45,12 +54,25 @@ function createZeroSideEffectWriter(
         return;
       }
       committed = true;
-      for (const pending of buffered.splice(0)) writer.write(pending);
+      flushBuffered();
       writer.write(chunk);
     },
-    merge: (stream: ReadableStream<UIMessageChunk>) => writer.merge(stream),
+    merge: (stream: ReadableStream<UIMessageChunk>) => {
+      committed = true;
+      flushBuffered();
+      return writer.merge(stream);
+    },
   } as UIMessageStreamWriter;
-  return { writer: tapped, committed: () => committed };
+  return {
+    writer: tapped,
+    committed: () => committed,
+    flush: () => {
+      if (!committed) {
+        committed = true;
+        flushBuffered();
+      }
+    },
+  };
 }
 
 function waitForRetryDelay(signal: AbortSignal): Promise<void> {
@@ -82,7 +104,9 @@ export async function runNativeStreamingTurnWithFirstPacketRetry(
   const attempt = async () => {
     const tapped = createZeroSideEffectWriter(input.writer);
     try {
-      return await runImpl({ ...input, writer: tapped.writer });
+      const result = await runImpl({ ...input, writer: tapped.writer });
+      tapped.flush();
+      return result;
     } catch (error) {
       return { error, committed: tapped.committed() };
     }

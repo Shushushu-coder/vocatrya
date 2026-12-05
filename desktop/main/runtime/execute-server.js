@@ -220,13 +220,25 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
           nativeBusinessMcp: mcp, images, timeoutMs, signal: controller.signal, onEvent: event => { if (event.type !== "error") write(event); },
         });
         if (!result.ok) {
+          const errorCategory =
+            result.code === "NATIVE_CANCELLED"
+              ? "USER_ABORTED"
+              : (result.code === "AI_EXECUTION_TIMEOUT" ||
+                  result.code === "GATEWAY_TIMEOUT" ||
+                  result.code === "GATEWAY_NETWORK" ||
+                  result.code === "GATEWAY_RESPONSE" ||
+                  result.code === "BACKEND_UNAVAILABLE" ||
+                  result.code === "NATIVE_PROCESS_EXIT" ||
+                  result.code === "NATIVE_STREAM_BROKEN")
+                ? "TRANSIENT_UPSTREAM"
+                : "AUTH_QUOTA_CONFIG";
           console.error("[execute-server] native_turn_failed", JSON.stringify({
             code: result.code,
             conversationId: session.conversationId,
             requestId: session.requestId,
             turnKey: session.turnKey,
             executionPath: session.executionPath || "NATIVE_CODEX_V1",
-            errorCategory: result.code === "NATIVE_CANCELLED" ? "USER_ABORTED" : result.code === "AI_EXECUTION_TIMEOUT" ? "TRANSIENT_UPSTREAM" : "AUTH_QUOTA_CONFIG",
+            errorCategory,
           }));
         }
         write(result.ok ? { type: "completed", text: result.text } : { type: "error", code: result.code });

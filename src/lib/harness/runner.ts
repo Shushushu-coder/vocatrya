@@ -5,6 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
 import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import { log } from "@/lib/telemetry";
+import { agentTurnCorrelationFields } from "@/lib/agent/errors";
 import { executeDeepMatchTask } from "./deepMatch";
 import { executeAgentWriteTask } from "./agentWrite";
 import { executeAgentAnalysisTask } from "./agentAnalysis";
@@ -46,7 +47,60 @@ let ticking = false;
 let sweepTimer: NodeJS.Timeout | null = null;
 let pendingKick = false;
 
-function heartbeatTick(db: PrismaClient, run: ActiveRun): void {
+type HarnessTaskCorrelation = {
+  conversationId?: string | null;
+  turnKey?: string | null;
+};
+
+async function resolveClaimCorrelation(
+  db: PrismaClient,
+  claim: HarnessClaim,
+): Promise<HarnessTaskCorrelation> {
+  if (
+    claim.kind !== HARNESS_TASK_KIND.AGENT_TOOL_WRITE ||
+    !claim.requestKey ||
+    typeof db.agentOperationProposal?.findUnique !== "function"
+  ) {
+    return {};
+  }
+  try {
+    const proposal = await db.agentOperationProposal.findUnique({
+      where: { id: claim.requestKey },
+      select: { conversationId: true, turnKey: true },
+    });
+    return {
+      conversationId: proposal?.conversationId ?? null,
+      turnKey: proposal?.turnKey ?? null,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function harnessLogFields(
+  claim: HarnessClaim,
+  correlation: HarnessTaskCorrelation = {},
+  error?: unknown,
+): Record<string, unknown> {
+  return {
+    taskId: claim.taskId,
+    ...(claim.kind ? { kind: claim.kind } : {}),
+    epoch: claim.epoch,
+    ...agentTurnCorrelationFields({
+      conversationId: correlation.conversationId,
+      requestId: claim.requestKey,
+      turnKey: correlation.turnKey,
+      executionPath: "HARNESS_TASK",
+      ...(error !== undefined ? { error } : {}),
+    }),
+  };
+}
+
+function heartbeatTick(
+  db: PrismaClient,
+  run: ActiveRun,
+  correlation: HarnessTaskCorrelation,
+): void {
   void (async () => {
     const renewed = await renewHarnessLease(db, run.claim, LEASE_MS);
     if (renewed.ok) return;
@@ -56,7 +110,7 @@ function heartbeatTick(db: PrismaClient, run: ActiveRun): void {
     run.abort.abort();
   })().catch((error) => {
     log.error("[harness] lease heartbeat failed", {
-      taskId: run.claim.taskId,
+      ...harnessLogFields(run.claim, correlation, error),
       error: String(error),
     });
   });
@@ -68,13 +122,18 @@ async function runClaimed(
   deps?: ExecuteAIConnectionTextDeps,
   env?: NodeJS.ProcessEnv,
 ): Promise<void> {
+  const correlation = await resolveClaimCorrelation(db, claim);
   const abort = new AbortController();
   const run: ActiveRun = {
     claim,
     abort,
-    heartbeat: setInterval(() => heartbeatTick(db, run), HEARTBEAT_MS),
+    heartbeat: setInterval(
+      () => heartbeatTick(db, run, correlation),
+      HEARTBEAT_MS,
+    ),
   };
   activeRuns.set(claim.taskId, run);
+  log.info("[harness] task_claimed", harnessLogFields(claim, correlation));
   try {
     // One claim/lease/heartbeat for every kind — the executor is the only
     // kind-specific part.
@@ -96,6 +155,13 @@ async function runClaimed(
         signal: abort.signal,
       });
     }
+    log.info("[harness] task_settled", harnessLogFields(claim, correlation));
+  } catch (error) {
+    log.error("[harness] task_failed", {
+      ...harnessLogFields(claim, correlation, error),
+      error: String(error),
+    });
+    throw error;
   } finally {
     clearInterval(run.heartbeat);
     if (activeRuns.get(claim.taskId) === run) {
