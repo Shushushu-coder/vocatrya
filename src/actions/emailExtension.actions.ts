@@ -12,6 +12,7 @@ import {
   connectNetease,
   disconnectEmailConnection,
   getEmailExtensionState,
+  startGmailConnect,
   startOutlookConnect,
   triggerEmailSync,
   type EmailExtensionState,
@@ -80,6 +81,22 @@ export async function startOutlookConnectAction(): Promise<
     return { success: true, data: await startOutlookConnect({ userId: user.id }) };
   } catch (error) {
     return fail(error, "Failed to start Microsoft sign-in");
+  }
+}
+
+/**
+ * Starts the Google public desktop-client OAuth flow. Only the authorization
+ * URL is returned; PKCE verifier/state remain sealed server-side in the
+ * pending connection row.
+ */
+export async function startGmailConnectAction(): Promise<
+  ActionResult<{ authorizationUrl: string }>
+> {
+  try {
+    const user = await requireUser();
+    return { success: true, data: await startGmailConnect({ userId: user.id }) };
+  } catch (error) {
+    return fail(error, "Failed to start Google sign-in");
   }
 }
 

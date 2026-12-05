@@ -9,6 +9,26 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
+import { fetchGmailProfile } from "./gmail";
+import {
+  closeGmailCallbackListener,
+  ensureGmailCallbackListener,
+} from "./gmailCallbackServer";
+import {
+  GMAIL_CALLBACK_HOST,
+  GMAIL_CALLBACK_PATH,
+  GMAIL_OAUTH_PENDING_TTL_MS,
+  GMAIL_READONLY_SCOPE,
+  buildGmailAuthorizationUrl,
+  decodeGoogleIdToken,
+  exchangeGmailAuthorizationCode,
+  generateGmailPkce,
+  generateGmailState,
+  gmailClientId,
+  hashGmailPendingState,
+  isGmailConfigured,
+  revokeGoogleToken,
+} from "./gmailOAuth";
 import { verifyNeteaseCredentials } from "./neteaseImap";
 import { fetchOutlookProfile } from "./outlook";
 import {
@@ -31,10 +51,11 @@ import {
 } from "./outlookOAuth";
 import { listPendingProposals, type ProposalListItem } from "./proposal";
 import {
-  loadOutlookPendingFlow,
+  loadCredential,
+  loadOAuthPendingFlow,
   sealCredential,
-  sealOutlookPendingFlow,
-  type OutlookPendingFlow,
+  sealOAuthPendingFlow,
+  type OAuthPendingFlow,
 } from "./store";
 import { syncEmailConnection, type EmailSyncSummary } from "./sync";
 import { EMAIL_ERROR, EmailError, isEmailError } from "./types";
@@ -114,11 +135,14 @@ async function healExpiredPendingFlows(
 ): Promise<EmailConnectionRow[]> {
   const healed: EmailConnectionRow[] = [];
   for (const row of rows) {
-    if (row.provider !== "OUTLOOK" || !row.pendingCipher) {
+    if (
+      (row.provider !== "OUTLOOK" && row.provider !== "GMAIL") ||
+      !row.pendingCipher
+    ) {
       healed.push(row);
       continue;
     }
-    const pending = await loadOutlookPendingFlow(row);
+    const pending = await loadOAuthPendingFlow(row);
     if (pending && pending.expiresAt >= Date.now()) {
       healed.push(row);
       continue;
@@ -172,7 +196,7 @@ export async function getEmailExtensionState(
     capabilities: {
       netease: true,
       outlook: isOutlookConfigured(),
-      gmail: false,
+      gmail: isGmailConfigured(),
     },
   };
 }
@@ -265,7 +289,7 @@ export async function startOutlookConnect(input: {
   const redirectUri = outlookRedirectUri(port);
   const { verifier, challenge } = generateOutlookPkce();
   const state = generateOutlookState();
-  const flow: OutlookPendingFlow = {
+  const flow: OAuthPendingFlow = {
     v: 1,
     state,
     codeVerifier: verifier,
@@ -273,7 +297,7 @@ export async function startOutlookConnect(input: {
     clientId,
     expiresAt: Date.now() + OUTLOOK_OAUTH_PENDING_TTL_MS,
   };
-  const sealed = await sealOutlookPendingFlow(flow);
+  const sealed = await sealOAuthPendingFlow(flow);
   const stateHash = hashOutlookPendingState(state);
 
   // S2 keeps the UI to one Outlook row per user even though the schema already
@@ -405,7 +429,7 @@ export async function handleOutlookOAuthCallback(input: {
   if (!row) return { connected: false };
 
   try {
-    const pending = await loadOutlookPendingFlow(row);
+    const pending = await loadOAuthPendingFlow(row);
     if (!pending || pending.state !== input.state) {
       await clearOutlookPendingWithError(db, row, EMAIL_ERROR.OAUTH_STATE_MISMATCH);
       return { connected: false };
@@ -500,6 +524,271 @@ export async function handleOutlookOAuthCallback(input: {
   }
 }
 
+function gmailRedirectUri(port: number): string {
+  return `http://${GMAIL_CALLBACK_HOST}:${port}${GMAIL_CALLBACK_PATH}`;
+}
+
+/**
+ * Start a Google public desktop-client OAuth flow. The client id comes only
+ * from deployment configuration (VOCATRYA_GMAIL_CLIENT_ID, optional
+ * VOCATRYA_GMAIL_CLIENT_SECRET); users never paste application metadata.
+ */
+export async function startGmailConnect(input: {
+  userId: string;
+  db?: Db;
+}): Promise<{ authorizationUrl: string }> {
+  const db = input.db ?? prisma;
+  const clientId = gmailClientId();
+  if (!clientId) throw new EmailError(EMAIL_ERROR.OAUTH_NOT_CONFIGURED);
+
+  const port = await ensureGmailCallbackListener([0], handleGmailOAuthCallback);
+  const redirectUri = gmailRedirectUri(port);
+  const { verifier, challenge } = generateGmailPkce();
+  const state = generateGmailState();
+  const flow: OAuthPendingFlow = {
+    v: 1,
+    state,
+    codeVerifier: verifier,
+    redirectUri,
+    clientId,
+    expiresAt: Date.now() + GMAIL_OAUTH_PENDING_TTL_MS,
+  };
+  const sealed = await sealOAuthPendingFlow(flow);
+  const stateHash = hashGmailPendingState(state);
+
+  // Mirrors the Outlook slice: one Gmail row per user in the v1 UI even
+  // though the schema already supports multiple accounts.
+  const existing = await db.emailConnection.findFirst({
+    where: { userId: input.userId, provider: "GMAIL" },
+    orderBy: { createdAt: "asc" },
+  });
+  const pendingData = {
+    pendingCipher: sealed.pendingCipher,
+    pendingIv: sealed.pendingIv,
+    pendingStateHash: stateHash,
+    lastError: null,
+  };
+  if (existing) {
+    const updated = await db.emailConnection.updateMany({
+      where: { id: existing.id, revision: existing.revision },
+      data: { ...pendingData, revision: { increment: 1 } },
+    });
+    if (updated.count !== 1) {
+      throw new EmailError(EMAIL_ERROR.OAUTH_STATE_MISMATCH);
+    }
+  } else {
+    await db.emailConnection.create({
+      data: {
+        userId: input.userId,
+        provider: "GMAIL",
+        accountEmail: `pending:${randomUUID()}`,
+        status: "DISCONNECTED",
+        ...pendingData,
+      },
+    });
+  }
+
+  return {
+    authorizationUrl: buildGmailAuthorizationUrl({
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge: challenge,
+    }),
+  };
+}
+
+/**
+ * Scope whitelist check. Google returns space-delimited granted scopes in the
+ * token response; anything beyond the exact read-only/identity set fails
+ * closed. An absent scope field means the grant equals the request, which is
+ * already confined to those same scopes.
+ */
+export function gmailScopeIsReadOnlyAndSufficient(
+  scope: string | undefined,
+): boolean {
+  if (!scope) return true;
+  let normalized = scope.toLowerCase();
+  try {
+    normalized = decodeURIComponent(normalized);
+  } catch {
+    // Keep the undecoded form; the whitelist below fails closed either way.
+  }
+  const allowed = new Set([
+    "openid",
+    "email",
+    "profile",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    GMAIL_READONLY_SCOPE,
+  ]);
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  if (!tokens.includes(GMAIL_READONLY_SCOPE)) return false;
+  return tokens.every((token) => allowed.has(token));
+}
+
+function classifyGmailAuthorizationError(input: {
+  error?: string;
+  errorDescription?: string;
+}): EmailError {
+  if (input.error === "access_denied") {
+    return new EmailError(EMAIL_ERROR.OAUTH_DENIED);
+  }
+  return new EmailError(EMAIL_ERROR.OAUTH_FAILED);
+}
+
+async function clearGmailPendingWithError(
+  db: Db,
+  row: EmailConnectionRow,
+  code: string,
+): Promise<void> {
+  await db.emailConnection.updateMany({
+    where: {
+      id: row.id,
+      revision: row.revision,
+      pendingCipher: row.pendingCipher,
+      pendingStateHash: row.pendingStateHash,
+    },
+    data: {
+      pendingCipher: null,
+      pendingIv: null,
+      pendingStateHash: null,
+      lastError: code,
+      revision: { increment: 1 },
+    },
+  });
+}
+
+/**
+ * Complete the Google loopback OAuth callback. Same invariants as the
+ * Outlook handler: every write is conditional on the exact pending
+ * cipher+state+revision read at the start, so a disconnect, a restarted
+ * flow, or a duplicate callback cannot be overwritten by a late token
+ * endpoint response.
+ */
+export async function handleGmailOAuthCallback(input: {
+  code?: string;
+  state?: string;
+  error?: string;
+  errorDescription?: string;
+  db?: Db;
+}): Promise<{ connected: boolean }> {
+  const db = input.db ?? prisma;
+  if (!input.state) return { connected: false };
+  const stateHash = hashGmailPendingState(input.state);
+  const row = await db.emailConnection.findFirst({
+    where: { provider: "GMAIL", pendingStateHash: stateHash },
+  });
+  if (!row) return { connected: false };
+
+  try {
+    const pending = await loadOAuthPendingFlow(row);
+    if (!pending || pending.state !== input.state) {
+      await clearGmailPendingWithError(db, row, EMAIL_ERROR.OAUTH_STATE_MISMATCH);
+      return { connected: false };
+    }
+    if (pending.expiresAt < Date.now()) {
+      await clearGmailPendingWithError(db, row, EMAIL_ERROR.OAUTH_FLOW_EXPIRED);
+      return { connected: false };
+    }
+    if (input.error) {
+      const classified = classifyGmailAuthorizationError(input);
+      await clearGmailPendingWithError(db, row, classified.code);
+      return { connected: false };
+    }
+    if (!input.code) {
+      await clearGmailPendingWithError(db, row, EMAIL_ERROR.OAUTH_FAILED);
+      return { connected: false };
+    }
+
+    try {
+      const tokens = await exchangeGmailAuthorizationCode({
+        code: input.code,
+        redirectUri: pending.redirectUri,
+        codeVerifier: pending.codeVerifier,
+        clientId: pending.clientId,
+      });
+      if (!gmailScopeIsReadOnlyAndSufficient(tokens.scope)) {
+        throw new EmailError(EMAIL_ERROR.OAUTH_SCOPE_MISSING);
+      }
+      // Verify the grant immediately and bind the row to the real mailbox.
+      // The profile read is a GET covered by gmail.readonly itself.
+      const profile = await fetchGmailProfile(tokens.accessToken);
+      const identity = tokens.idToken
+        ? decodeGoogleIdToken(tokens.idToken, pending.clientId)
+        : null;
+      if (
+        identity?.email &&
+        identity.email.trim().toLowerCase() !== profile.emailAddress
+      ) {
+        // The consent identity and the mailbox must be the same account;
+        // anything else means a corrupted or replayed grant.
+        throw new EmailError(EMAIL_ERROR.OAUTH_FAILED);
+      }
+      const sealed = await sealCredential({
+        v: 1,
+        kind: "GOOGLE_OAUTH",
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: tokens.expiresAt,
+        scope: tokens.scope,
+        clientId: pending.clientId,
+      });
+      const now = new Date();
+      // A different Google account on the reused row invalidates the old
+      // account's cursor and scan cache. Clean it before the CAS commit so a
+      // sync can never observe the new account with the old account cursor;
+      // if the CAS later loses a race, losing only derived cache is safe.
+      const accountChanged =
+        row.accountEmail !== profile.emailAddress ||
+        (row.providerAccountId !== null &&
+          identity?.sub !== undefined &&
+          row.providerAccountId !== identity.sub);
+      if (accountChanged) {
+        await db.emailMessageScan.deleteMany({ where: { connectionId: row.id } });
+        await db.emailSyncState.deleteMany({ where: { connectionId: row.id } });
+      }
+      const committed = await db.emailConnection.updateMany({
+        where: {
+          id: row.id,
+          revision: row.revision,
+          pendingCipher: row.pendingCipher,
+          pendingStateHash: row.pendingStateHash,
+        },
+        data: {
+          accountEmail: profile.emailAddress,
+          providerAccountId: identity?.sub ?? null,
+          displayName: null,
+          status: "CONNECTED",
+          grantedScope: tokens.scope ?? null,
+          encryptedCredential: sealed.encryptedCredential,
+          credentialIv: sealed.credentialIv,
+          connectedAt: now,
+          lastVerifiedAt: now,
+          lastError: null,
+          pendingCipher: null,
+          pendingIv: null,
+          pendingStateHash: null,
+          revision: { increment: 1 },
+        },
+      });
+      if (committed.count !== 1) return { connected: false };
+      return { connected: true };
+    } catch (error) {
+      const code = isEmailError(error) ? error.code : EMAIL_ERROR.OAUTH_FAILED;
+      await clearGmailPendingWithError(db, row, code);
+      return { connected: false };
+    }
+  } finally {
+    // A stale callback must not close the listener of a newer pending flow.
+    const current = await db.emailConnection.findFirst({
+      where: { id: row.id },
+      select: { pendingStateHash: true },
+    });
+    if (!current?.pendingStateHash) closeGmailCallbackListener();
+  }
+}
+
 /**
  * Disconnect: wipe the sealed credential, sync cursor and scan cache
  * (connection-local derived state). Proposals survive — they are minimized
@@ -507,8 +796,10 @@ export async function handleOutlookOAuthCallback(input: {
  *
  * Microsoft does not expose a public client token-revocation endpoint
  * equivalent to RFC 7009 for these delegated refresh tokens, so remote
- * revocation is necessarily user-account-side; locally the grant is unusable
- * immediately because the only token bundle is erased.
+ * revocation is necessarily user-account-side. Google does expose RFC 7009,
+ * so Gmail disconnects additionally revoke the grant best-effort — failure
+ * never blocks the local wipe because the only local token bundle is erased
+ * either way.
  */
 export async function disconnectEmailConnection(input: {
   userId: string;
@@ -518,10 +809,29 @@ export async function disconnectEmailConnection(input: {
   const db = input.db ?? prisma;
   const owned = await db.emailConnection.findFirst({
     where: { id: input.connectionId, userId: input.userId },
-    select: { id: true, provider: true },
+    select: {
+      id: true,
+      provider: true,
+      encryptedCredential: true,
+      credentialIv: true,
+    },
   });
   if (!owned) {
     throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  }
+
+  // Capture the Google grant before the wipe so it can be revoked remotely.
+  // An unreadable bundle is already useless locally; the wipe still proceeds.
+  let googleRevokeToken: string | null = null;
+  if (owned.provider === "GMAIL") {
+    try {
+      const bundle = await loadCredential(owned);
+      if (bundle?.kind === "GOOGLE_OAUTH") {
+        googleRevokeToken = bundle.refreshToken ?? bundle.accessToken ?? null;
+      }
+    } catch {
+      googleRevokeToken = null;
+    }
   }
 
   // Mark disconnected first: the revision increment is the CAS token that
@@ -547,6 +857,12 @@ export async function disconnectEmailConnection(input: {
     where: { connectionId: input.connectionId },
   });
   if (owned.provider === "OUTLOOK") closeOutlookCallbackListener();
+  if (owned.provider === "GMAIL") {
+    closeGmailCallbackListener();
+    if (googleRevokeToken) {
+      await revokeGoogleToken(googleRevokeToken);
+    }
+  }
   return getEmailExtensionState(input.userId, db);
 }
 
