@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Loader2, RefreshCw, Unplug } from "lucide-react";
+import { ArrowLeft, ExternalLink, Loader2, RefreshCw, Unplug } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -210,7 +210,47 @@ export function EmailExtensionClient() {
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="email-auth-code">{t["connect.authCode"]}</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="email-auth-code">{t["connect.authCode"]}</Label>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <a
+                  href="https://mail.163.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  {t["connect.open163"]}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <a
+                  href="https://mail.126.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  {t["connect.open126"]}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <a
+                  href="https://www.yeah.net/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  {t["connect.openYeah"]}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <a
+                  href="https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  {t["connect.authCodeHelp"]}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </div>
             <Input
               id="email-auth-code"
               type="password"
@@ -219,6 +259,7 @@ export function EmailExtensionClient() {
               placeholder={t["connect.authCodePlaceholder"]}
               autoComplete="off"
             />
+            <p className="text-xs text-muted-foreground">{t["connect.authCodeGuide"]}</p>
           </div>
           <Button
             onClick={() => void connect()}

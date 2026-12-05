@@ -206,4 +206,96 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
       details: { reason: "RUNTIME_NOT_READY", requiredVersion: "0.165.0" },
     });
   });
+
+  it("routes explicit Codex model-picker selection to NATIVE_CODEX_V1 even when Settings default is BYOK", async () => {
+    mock.resolveBusinessAIConfig.mockResolvedValue({
+      status: "RESOLVED",
+      source: "GLOBAL_DEFAULT",
+      connectionId: "conn-deepseek",
+      model: "deepseek-chat",
+      provider: "DEEPSEEK",
+      backendKind: BYOK_BACKEND_KIND,
+    });
+    mock.nativeReadinessReport.mockResolvedValue({
+      ok: true,
+      connection: { id: "conn-codex" },
+      runtimeVersion: "0.165.0",
+      configHash: "abc",
+    });
+
+    const target = await resolveUnifiedStepConfig(
+      "u1",
+      { role: "pilot", objective: "List jobs" },
+      {
+        conversationId: "c-explicit-codex",
+        explicitSelection: { connectionId: "conn-codex", model: "gpt-5.4" },
+      },
+      fakeDb,
+    );
+
+    expect(mock.resolveBusinessAIConfig).not.toHaveBeenCalled();
+    expect(target.connectionId).toBe("conn-codex");
+    expect(target.model).toBe("gpt-5.4");
+    expect(target.executionPath).toBe("NATIVE_CODEX_V1");
+    expect(target.configSource).toBe("explicit");
+    expect(mock.nativeReadinessReport).toHaveBeenCalledWith(
+      "u1",
+      "conn-codex",
+      "gpt-5.4",
+      fakeDb,
+    );
+    expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
+  });
+
+  it("fails closed with NATIVE_SESSION_UNAVAILABLE when explicit Codex selection is unready", async () => {
+    mock.nativeReadinessReport.mockResolvedValue({
+      ok: false,
+      details: { reason: "RUNTIME_NOT_READY", requiredVersion: "0.165.0" },
+    });
+
+    await expect(
+      resolveUnifiedStepConfig(
+        "u1",
+        { role: "pilot", objective: "List jobs" },
+        {
+          conversationId: "c-explicit-codex-unready",
+          explicitSelection: { connectionId: "conn-codex", model: "gpt-5.4" },
+        },
+        fakeDb,
+      ),
+    ).rejects.toMatchObject({ code: "NATIVE_SESSION_UNAVAILABLE" });
+    expect(mock.resolveBusinessAIConfig).not.toHaveBeenCalled();
+    expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
+  });
+
+  it("honors explicit BYOK model-picker selection over Settings default", async () => {
+    mock.findConnection.mockResolvedValue({
+      id: "conn-deepseek",
+      status: "CONNECTED",
+      backendKind: BYOK_BACKEND_KIND,
+      provider: "DEEPSEEK",
+      authType: "API_KEY",
+      credentialRef: "11111111-1111-4111-8111-111111111111",
+      runtimeProfileRef: null,
+      accountIdentity: null,
+      archivedAt: null,
+    });
+
+    const target = await resolveUnifiedStepConfig(
+      "u1",
+      { role: "insight", objective: "Deep review" },
+      {
+        conversationId: "c-explicit-byok",
+        explicitSelection: { connectionId: "conn-deepseek", model: "deepseek-reasoner" },
+      },
+      fakeDb,
+    );
+
+    expect(mock.resolveBusinessAIConfig).not.toHaveBeenCalled();
+    expect(target.connectionId).toBe("conn-deepseek");
+    expect(target.model).toBe("deepseek-reasoner");
+    expect(target.executionPath).toBe("APP_ORCHESTRATED");
+    expect(target.configSource).toBe("explicit");
+    expect(mock.checkStreamingTurnReadiness).toHaveBeenCalledTimes(1);
+  });
 });

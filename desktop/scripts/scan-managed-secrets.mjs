@@ -3,7 +3,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const forbidden = ["MANAGED_AI_API_KEY", "SYNTHETIC_MANAGED_GATEWAY_SECRET_M2", "SYNTHETIC_MANAGED_GATEWAY_SECRET_M3",
-  "ManagedAiQuotaPeriod", "ManagedAiUsage", "HostedSchemaMigration", "m3-commercial-authority", "setSubscription"];
+  "ManagedAiQuotaPeriod", "ManagedAiUsage", "HostedSchemaMigration", "m3-commercial-authority",
+  "validateSubscriptionLocked", "externalSubscriptionRef"];
 /** Scans actual built artifacts, including binary resources. Reports paths only. */
 export function scanManagedSecrets(root) {
   if (!fs.existsSync(root)) throw new Error(`Missing artifact root: ${root}`);
