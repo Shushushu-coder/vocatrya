@@ -844,7 +844,9 @@ function runSqliteChild(input: {
   return new Promise((resolve) => {
     let child;
     try {
-      const minimalEnv: NodeJS.ProcessEnv = {};
+      const minimalEnv: NodeJS.ProcessEnv = {
+        NODE_ENV: process.env.NODE_ENV ?? "production",
+      };
       for (const key of ["PATH", "Path", "SystemRoot", "WINDIR", "TEMP", "TMP"]) {
         if (process.env[key]) minimalEnv[key] = process.env[key];
       }
