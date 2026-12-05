@@ -18,6 +18,7 @@ import {
   disconnectEmailConnectionAction,
   dismissEmailIntakeProposalAction,
   getEmailExtensionStateAction,
+  startOutlookConnectAction,
   syncEmailConnectionAction,
 } from "@/actions/emailExtension.actions";
 
@@ -36,6 +37,7 @@ export function EmailExtensionClient() {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [authCode, setAuthCode] = useState("");
   const [matchChoice, setMatchChoice] = useState<Record<string, string>>({});
@@ -48,6 +50,26 @@ export function EmailExtensionClient() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const outlookConnecting =
+    state?.connections.some(
+      (connection) => connection.provider === "OUTLOOK" && connection.oauthPending,
+    ) ?? false;
+
+  // Microsoft consent opens in the system browser while this desktop page
+  // stays open. Refresh on return focus, and poll while a first-connect flow
+  // is pending so success/failure appears without a manual reload.
+  useEffect(() => {
+    const onFocus = () => {
+      void refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    const timer = outlookConnecting ? window.setInterval(onFocus, 2000) : undefined;
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+  }, [refresh, outlookConnecting]);
 
   const connect = async () => {
     setBusy("connect");
@@ -63,13 +85,35 @@ export function EmailExtensionClient() {
     }
   };
 
+  const connectOutlook = async () => {
+    setBusy("outlook-connect");
+    setActionError(null);
+    setSyncNotice(null);
+    try {
+      const result = await startOutlookConnectAction();
+      if (!result.success) {
+        setActionError(errorKey(result.code, t));
+        return;
+      }
+      // Keep a clickable fallback: browsers may block a popup opened after
+      // the async server-action round trip.
+      setAuthorizationUrl(result.data.authorizationUrl);
+      await refresh();
+      window.open(result.data.authorizationUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const disconnect = async (connectionId: string) => {
     setBusy(`disconnect:${connectionId}`);
     setActionError(null);
     try {
       const result = await disconnectEmailConnectionAction({ connectionId });
-      if (result.success) setState(result.data);
-      else setActionError(errorKey(result.code, t));
+      if (result.success) {
+        setState(result.data);
+        setAuthorizationUrl(null);
+      } else setActionError(errorKey(result.code, t));
     } finally {
       setBusy(null);
     }
@@ -124,6 +168,7 @@ export function EmailExtensionClient() {
 
   const connections = state?.connections ?? [];
   const proposals = state?.pendingProposals ?? [];
+  const outlookConfigured = state?.capabilities.outlook === true;
 
   return (
     <div className="space-y-6">
@@ -187,10 +232,46 @@ export function EmailExtensionClient() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{t["outlook.title"]}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">{t["outlook.subtitle"]}</p>
+          <div className="flex flex-wrap gap-2">
+            {authorizationUrl ? (
+              <Button asChild variant="outline">
+                <a href={authorizationUrl} target="_blank" rel="noopener noreferrer">
+                  {t["outlook.openAuthorize"]}
+                </a>
+              </Button>
+            ) : null}
+            <Button
+              onClick={() => void connectOutlook()}
+              disabled={busy !== null || !outlookConfigured}
+            >
+              {busy === "outlook-connect" ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : null}
+              {outlookConnecting ? t["outlook.connecting"] : t["outlook.connect"]}
+            </Button>
+          </div>
+          {!outlookConfigured && state ? (
+            <p className="text-xs text-muted-foreground">{t["outlook.unavailable"]}</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t["outlook.hint"]}</p>
+          )}
+        </CardContent>
+      </Card>
+
       {connections.map((connection) => (
         <Card key={connection.id}>
           <CardHeader className="flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-base">{connection.accountEmail}</CardTitle>
+            <CardTitle className="text-base">
+              {connection.accountEmail.startsWith("pending:")
+                ? t["outlook.pendingAccount"]
+                : connection.accountEmail}
+            </CardTitle>
             <Badge variant={connection.status === "CONNECTED" ? "default" : "secondary"}>
               {t[`status.${connection.status === "REAUTH_REQUIRED" ? "reauth_required" : connection.status.toLowerCase()}`] ??
                 connection.status}
@@ -201,7 +282,31 @@ export function EmailExtensionClient() {
               {t["status.lastSync"]}:{" "}
               {connection.lastSyncAt ? formatDateTime(connection.lastSyncAt) : "—"}
             </div>
-            <div className="flex gap-2">
+            <div className="text-xs text-muted-foreground">
+              {t["status.lastVerified"]}:{" "}
+              {connection.lastVerifiedAt ? formatDateTime(connection.lastVerifiedAt) : "—"}
+            </div>
+            {connection.lastError ? (
+              <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {errorKey(connection.lastError, t)}
+              </p>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              {connection.provider === "OUTLOOK" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void connectOutlook()}
+                  disabled={busy !== null || !outlookConfigured}
+                >
+                  {busy === "outlook-connect" ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : null}
+                  {connection.status === "REAUTH_REQUIRED"
+                    ? t["connection.reauth"]
+                    : t["connection.reconnect"]}
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 size="sm"

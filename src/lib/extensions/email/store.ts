@@ -22,17 +22,59 @@ export type NeteaseCredentialBundle = {
   port: number;
 };
 
-export type EmailCredentialBundle = NeteaseCredentialBundle;
+/**
+ * Microsoft OAuth token envelope. The client id is public application
+ * metadata; access/refresh tokens never exist outside this sealed bundle.
+ */
+export type OutlookCredentialBundle = {
+  v: 1;
+  kind: "MICROSOFT_OAUTH";
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  scope?: string;
+  clientId: string;
+};
+
+export type EmailCredentialBundle =
+  | NeteaseCredentialBundle
+  | OutlookCredentialBundle;
+
+/** In-flight Microsoft OAuth flow, sealed between authorize redirect and callback. */
+export type OutlookPendingFlow = {
+  v: 1;
+  state: string;
+  codeVerifier: string;
+  redirectUri: string;
+  clientId: string;
+  expiresAt: number;
+};
 
 type SealedRow = {
   encryptedCredential: string | null;
   credentialIv: string | null;
 };
 
+type PendingRow = {
+  pendingCipher: string | null;
+  pendingIv: string | null;
+};
+
+async function sealEmailSecret(plaintext: string) {
+  try {
+    return await sealApiKeySecret(plaintext);
+  } catch (error) {
+    if (error instanceof CredentialStoreError) {
+      throw new EmailError(EMAIL_ERROR.STORE_UNAVAILABLE);
+    }
+    throw error;
+  }
+}
+
 export async function sealCredential(
   bundle: EmailCredentialBundle,
 ): Promise<{ encryptedCredential: string; credentialIv: string }> {
-  const sealed = await sealApiKeySecret(JSON.stringify(bundle));
+  const sealed = await sealEmailSecret(JSON.stringify(bundle));
   return { encryptedCredential: sealed.encryptedKey, credentialIv: sealed.iv };
 }
 
@@ -69,8 +111,53 @@ export async function loadCredential(
     ) {
       return bundle;
     }
+    if (
+      bundle.kind === "MICROSOFT_OAUTH" &&
+      typeof bundle.accessToken === "string" &&
+      typeof bundle.clientId === "string"
+    ) {
+      return bundle;
+    }
     return null;
   } catch {
     throw new EmailError(EMAIL_ERROR.SECRET_UNREADABLE);
+  }
+}
+
+export async function sealOutlookPendingFlow(
+  flow: OutlookPendingFlow,
+): Promise<{ pendingCipher: string; pendingIv: string }> {
+  const sealed = await sealEmailSecret(JSON.stringify(flow));
+  return { pendingCipher: sealed.encryptedKey, pendingIv: sealed.iv };
+}
+
+/**
+ * Unseal an in-flight OAuth flow. An unreadable pending flow is treated as
+ * absent: the connection was never established on this install and the user
+ * can simply restart authorization. Token bundles use the stricter loader above.
+ */
+export async function loadOutlookPendingFlow(
+  row: PendingRow,
+): Promise<OutlookPendingFlow | null> {
+  if (!row.pendingCipher || !row.pendingIv) return null;
+  try {
+    const plaintext = await resolveApiKeySecret({
+      encryptedKey: row.pendingCipher,
+      iv: row.pendingIv,
+    });
+    const flow = JSON.parse(plaintext) as OutlookPendingFlow;
+    if (
+      flow?.v !== 1 ||
+      typeof flow.state !== "string" ||
+      typeof flow.codeVerifier !== "string" ||
+      typeof flow.redirectUri !== "string" ||
+      typeof flow.clientId !== "string" ||
+      typeof flow.expiresAt !== "number"
+    ) {
+      return null;
+    }
+    return flow;
+  } catch {
+    return null;
   }
 }

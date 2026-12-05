@@ -12,6 +12,7 @@ import {
   connectNetease,
   disconnectEmailConnection,
   getEmailExtensionState,
+  startOutlookConnect,
   triggerEmailSync,
   type EmailExtensionState,
 } from "@/lib/extensions/email/service";
@@ -63,6 +64,22 @@ export async function connectNeteaseAction(input: {
     };
   } catch (error) {
     return fail(error, "Failed to connect the NetEase mailbox");
+  }
+}
+
+/**
+ * Starts the Microsoft public-client OAuth flow. Only the authorization URL
+ * is returned; PKCE verifier/state remain sealed server-side in the pending
+ * connection row.
+ */
+export async function startOutlookConnectAction(): Promise<
+  ActionResult<{ authorizationUrl: string }>
+> {
+  try {
+    const user = await requireUser();
+    return { success: true, data: await startOutlookConnect({ userId: user.id }) };
+  } catch (error) {
+    return fail(error, "Failed to start Microsoft sign-in");
   }
 }
 

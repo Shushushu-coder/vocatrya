@@ -67,6 +67,18 @@ export const EMAIL_ERROR = {
   PROPOSAL_ALREADY_RESOLVED: "EMAIL_PROPOSAL_ALREADY_RESOLVED",
   CONFIRM_INVALID: "EMAIL_CONFIRM_INVALID",
   MATCH_REQUIRED: "EMAIL_MATCH_REQUIRED",
+  REAUTH_REQUIRED: "EMAIL_REAUTH_REQUIRED",
+  RATE_LIMITED: "EMAIL_RATE_LIMITED",
+  ACCESS_DENIED: "EMAIL_ACCESS_DENIED",
+  SYNC_CURSOR_EXPIRED: "EMAIL_SYNC_CURSOR_EXPIRED",
+  OAUTH_NOT_CONFIGURED: "EMAIL_OAUTH_NOT_CONFIGURED",
+  OAUTH_FAILED: "EMAIL_OAUTH_FAILED",
+  OAUTH_DENIED: "EMAIL_OAUTH_DENIED",
+  OAUTH_ADMIN_CONSENT_REQUIRED: "EMAIL_OAUTH_ADMIN_CONSENT_REQUIRED",
+  OAUTH_UNSUPPORTED_ACCOUNT: "EMAIL_OAUTH_UNSUPPORTED_ACCOUNT",
+  OAUTH_STATE_MISMATCH: "EMAIL_OAUTH_STATE_MISMATCH",
+  OAUTH_FLOW_EXPIRED: "EMAIL_OAUTH_FLOW_EXPIRED",
+  OAUTH_SCOPE_MISSING: "EMAIL_OAUTH_SCOPE_MISSING",
 } as const;
 export type EmailErrorCode = (typeof EMAIL_ERROR)[keyof typeof EMAIL_ERROR];
 
@@ -74,6 +86,7 @@ export class EmailError extends Error {
   constructor(
     public code: EmailErrorCode,
     message?: string,
+    public retryAfterMs?: number,
   ) {
     super(message ?? code);
     this.name = "EmailError";
@@ -101,6 +114,10 @@ export type NormalizedMailItem = {
   folderKey: string;
   subject: string | null;
   fromAddress: string | null;
+  fromDisplayName?: string | null;
+  /** RFC822 Message-ID when the provider exposes it; never persisted raw. */
+  internetMessageId?: string | null;
+  threadKey?: string | null;
   receivedAt: Date;
   /** Sanitized + truncated plain text. Never the raw body. */
   textSnippet: string;
