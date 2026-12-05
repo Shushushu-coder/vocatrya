@@ -29,6 +29,7 @@ import { buildP1P2AgentTools } from "./p1p2Tools";
 import { buildUserMemoryTool } from "./userMemory";
 import type { PermissionMode } from "../preferences";
 import type { ManagedTurnContext } from "../managedTurnTypes";
+import type { TurnExecutionPlan } from "../turnExecutionPlan";
 
 // The three nested tools deliberately break the "a tool touches neither the
 // route nor provider resolution" rule in CLAUDE.md: they run their own
@@ -94,6 +95,10 @@ export function buildAgentTools(ctx: {
   pastConversationsSearchEnabled?: boolean;
   /** M2/§4.5 settings switch — explicit false keeps user_memory out. */
   longTermMemoryEnabled?: boolean;
+  /** D10 precompiled turn plan. When present it is the single authority for
+   * canonical mode and the effective tool surface; individual boolean inputs
+   * remain for legacy callers that have not yet been migrated. */
+  executionPlan?: Readonly<TurnExecutionPlan>;
   /**
    * Native streaming-loop heavy task bridge. Present only on the API native
    * loop; the legacy app-orchestrated comparison path keeps its synchronous
@@ -110,7 +115,7 @@ export function buildAgentTools(ctx: {
   // block each other.
   const nestedGuard: NestedGenerationGuard = { running: false };
 
-  const canonicalJobs = ctx.canonicalJobs === true || ctx.freshNativeFull === true;
+  const canonicalJobs = ctx.executionPlan?.canonicalJobs ?? (ctx.canonicalJobs === true || ctx.freshNativeFull === true);
   const tools: ToolSet = {
     add_job: buildAddJobTool(ctx.userId, ctx.pastedText, {
       canonical: canonicalJobs,
@@ -243,7 +248,7 @@ export function buildAgentTools(ctx: {
   // Effective set = role allowlist ∩ registered runtime tools (built after
   // the canonical rebind above so Insight's match_job is the approval-gated
   // variant wherever the runtime gates it).
-  const allowed = new Set(effectiveAgentToolNames(ctx));
+  const allowed = new Set(ctx.executionPlan?.allowedToolNames ?? effectiveAgentToolNames(ctx));
   for (const name of Object.keys(tools)) {
     if (!allowed.has(name)) delete tools[name];
   }

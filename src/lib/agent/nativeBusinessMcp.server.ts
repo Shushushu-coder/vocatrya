@@ -127,6 +127,7 @@ import {
   listTasksForAgent,
 } from "@/lib/agent/businessP1P2";
 import { log } from "@/lib/telemetry";
+import { agentTurnCorrelationFields } from "@/lib/agent/errors";
 
 export const NATIVE_BUSINESS_MCP_SERVER_KEY = "vocatrya_business";
 export const NATIVE_BUSINESS_MCP_TOKEN_ENV = "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN";
@@ -296,6 +297,9 @@ export interface NativeBusinessTicketRecord {
   unified: boolean;
   /** D06: compound Step 2 code guard forcing today_plan add -> suggest draft card. */
   forceTodayPlanSuggestOnly: boolean;
+  taskExtraTools: readonly string[] | null;
+  pastConversationsSearchEnabled: boolean;
+  longTermMemoryEnabled: boolean;
   /** Proposal IDs genuinely created by THIS turn's MCP calls — prevents spoofed approval cards. */
   mintedProposalIds: Set<string>;
   expiresAt: number;
@@ -338,6 +342,8 @@ export function mintNativeBusinessTicket(input: {
   stepId?: string | null;
   unified?: boolean;
   forceTodayPlanSuggestOnly?: boolean;
+  pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
   now?: number;
 }): NativeBusinessTicketRecord {
   const now = input.now ?? Date.now();
@@ -361,6 +367,8 @@ export function mintNativeBusinessTicket(input: {
       notionTools: NOTION_ALL_TOOL_NAMES,
       feishuTools: FEISHU_ALL_TOOL_NAMES,
       taskExtraTools: input.taskExtraTools,
+      pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
+      longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
     }),
   );
 
@@ -392,6 +400,9 @@ export function mintNativeBusinessTicket(input: {
     stepId: typeof input.stepId === "string" ? input.stepId : null,
     unified: input.unified === true,
     forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly === true,
+    taskExtraTools: input.taskExtraTools ? Object.freeze([...input.taskExtraTools]) : null,
+    pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
+    longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
     mintedProposalIds: new Set<string>(),
     expiresAt: now + NATIVE_BUSINESS_TICKET_TTL_MS,
   };
@@ -695,6 +706,23 @@ export function findNativeBusinessTool(
   }
 }
 
+function nativeMcpLogFields(
+  record: NativeBusinessTicketRecord,
+  tool: string,
+  error: unknown,
+): Record<string, string> {
+  return {
+    tool,
+    ...agentTurnCorrelationFields({
+      conversationId: record.conversationId,
+      requestId: record.requestId,
+      turnKey: record.turnKey,
+      executionPath: "NATIVE_CODEX_V1",
+      error,
+    }),
+  };
+}
+
 export type NativeBusinessCallResult =
   | { ok: true; content: { type: "text"; text: string }[] }
   | { ok: false; error: string };
@@ -786,6 +814,9 @@ export async function executeNativeBusinessToolCall(input: {
     notionTools: NOTION_ALL_TOOL_NAMES,
     feishuTools: FEISHU_ALL_TOOL_NAMES,
     unified: record.unified,
+    taskExtraTools: record.taskExtraTools,
+    pastConversationsSearchEnabled: record.pastConversationsSearchEnabled,
+    longTermMemoryEnabled: record.longTermMemoryEnabled,
   });
   if (!roleAllowed.includes(name)) {
     return { ok: false, error: "tool forbidden for conversation role" };
@@ -818,7 +849,7 @@ export async function executeNativeBusinessToolCall(input: {
         });
         return okJson(result);
       } catch (error) {
-        log.error("[native-mcp] core read tool failed", { tool: name, error: String(error) });
+        log.error("[native-mcp] core read tool failed", nativeMcpLogFields(record, name, error));
         return { ok: false, error: "tool execution failed" };
       }
     }
@@ -853,7 +884,7 @@ export async function executeNativeBusinessToolCall(input: {
       });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] extension read tool failed", { tool: name, error: String(error) });
+      log.error("[native-mcp] extension read tool failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -894,7 +925,7 @@ export async function executeNativeBusinessToolCall(input: {
         }),
       );
     } catch (error) {
-      log.error("[native-mcp] p1p2 write proposal failed", { tool: name, error: String(error) });
+      log.error("[native-mcp] p1p2 write proposal failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "failed to create approval proposal" };
     }
   }
@@ -922,7 +953,7 @@ export async function executeNativeBusinessToolCall(input: {
       });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] review_resume failed", { error: String(error) });
+      log.error("[native-mcp] review_resume failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -961,7 +992,7 @@ export async function executeNativeBusinessToolCall(input: {
         }),
       );
     } catch (error) {
-      log.error("[native-mcp] questions_write proposal failed", { error: String(error) });
+      log.error("[native-mcp] questions_write proposal failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "failed to create approval proposal" };
     }
   }
@@ -1001,7 +1032,7 @@ export async function executeNativeBusinessToolCall(input: {
           }),
         );
       } catch (error) {
-        log.error("[native-mcp] job progress proposal failed", { tool: name, error: String(error) });
+        log.error("[native-mcp] job progress proposal failed", nativeMcpLogFields(record, name, error));
         return { ok: false, error: "failed to create approval proposal" };
       }
     }
@@ -1023,7 +1054,7 @@ export async function executeNativeBusinessToolCall(input: {
           });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] job progress direct write failed", { tool: name, error: String(error) });
+      log.error("[native-mcp] job progress direct write failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -1067,7 +1098,7 @@ export async function executeNativeBusinessToolCall(input: {
           }),
         );
       } catch (error) {
-        log.error("[native-mcp] today_plan proposal failed", { error: String(error) });
+        log.error("[native-mcp] today_plan proposal failed", nativeMcpLogFields(record, name, error));
         return { ok: false, error: "failed to create approval proposal" };
       }
     }
@@ -1081,7 +1112,7 @@ export async function executeNativeBusinessToolCall(input: {
       });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] today_plan direct write failed", { error: String(error) });
+      log.error("[native-mcp] today_plan direct write failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -1117,7 +1148,7 @@ export async function executeNativeBusinessToolCall(input: {
           }),
         );
       } catch (error) {
-        log.error("[native-mcp] add_job proposal failed", { error: String(error) });
+        log.error("[native-mcp] add_job proposal failed", nativeMcpLogFields(record, name, error));
         return { ok: false, error: "failed to create approval proposal" };
       }
     }
@@ -1131,7 +1162,7 @@ export async function executeNativeBusinessToolCall(input: {
       });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] add_job direct write failed", { error: String(error) });
+      log.error("[native-mcp] add_job direct write failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -1173,7 +1204,7 @@ export async function executeNativeBusinessToolCall(input: {
           }),
         );
       } catch (error) {
-        log.error("[native-mcp] match_job proposal failed", { error: String(error) });
+        log.error("[native-mcp] match_job proposal failed", nativeMcpLogFields(record, name, error));
         return { ok: false, error: "failed to create approval proposal" };
       }
     }
@@ -1191,7 +1222,7 @@ export async function executeNativeBusinessToolCall(input: {
       });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] match_job direct write failed", { error: String(error) });
+      log.error("[native-mcp] match_job direct write failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -1229,7 +1260,7 @@ export async function executeNativeBusinessToolCall(input: {
           }),
         );
       } catch (error) {
-        log.error("[native-mcp] interview_write proposal failed", { error: String(error) });
+        log.error("[native-mcp] interview_write proposal failed", nativeMcpLogFields(record, name, error));
         return { ok: false, error: "failed to create approval proposal" };
       }
     }
@@ -1243,7 +1274,7 @@ export async function executeNativeBusinessToolCall(input: {
       });
       return okJson(result);
     } catch (error) {
-      log.error("[native-mcp] interview_write direct write failed", { error: String(error) });
+      log.error("[native-mcp] interview_write direct write failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "tool execution failed" };
     }
   }
@@ -1288,10 +1319,7 @@ export async function executeNativeBusinessToolCall(input: {
         }),
       );
     } catch (error) {
-      log.error("[native-mcp] detached proposal creation failed", {
-        tool: name,
-        error: String(error),
-      });
+      log.error("[native-mcp] detached proposal creation failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "failed to create approval proposal" };
     }
   }

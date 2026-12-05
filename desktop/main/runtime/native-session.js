@@ -348,7 +348,7 @@ function nativeSessionReady(version, model) {
   return isNativeVersionSupported(version) && NATIVE_MODELS.includes(model);
 }
 
-function createNativeSessionParser({ model, prompt, instructions, threadId, cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp, imageItems }) {
+function createNativeSessionParser({ model, prompt, instructions, threadId, cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp, imageItems, correlation }) {
   // Re-validate at the protocol boundary so a direct parser caller is just
   // as fail-closed as runNativeSession: invalid input never spawns a turn.
   const safeImageItems = sanitizeNativeImageInputs(imageItems);
@@ -369,7 +369,21 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
   const events = [];
   const send = (value) => { try { stdin?.write(JSON.stringify(value) + "\n"); } catch { fail("NATIVE_PROTOCOL_ERROR"); } };
   const end = () => { try { stdin?.end(); } catch { /* already closed */ } };
-  const fail = (code) => { if (!terminal) { terminal = { ok: false, code }; events.push({ type: "error", code }); end(); } };
+  const fail = (code) => {
+    if (!terminal) {
+      terminal = { ok: false, code };
+      events.push({ type: "error", code });
+      const fields = correlation && typeof correlation === "object" ? {
+        conversationId: typeof correlation.conversationId === "string" ? correlation.conversationId : undefined,
+        turnKey: typeof correlation.turnKey === "string" ? correlation.turnKey : undefined,
+        requestId: typeof correlation.requestId === "string" ? correlation.requestId : undefined,
+        executionPath: typeof correlation.executionPath === "string" ? correlation.executionPath : "NATIVE_CODEX_V1",
+        errorCategory: code === "NATIVE_CANCELLED" ? "USER_ABORTED" : code === "AI_EXECUTION_TIMEOUT" ? "TRANSIENT_UPSTREAM" : "AUTH_QUOTA_CONFIG",
+      } : undefined;
+      if (fields) console.error("[native-session] turn_failed", JSON.stringify({ code, ...fields }));
+      end();
+    }
+  };
   const request = (id, method, params) => { pending.add(id); send({ id, method, params }); };
   const interrupt = () => {
     cancelled = true;
@@ -562,7 +576,7 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
   };
 }
 
-async function runNativeSession({ allowedVersions, expectedVersion, invocation, model, prompt, instructions, threadId, profileDir, signal, timeoutMs, onEvent, nativeMcp: rawNativeMcp, images, runner = runRuntimeCommand }) {
+async function runNativeSession({ allowedVersions, expectedVersion, invocation, model, prompt, instructions, threadId, profileDir, signal, timeoutMs, onEvent, nativeMcp: rawNativeMcp, images, correlation, runner = runRuntimeCommand }) {
   const nativeMcp = sanitizeNativeMcpConfig(rawNativeMcp);
   // The bridge is mandatory for native sessions — a missing or malformed
   // descriptor must fail the boundary, never silently degrade to no tools.
@@ -571,7 +585,7 @@ async function runNativeSession({ allowedVersions, expectedVersion, invocation, 
   if (!imageItems) return { ok: false, code: "NATIVE_IMAGE_INPUT_INVALID" };
   const catalogFile = path.join(invocation.cwd, "native-model-catalog.json");
   fs.writeFileSync(catalogFile, JSON.stringify(NATIVE_CATALOG));
-  const parser = createNativeSessionParser({ model, prompt, instructions, threadId, cwd: invocation.cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp, imageItems });
+  const parser = createNativeSessionParser({ model, prompt, instructions, threadId, cwd: invocation.cwd, profileDir, catalogFile, expectedVersion, allowedVersions, nativeMcp, imageItems, correlation });
   const controller = new AbortController();
   let grace;
   const abort = () => { parser.interrupt(); grace = setTimeout(() => controller.abort(), 1500); };

@@ -14,6 +14,91 @@ export { parseAgentStreamError } from "./streamError";
 
 type ErrorContext = { provider?: string; model?: string };
 
+export const AGENT_ERROR_CATEGORY = {
+  TRANSIENT_UPSTREAM: "TRANSIENT_UPSTREAM",
+  AUTH_QUOTA_CONFIG: "AUTH_QUOTA_CONFIG",
+  USER_ABORTED: "USER_ABORTED",
+} as const;
+export type AgentErrorCategory =
+  (typeof AGENT_ERROR_CATEGORY)[keyof typeof AGENT_ERROR_CATEGORY];
+
+const TRANSIENT_BUSINESS_CODES = new Set([
+  "GATEWAY_NETWORK",
+  "GATEWAY_RESPONSE",
+  "GATEWAY_TIMEOUT",
+  "AI_EXECUTION_TIMEOUT",
+  "BACKEND_UNAVAILABLE",
+]);
+
+/**
+ * D10 three-way error taxonomy. Unknown failures intentionally fall into the
+ * non-retryable AUTH_QUOTA_CONFIG bucket: fail-closed honesty is safer than
+ * treating an unrecognized upstream shape as replayable.
+ */
+export function classifyAgentError(error: unknown): AgentErrorCategory {
+  const name = nameOf(error);
+  const message = messageOf(error);
+  if (
+    name === "AbortError" ||
+    (/aborted|abort signal/i.test(message) && name !== "TimeoutError")
+  ) {
+    return AGENT_ERROR_CATEGORY.USER_ABORTED;
+  }
+  if (error instanceof AIBusinessError && TRANSIENT_BUSINESS_CODES.has(error.code)) {
+    return AGENT_ERROR_CATEGORY.TRANSIENT_UPSTREAM;
+  }
+  if (
+    name === "TimeoutError" ||
+    /fetch failed|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|bad gateway|service unavailable|gateway timeout/i.test(message)
+  ) {
+    return AGENT_ERROR_CATEGORY.TRANSIENT_UPSTREAM;
+  }
+  return AGENT_ERROR_CATEGORY.AUTH_QUOTA_CONFIG;
+}
+
+function boundedCorrelationId(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 256
+    ? value
+    : undefined;
+}
+
+/** D10 correlation identity: the user message id when present, requestId as fallback. */
+export function turnKeyForConversationRequest(request: {
+  requestId: string;
+  messages?: Array<{ role?: string; id?: string }>;
+}): string {
+  const messages = request.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "user" && typeof messages[i]?.id === "string") {
+      return messages[i]!.id!;
+    }
+  }
+  return request.requestId;
+}
+
+/** Small structured-log projection. IDs only — never prompts, cookies, tokens or credentials. */
+export function agentTurnCorrelationFields(input: {
+  conversationId?: string | null;
+  requestId?: string | null;
+  turnKey?: string | null;
+  executionPath?: string | null;
+  error?: unknown;
+}): Record<string, string> {
+  const fields: Record<string, string> = {};
+  const conversationId = boundedCorrelationId(input.conversationId);
+  const requestId = boundedCorrelationId(input.requestId);
+  const turnKey = boundedCorrelationId(input.turnKey);
+  const executionPath = boundedCorrelationId(input.executionPath);
+  if (conversationId) fields.conversationId = conversationId;
+  if (requestId) fields.requestId = requestId;
+  if (turnKey) fields.turnKey = turnKey;
+  if (executionPath) fields.executionPath = executionPath;
+  if (input.error !== undefined) {
+    fields.errorCategory = classifyAgentError(input.error);
+  }
+  return fields;
+}
+
 // The single fixed fallback. Never interpolate error.message into what the
 // client sees — provider SDKs leak request context into their messages.
 const GENERIC = "Something went wrong on that turn. Try asking again.";

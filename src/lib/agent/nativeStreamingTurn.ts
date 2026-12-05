@@ -282,6 +282,7 @@ export async function runNativeStreamingTurn(
             forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
             pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
             longTermMemoryEnabled: input.longTermMemoryEnabled,
+            executionPlan: input.executionPlan,
             backgroundTasks: {
               connectionId,
               provider: resolvedProvider,
