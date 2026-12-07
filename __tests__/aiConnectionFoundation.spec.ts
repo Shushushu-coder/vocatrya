@@ -283,6 +283,7 @@ describe("registry + secret guard", () => {
     expect(isAIConnectionStatus("REAUTH_REQUIRED")).toBe(true);
     expect(isAIAssignmentPurpose("GLOBAL_DEFAULT")).toBe(true);
     expect(isAIAssignmentPurpose("INTERVIEW")).toBe(true);
+    expect(isAIAssignmentPurpose("JOB_PATROL")).toBe(true);
   });
 
   it("rejects secret-looking keys in providerMetadata", () => {

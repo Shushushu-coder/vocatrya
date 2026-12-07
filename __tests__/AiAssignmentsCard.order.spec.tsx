@@ -75,6 +75,7 @@ it("renders Base (Default + Router), AI Roles (Pilot/Insight/Reflect), and reord
     "ai-assign-row-RESUME",
     "ai-assign-row-MATCH_ANALYSIS",
     "ai-assign-row-CAREER_REFLECTION",
+    "ai-assign-row-JOB_PATROL",
   ]);
   expect(screen.queryByTestId("ai-assign-row-INTERVIEW")).not.toBeInTheDocument();
   expect(screen.queryByTestId("ai-assign-row-CAREER_DIALOGUE")).not.toBeInTheDocument();
@@ -87,7 +88,7 @@ it("applies a stored specialized order while Base and AI Roles stay pinned first
   );
   render(<AiAssignmentsCard />);
   await waitFor(() =>
-    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(8),
+    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(9),
   );
   expect(rowOrder()).toEqual([
     "ai-assign-row-GLOBAL_DEFAULT",
@@ -98,6 +99,7 @@ it("applies a stored specialized order while Base and AI Roles stay pinned first
     "ai-assign-row-CAREER_REFLECTION",
     "ai-assign-row-MATCH_ANALYSIS",
     "ai-assign-row-RESUME",
+    "ai-assign-row-JOB_PATROL",
   ]);
 });
 
@@ -108,7 +110,7 @@ it("drops unknown entries and appends specialized purposes missing from a stale 
   );
   render(<AiAssignmentsCard />);
   await waitFor(() =>
-    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(8),
+    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(9),
   );
   expect(rowOrder()).toEqual([
     "ai-assign-row-GLOBAL_DEFAULT",
@@ -119,6 +121,7 @@ it("drops unknown entries and appends specialized purposes missing from a stale 
     "ai-assign-row-CAREER_REFLECTION",
     "ai-assign-row-RESUME",
     "ai-assign-row-MATCH_ANALYSIS",
+    "ai-assign-row-JOB_PATROL",
   ]);
 });
 
@@ -127,7 +130,7 @@ it("exposes drag handles on specialized rows only — Base and AI Role rows are 
   await waitFor(() =>
     expect(screen.getByTestId("ai-assign-row-RESUME")).toBeInTheDocument(),
   );
-  for (const purpose of ["RESUME", "MATCH_ANALYSIS", "CAREER_REFLECTION"]) {
+  for (const purpose of ["RESUME", "MATCH_ANALYSIS", "CAREER_REFLECTION", "JOB_PATROL"]) {
     expect(
       screen.getByTestId(`ai-assign-drag-${purpose}`),
     ).toBeInTheDocument();
