@@ -13,8 +13,8 @@ export class BackupError extends Error {
   }
 }
 
-export const BACKUP_FORMAT_VERSION = 17;
-export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] as const;
+export const BACKUP_FORMAT_VERSION = 18;
+export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] as const;
 export type SupportedBackupFormatVersion =
   (typeof SUPPORTED_BACKUP_FORMAT_VERSIONS)[number];
 
@@ -39,6 +39,7 @@ export const ManifestSchema = z.object({
     z.literal(15),
     z.literal(16),
     z.literal(17),
+    z.literal(18),
   ]),
   appVersion: z.string(),
   appName: z.string().optional(),
@@ -599,6 +600,47 @@ const JobOpportunityNote = z.object({
   jobOpportunityId: id,
   content: str,
   createdAt: dt,
+  updatedAt: dt,
+});
+
+const PatrolSource = z.object({
+  id,
+  companyName: str,
+  listUrl: str,
+  normalizedListUrl: str,
+  adapterKind: str,
+  seedKeywordsJson: str,
+  matchMode: str,
+  strictTermsJson: str,
+  relatedTermsJson: str,
+  termsCustomized: z.boolean(),
+  locationsJson: str,
+  isEnabled: z.boolean(),
+  baselineInitializedAt: optDt,
+  lastCheckedAt: optDt,
+  lastSuccessAt: optDt,
+  lastRunStatus: str,
+  lastErrorCode: optStr,
+  lastFoundTotal: int,
+  createdAt: dt,
+  updatedAt: dt,
+});
+
+const PatrolDiscoveredPosting = z.object({
+  id,
+  sourceId: id,
+  fingerprint: str,
+  title: str,
+  postingUrl: str,
+  locationText: optStr,
+  departmentText: optStr,
+  publishedText: optStr,
+  matchTier: str,
+  matchedTerm: str,
+  status: str,
+  acceptedJobOpportunityId: optId,
+  discoveredAt: dt,
+  decidedAt: optDt,
   updatedAt: dt,
 });
 
@@ -1580,6 +1622,8 @@ export const BackupDataSchema = z.object({
   JobDescriptionVersion: group(JobDescriptionVersion),
   JobDescriptionParse: group(JobDescriptionParse),
   JobOpportunityNote: group(JobOpportunityNote),
+  PatrolSource: group(PatrolSource),
+  PatrolDiscoveredPosting: group(PatrolDiscoveredPosting),
   CareerMaterialItem: group(CareerMaterialItem),
   CareerInternshipDetail: group(CareerInternshipDetail),
   CareerEmploymentDetail: group(CareerEmploymentDetail),

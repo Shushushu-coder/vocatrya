@@ -83,6 +83,10 @@ const OPTIONAL_FKS = new Set<string>([
   // the backup keeps its content with a null source — the entry survives,
   // the pointer never impersonates a conversation it did not come from.
   "UserMemoryEntry.sourceConversationId",
+  // SetNull conversion pointer: if the accepted opportunity is absent from
+  // an older/pruned backup, the patrol posting survives as undecided-looking
+  // metadata rather than failing the restore or pointing at nothing.
+  "PatrolDiscoveredPosting.acceptedJobOpportunityId",
 ]);
 
 // Lock/provenance pointers that must SURVIVE dangling, not degrade: a

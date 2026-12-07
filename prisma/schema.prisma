@@ -106,6 +106,11 @@ model User {
   // EXT-EMAIL read-only recruiting-mail intake (additive backrelations only).
   emailConnections     EmailConnection[]
   emailIntakeProposals EmailIntakeProposal[]
+
+  // SMART-PATROL user-owned sources, inbox decisions and local seen cursors.
+  patrolSources            PatrolSource[]
+  patrolDiscoveredPostings PatrolDiscoveredPosting[]
+  patrolSeenFingerprints   PatrolSeenFingerprint[]
 }
 
 /// Instance-level A+B readiness marker. Runtime enablement reads this row
@@ -990,11 +995,85 @@ model JobOpportunity {
   // Agent long tasks anchored on this opportunity (additive backrelation).
   agentTasks AgentTask[]
 
+  // SMART-PATROL postings accepted into this opportunity (additive backrelation).
+  patrolDiscoveredPostings PatrolDiscoveredPosting[]
+
   @@index([userId, status])
   @@index([userId, deadline])
   @@index([userId, archivedAt])
   @@index([companyId, campaignId])
   @@index([companyId, normalizedTitle])
+}
+
+model PatrolSource {
+  id                    String    @id @default(cuid())
+  userId                String
+  companyName           String
+  listUrl               String
+  normalizedListUrl     String
+  adapterKind           String    @default("AUTO")
+  seedKeywordsJson      String
+  matchMode             String    @default("RELATED")
+  strictTermsJson       String    @default("[]")
+  relatedTermsJson      String    @default("[]")
+  termsCustomized       Boolean   @default(false)
+  locationsJson         String    @default("[]")
+  isEnabled             Boolean   @default(true)
+  baselineInitializedAt DateTime?
+  lastCheckedAt         DateTime?
+  lastSuccessAt         DateTime?
+  lastRunStatus         String    @default("NEVER")
+  lastErrorCode         String?
+  lastFoundTotal        Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user             User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postings         PatrolDiscoveredPosting[]
+  seenFingerprints PatrolSeenFingerprint[]
+
+  @@index([userId, isEnabled, lastCheckedAt])
+}
+
+model PatrolDiscoveredPosting {
+  id                       String    @id @default(cuid())
+  userId                   String
+  sourceId                 String
+  fingerprint              String
+  title                    String
+  postingUrl               String
+  locationText             String?
+  departmentText           String?
+  publishedText            String?
+  matchTier                String
+  matchedTerm              String
+  status                   String    @default("NEW")
+  acceptedJobOpportunityId String?
+  discoveredAt             DateTime  @default(now())
+  decidedAt                DateTime?
+  updatedAt                DateTime  @updatedAt
+
+  user                   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  source                 PatrolSource    @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  acceptedJobOpportunity JobOpportunity? @relation(fields: [acceptedJobOpportunityId], references: [id], onDelete: SetNull)
+
+  @@unique([sourceId, fingerprint])
+  @@index([userId, status, discoveredAt])
+}
+
+model PatrolSeenFingerprint {
+  id          String   @id @default(cuid())
+  userId      String
+  sourceId    String
+  fingerprint String
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  source PatrolSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceId, fingerprint])
+  @@index([sourceId, lastSeenAt])
 }
 
 model JobOpportunityNote {

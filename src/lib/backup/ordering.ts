@@ -92,6 +92,8 @@ export type BackupModel =
   | "JobSearchPreference"
   | "RecruitmentCampaign"
   | "JobOpportunity"
+  | "PatrolSource"
+  | "PatrolDiscoveredPosting"
   | "JobDescriptionVersion"
   | "JobDescriptionParse"
   | "JobOpportunityNote"
@@ -551,6 +553,21 @@ export const MODEL_SPECS: Record<BackupModel, ModelSpec> = {
     fks: { jobOpportunityId: "JobOpportunity" },
     scope: byUser,
   },
+  PatrolSource: {
+    delegate: "patrolSource",
+    owner: "userId",
+    fks: {},
+    scope: byUser,
+  },
+  PatrolDiscoveredPosting: {
+    delegate: "patrolDiscoveredPosting",
+    owner: "userId",
+    fks: {
+      sourceId: "PatrolSource",
+      acceptedJobOpportunityId: "JobOpportunity",
+    },
+    scope: byUser,
+  },
   CareerMaterialItem: {
     delegate: "careerMaterialItem",
     owner: "userId",
@@ -1006,6 +1023,8 @@ export const INSERT_ORDER: BackupModel[] = [
   "JobDescriptionVersion",
   "JobDescriptionParse",
   "JobOpportunityNote",
+  "PatrolSource",
+  "PatrolDiscoveredPosting",
   "CareerMaterialItem",
   "CareerInternshipDetail",
   "CareerEmploymentDetail",
