@@ -17,7 +17,7 @@ import {
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
 const FEATURE_ON = {
   ...process.env,

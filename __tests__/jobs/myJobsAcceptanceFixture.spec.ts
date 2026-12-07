@@ -18,13 +18,13 @@ import {
   ACCEPTANCE_WORKPLACE,
   cleanupMyJobsAcceptanceFixture,
   seedMyJobsAcceptanceFixture,
-} from "../e2e/support/myJobsAcceptanceFixture";
+} from "../../e2e/support/myJobsAcceptanceFixture";
 import {
   makeTestDbUrl,
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
 const ctx = makeTestDbUrl();
 const prisma = new PrismaClient({ datasources: { db: { url: ctx.url } } });
