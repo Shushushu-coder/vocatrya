@@ -4,7 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import type { UIMessage } from "ai";
 import { admitConversationRequest, admittedApprovalToolCallIds } from "@/lib/agent/conversationRequest";
 import { AgentChatRequestSchema } from "@/models/agent.schema";
-import { makeTestDbUrl, pushSchema, resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { makeTestDbUrl, pushSchema, resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const ctx = makeTestDbUrl();
 pushSchema(ctx.url);

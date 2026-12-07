@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { seedAccount } from './helpers/backupTestDb';
+import { seedAccount } from '../helpers/backupTestDb';
 import { beginNativeTurn, saveNativeBinding, restartNativeContext, nativeReadiness, resolveNativeChatEntry, normalizeNativeSearchEvent } from '@/lib/agent/nativeSession.server';
 import { AGENT_NATIVE_SEARCH_PART_TYPE } from '@/models/agent.model';
 import { cancelConversationRequest, type ConversationRequest } from '@/lib/agent/conversationRequest';
 import db from '@/lib/db';
 import { buildBackupZip } from '@/lib/backup/export';
 import { importBackup } from '@/lib/backup/import';
-const ctx=await vi.hoisted(async()=>{const h=await import('./helpers/backupTestDb');const d=h.makeTestDbUrl();h.pushSchema(d.url);return {...d,runtimeVersion:'0.169.0'};});
+const ctx=await vi.hoisted(async()=>{const h=await import('../helpers/backupTestDb');const d=h.makeTestDbUrl();h.pushSchema(d.url);return {...d,runtimeVersion:'0.169.0'};});
 vi.mock('@/lib/db',async()=>{const {PrismaClient}=await import('@prisma/client');return {default:new PrismaClient({datasources:{db:{url:ctx.url}}})};});
 vi.mock('@/lib/ai/streaming-execution',()=>({fetchAccountRuntimeState:vi.fn(async()=>({runtimeReady:true,runtimeVersion:ctx.runtimeVersion,nativeSession:{ready:true,version:'0.169.0',models:['gpt-6.1-sol'],configHash:'config'}}))}));
 vi.mock('@/lib/scheduler',()=>({syncSchedulerState:vi.fn()}));

@@ -1,8 +1,8 @@
 // @vitest-environment node
 import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
-import { makeAbTestDbUrl, preparePrismaProject, migrateDeploy, copyMigrationBySuffix } from "./helpers/abSchemaTestDb";
-import { seedAccount } from "./helpers/backupTestDb";
+import { makeAbTestDbUrl, preparePrismaProject, migrateDeploy, copyMigrationBySuffix } from "../helpers/abSchemaTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 it("upgrades existing task and event rows without losing recovery evidence", async () => {
   const ctx = makeAbTestDbUrl();

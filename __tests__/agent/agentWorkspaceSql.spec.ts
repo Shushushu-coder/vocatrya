@@ -12,7 +12,7 @@ import {
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 import {
   AB_ROLLOUT_SCOPE_ENV,
   AB_RUNTIME_FEATURE_ENV,

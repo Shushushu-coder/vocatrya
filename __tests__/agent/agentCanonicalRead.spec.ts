@@ -16,7 +16,7 @@ import {
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
 const ctx = makeTestDbUrl();
 process.env.DATABASE_URL = ctx.url;

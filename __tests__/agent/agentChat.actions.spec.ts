@@ -18,7 +18,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { getAccountRuntimeCapabilities } = require(
-  "../desktop/main/runtime/capabilities.js",
+  "../../desktop/main/runtime/capabilities.js",
 );
 
 const prisma = new PrismaClient();

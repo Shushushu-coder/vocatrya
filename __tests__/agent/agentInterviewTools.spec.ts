@@ -14,7 +14,7 @@ import {
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 import { buildInterviewWriteTool } from "@/lib/agent/tools/interviewWrite";
 import { buildListInterviewsTool } from "@/lib/agent/tools/listInterviews";
 import { executeInterviewWrite } from "@/lib/agent/interviewWrite.server";
