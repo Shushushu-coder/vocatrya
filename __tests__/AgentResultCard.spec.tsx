@@ -102,6 +102,41 @@ describe("AgentResultCard", () => {
     expect(screen.getByText(/Applied immediately/)).toBeInTheDocument();
   });
 
+  it("renders a user_memory receipt with its one-click undo affordance", () => {
+    render(
+      <AgentResultCard
+        part={outputPart("user_memory", {
+          status: "written",
+          action: "upsert",
+          saved: true,
+          deleted: false,
+          created: true,
+          memoryId: "mem-1",
+          category: "career_goal",
+          key: "target_cities",
+          content: "Prefer remote backend roles in Shanghai.",
+          source: "AI_EXTRACTED",
+          undo: {
+            version: 1,
+            toolName: "user_memory",
+            action: "upsert",
+            status: "available",
+            entityKind: "user_memory",
+            entityId: "mem-1",
+            category: "career_goal",
+            key: "target_cities",
+            content: "Prefer remote backend roles in Shanghai.",
+            source: "AI_EXTRACTED",
+            created: true,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText("Memory saved")).toBeInTheDocument();
+    expect(screen.getByText("Prefer remote backend roles in Shanghai.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
   it("names entities it newly created, not ones it matched", () => {
     render(
       <AgentResultCard

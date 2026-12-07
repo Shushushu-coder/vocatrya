@@ -53,6 +53,18 @@ import { normalizeToolGroupIds, toolGroupUnlockState as createToolGroupUnlockSta
 
 const MAX_TOOL_REPAIR_ATTEMPTS = 2;
 
+// Authoritative write diffs are computed inside the tool's needsApproval
+// hook. AI SDK v6 emits tool-input-available before it awaits that hook, so
+// these inputs are held briefly and flushed once the approval request (or a
+// terminal tool event) proves the preview computation has settled.
+const PRE_APPROVAL_DIFF_TOOLS = new Set([
+  "update_job",
+  "update_application_status",
+  "interview_write",
+  "task_write",
+  "update_application_profile",
+]);
+
 const lastPagePointerByConversation = new Map<string, string>();
 const MAX_TRACKED_CONVERSATIONS = 500;
 
@@ -590,6 +602,18 @@ export async function runNativeStreamingTurn(
     } as UIMessageChunk;
   };
 
+  const writePreviewAwareInputChunk = (
+    chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>,
+    inputAvailableAtMs: number,
+  ): UIMessageChunk => {
+    const writePreview = peekWriteDiffPreview(chunk.toolCallId, chunk.input);
+    const displayChunk = writePreview ? { ...chunk, input: writePreview.input } : chunk;
+    return withToolTiming(displayChunk, {
+      inputAvailableAtMs,
+      ...(writePreview?.fieldDiffs.length ? { fieldDiffs: writePreview.fieldDiffs } : {}),
+    });
+  };
+
   const timedChunk = (chunk: UIMessageChunk): UIMessageChunk => {
     const now = Date.now();
     if (chunk.type === "reasoning-start") {
@@ -607,12 +631,7 @@ export async function runNativeStreamingTurn(
     }
     if (chunk.type === "tool-input-available") {
       toolInputStartedAt.set(chunk.toolCallId, now);
-      const writePreview = peekWriteDiffPreview(chunk.toolCallId, chunk.input);
-      const displayChunk = writePreview ? { ...chunk, input: writePreview.input } : chunk;
-      return withToolTiming(displayChunk, {
-        inputAvailableAtMs: now,
-        ...(writePreview?.fieldDiffs.length ? { fieldDiffs: writePreview.fieldDiffs } : {}),
-      });
+      return writePreviewAwareInputChunk(chunk, now);
     }
     if (chunk.type === "tool-output-available" || chunk.type === "tool-output-error") {
       const startedAt = toolInputStartedAt.get(chunk.toolCallId);
@@ -624,6 +643,25 @@ export async function runNativeStreamingTurn(
       });
     }
     return chunk;
+  };
+
+  const deferredDiffInputs = new Map<
+    string,
+    {
+      chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>;
+      inputAvailableAtMs: number;
+    }
+  >();
+  const flushDeferredDiffInput = (toolCallId: string): void => {
+    const deferred = deferredDiffInputs.get(toolCallId);
+    if (!deferred) return;
+    deferredDiffInputs.delete(toolCallId);
+    writer.write(writePreviewAwareInputChunk(deferred.chunk, deferred.inputAvailableAtMs));
+  };
+  const flushAllDeferredDiffInputs = (): void => {
+    for (const toolCallId of [...deferredDiffInputs.keys()]) {
+      flushDeferredDiffInput(toolCallId);
+    }
   };
 
   const flushOrderedToolOutputs = (flushAll = false) => {
@@ -652,17 +690,25 @@ export async function runNativeStreamingTurn(
         continue;
       }
       if (chunk.type === "start-step") {
+        flushAllDeferredDiffInputs();
         steps += 1;
         stepToolOrder = [];
         nextFlushIdx = 0;
         bufferedToolOutputs.clear();
       } else if (chunk.type === "tool-input-available") {
         stepToolOrder.push(chunk.toolCallId);
+        if (PRE_APPROVAL_DIFF_TOOLS.has(chunk.toolName)) {
+          const inputAvailableAtMs = Date.now();
+          toolInputStartedAt.set(chunk.toolCallId, inputAvailableAtMs);
+          deferredDiffInputs.set(chunk.toolCallId, { chunk, inputAvailableAtMs });
+          continue;
+        }
       } else if (
         chunk.type === "tool-output-available" ||
         chunk.type === "tool-output-error" ||
         chunk.type === "tool-output-denied"
       ) {
+        flushDeferredDiffInput(chunk.toolCallId);
         if (stepToolOrder.includes(chunk.toolCallId)) {
           // Stamp timing at arrival: the ordering buffer may hold a finished
           // concurrent tool while an earlier sibling still runs, and flush-time
@@ -672,14 +718,19 @@ export async function runNativeStreamingTurn(
           continue;
         }
       } else if (chunk.type === "finish-step") {
+        flushAllDeferredDiffInputs();
         flushOrderedToolOutputs(true);
+      } else if (chunk.type === "finish" || chunk.type === "error") {
+        flushAllDeferredDiffInputs();
       } else if (chunk.type === "text-delta") {
         answerChars += chunk.delta.length;
       } else if (chunk.type === "tool-approval-request") {
+        flushDeferredDiffInput(chunk.toolCallId);
         paused = true;
       }
       writer.write(timedChunk(chunk));
     }
+    flushAllDeferredDiffInputs();
   } catch (error) {
     if (!hasCapturedError) {
       hasCapturedError = true;

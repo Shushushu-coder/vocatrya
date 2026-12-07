@@ -1,4 +1,4 @@
-import { simulateReadableStream, tool, type ToolSet, type UIMessage } from "ai";
+import { readUIMessageStream, simulateReadableStream, tool, type ToolSet, type UIMessage, type UIMessageChunk } from "ai";
 import { z } from "zod";
 import { AIBusinessError } from "@/lib/ai/connections";
 import { executeAIConnectionTextStream } from "@/lib/ai/streaming-execution";
@@ -491,6 +491,11 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
         description: "write task",
         inputSchema: z.object({ action: z.string(), title: z.string().optional(), status: z.string().optional() }),
         needsApproval: async (input, approval) => {
+          // The production preview performs SQLite reads. AI SDK v6 has
+          // already emitted tool-input-available while this asynchronous
+          // approval hook is still settling; the stream adapter must hold and
+          // enrich the input chunk instead of losing the authoritative diff.
+          await new Promise((resolve) => setTimeout(resolve, 10));
           const stripped = { ...(input as Record<string, unknown>) };
           delete stripped.status;
           rememberWriteDiffPreview(approval.toolCallId, input, {
@@ -556,7 +561,32 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
     expect((writeInput?.toolMetadata as any)?.vocatrya?.fieldDiffs).toEqual([
       { field: "title", before: "Old", after: "Prepare" },
     ]);
+    const inputIndex = chunks.findIndex((c) => c.type === "tool-input-available" && c.toolCallId === "write-1");
+    const approvalIndex = chunks.findIndex((c) => c.type === "tool-approval-request" && c.toolCallId === "write-1");
+    expect(inputIndex).toBeGreaterThanOrEqual(0);
+    expect(approvalIndex).toBeGreaterThan(inputIndex);
     expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "write-1")).toBe(false);
+
+    // End-to-end UI-stream deserialization: the approval state transition
+    // must preserve the enriched input metadata exactly as the client reducer
+    // will persist and later reload it.
+    const stream = new ReadableStream<UIMessageChunk>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk as UIMessageChunk);
+        controller.close();
+      },
+    });
+    let deserialized: UIMessage | undefined;
+    for await (const message of readUIMessageStream({ stream })) {
+      deserialized = message as UIMessage;
+    }
+    const deserializedPart = deserialized?.parts.find(
+      (part) => part.type === "tool-task_write",
+    ) as { state?: string; toolMetadata?: Record<string, unknown> } | undefined;
+    expect(deserializedPart?.state).toBe("approval-requested");
+    expect((deserializedPart?.toolMetadata as any)?.vocatrya?.fieldDiffs).toEqual([
+      { field: "title", before: "Old", after: "Prepare" },
+    ]);
   });
 
   it("VOCA-S1: hides deferred tools initially and exposes them to later steps in the same turn after load_tool_group", async () => {

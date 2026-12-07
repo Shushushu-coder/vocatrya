@@ -179,6 +179,37 @@ describe("internal execution endpoint", () => {
       code: "CONNECTION_DISCONNECTED",
     });
   });
+
+  it("emits sanitized structured diagnostics for buffered execute failures", async () => {
+    const events = [];
+    const executeText = vi.fn(async () => ({ ok: false, code: "AI_EXECUTION_TIMEOUT" }));
+    const started = await startExecutionServer({
+      token: TOKEN,
+      service: { executeText },
+      diag: (event) => events.push(event),
+    });
+    server = started.server;
+    port = started.port;
+    const base = `http://127.0.0.1:${port}`;
+    const res = await post(base, "/internal/ai-connections/execute", {
+      ...VALID_BODY,
+      structuredOutput: { schema: { type: "object" }, schemaName: "vocatrya_unified_router" },
+    });
+    expect(res.status).toBe(200);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      event: "execute_text_failed",
+      stage: "desktop_execute_text",
+      upstreamCode: "AI_EXECUTION_TIMEOUT",
+      httpStatus: null,
+      model: "m1",
+      hasStructuredOutput: true,
+      schemaName: "vocatrya_unified_router",
+    });
+    expect(typeof events[0].elapsedMs).toBe("number");
+    expect(JSON.stringify(events[0])).not.toContain("hello");
+    expect(JSON.stringify(events[0])).not.toContain("t1");
+  });
 });
 
 describe("internal runtime-state endpoint", () => {
