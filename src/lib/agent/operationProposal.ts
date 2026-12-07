@@ -31,6 +31,8 @@ import {
   type AgentProposalStatus,
 } from "./operationProposalContract";
 import { effectiveAgentToolNames } from "./toolPermissions";
+import { normalizeAgentRole, type AgentRole } from "./agentRoles";
+import { readMessageAgentRole } from "./unifiedChatTypes";
 import {
   isLocalProposalWriteTool,
   localProposalSummaryOf,
@@ -77,6 +79,42 @@ function flipPartToResponded(
   });
 }
 
+function parseMaterialAgentRole(materialJson: string | null | undefined): AgentRole | null {
+  if (!materialJson) return null;
+  try {
+    const parsed = JSON.parse(materialJson) as { agentRole?: unknown };
+    return normalizeAgentRole(parsed?.agentRole);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the role whose tool ceiling authorizes approving a proposal:
+ * - Legacy role-bound conversations keep `conversation.agentRole` strictly
+ *   (NULL stays legacy general registry and never widens to Pilot-only writes).
+ * - Unified conversations (`chatMode === "UNIFIED"`) store `agentRole = NULL`
+ *   by design (D08); bind authorization to the proposal's own stamped
+ *   `material.agentRole`, falling back to `conversation.activeRole` for
+ *   pre-existing unified proposals created before role stamping.
+ */
+export function resolveProposalApprovalRole(
+  conversation: {
+    chatMode?: string | null;
+    agentRole: string | null;
+    activeRole?: string | null;
+  },
+  materialJson?: string | null,
+): AgentRole | null {
+  if (conversation.chatMode !== "UNIFIED") {
+    return normalizeAgentRole(conversation.agentRole);
+  }
+  return (
+    parseMaterialAgentRole(materialJson) ??
+    normalizeAgentRole(conversation.activeRole)
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Proposal creation (finish-time, inside the finish transaction)
 // ---------------------------------------------------------------------------
@@ -113,11 +151,15 @@ export async function createProposalsForResponseMessage(
     if (!parsed?.success) continue;
     // The proposal binds the connection it was created under — a later
     // dispatch under a different workspace/app refuses WORKSPACE_CHANGED.
-    const material = await detachedConnectionMaterial(
+    const baseMaterial = await detachedConnectionMaterial(
       input.userId,
       toolName,
       tx,
     );
+    const messageRole = readMessageAgentRole(input.message);
+    const material = messageRole
+      ? { ...baseMaterial, agentRole: messageRole }
+      : baseMaterial;
     try {
       await tx.agentOperationProposal.create({
         data: {
@@ -171,6 +213,7 @@ export async function createNativeOperationProposal(
     validatedInput: Record<string, unknown>;
     inputHash: string;
     material: Record<string, unknown>;
+    agentRole?: string | null;
     now?: Date;
   },
 ): Promise<{
@@ -200,6 +243,10 @@ export async function createNativeOperationProposal(
   const toolCallId = `native-mcp-${randomUUID()}`;
   const approvalId = randomUUID();
   const expiresAt = new Date(now.getTime() + AGENT_PROPOSAL_DECISION_TTL_MS);
+  const stampedRole = normalizeAgentRole(input.agentRole);
+  const material = stampedRole
+    ? { ...input.material, agentRole: stampedRole }
+    : input.material;
   const created = await db.agentOperationProposal.create({
     data: {
       userId: input.userId,
@@ -211,7 +258,7 @@ export async function createNativeOperationProposal(
       toolName: input.toolName,
       inputJson: JSON.stringify(input.validatedInput),
       inputHash: input.inputHash,
-      materialJson: JSON.stringify(input.material),
+      materialJson: JSON.stringify(material),
       status: AGENT_PROPOSAL_STATUS.PROPOSED,
       expiresAt,
     },
@@ -474,16 +521,18 @@ export async function decideOperationProposalInTx(
     if (!row.conversationId) return fail("PROPOSAL_SOURCE_DELETED");
     const conversation = await tx.chatConversation.findUnique({
       where: { id: row.conversationId },
-      select: { archivedAt: true, agentRole: true },
+      select: { archivedAt: true, agentRole: true, chatMode: true, activeRole: true },
     });
     if (!conversation) return fail("PROPOSAL_SOURCE_DELETED");
     if (conversation.archivedAt) return fail("PROPOSAL_SOURCE_ARCHIVED");
-    // The decision binds the tool surface the source conversation actually
-    // exposes — a NULL legacy role keeps the general registry, never widens.
+    // The decision binds the tool surface the source conversation/step actually
+    // exposes — legacy NULL never widens; unified conversations authorize
+    // against the proposal's stamped role (or activeRole fallback).
     const isLocal = isLocalProposalWriteTool(row.toolName);
     const provider = isLocal ? null : detachedProviderOf(row.toolName);
+    const effectiveRole = resolveProposalApprovalRole(conversation, row.materialJson);
     const effective = effectiveAgentToolNames({
-      agentRole: conversation.agentRole,
+      agentRole: effectiveRole,
       ...(provider === "feishu"
         ? { feishuTools: [row.toolName] }
         : provider === "notion"

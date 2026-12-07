@@ -415,7 +415,10 @@ async function accountChatResponse({
       }
       const message = error instanceof Error ? error.message : "";
       if (alreadyMapped.has(message)) return message;
-      const mapped = formatAgentStreamError(error, errorContext);
+      const mapped = formatAgentStreamError(error, {
+        ...errorContext,
+        aborted: turnSignal.aborted,
+      });
       alreadyMapped.add(mapped);
       return mapped;
     });
@@ -1156,7 +1159,10 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       }
       const message = error instanceof Error ? error.message : "";
       if (alreadyMapped.has(message)) return message;
-      const mapped = formatAgentStreamError(error, errorContext);
+      const mapped = formatAgentStreamError(error, {
+        ...errorContext,
+        aborted: turnSignal.aborted,
+      });
       alreadyMapped.add(mapped);
       return mapped;
     });

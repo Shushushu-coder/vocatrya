@@ -913,6 +913,7 @@ export async function executeNativeBusinessToolCall(input: {
         validatedInput: validated.data,
         inputHash: localProposalInputHash(validated.data),
         material: { pageJobId: record.pageJobId },
+        agentRole: record.agentRole,
       });
       record.mintedProposalIds.add(proposal.id);
       return okJson(
@@ -980,6 +981,7 @@ export async function executeNativeBusinessToolCall(input: {
         validatedInput: validated.data,
         inputHash: localProposalInputHash(validated.data),
         material: {},
+        agentRole: record.agentRole,
       });
       record.mintedProposalIds.add(proposal.id);
       return okJson(
@@ -1020,6 +1022,7 @@ export async function executeNativeBusinessToolCall(input: {
             freshNativeFull: record.freshNativeFull,
             pageJobId: record.pageJobId,
           },
+          agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
         return okJson(
@@ -1086,6 +1089,7 @@ export async function executeNativeBusinessToolCall(input: {
           validatedInput: validated.data,
           inputHash: localProposalInputHash(validated.data),
           material: { conversationId: record.conversationId },
+          agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
         return okJson(
@@ -1136,6 +1140,7 @@ export async function executeNativeBusinessToolCall(input: {
           validatedInput: validated.data,
           inputHash: localProposalInputHash(validated.data),
           material: { canonicalJobs: record.canonicalJobs },
+          agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
         return okJson(
@@ -1192,6 +1197,7 @@ export async function executeNativeBusinessToolCall(input: {
             model: record.model,
             provider: record.provider,
           },
+          agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
         return okJson(
@@ -1248,6 +1254,7 @@ export async function executeNativeBusinessToolCall(input: {
           validatedInput: validated.data,
           inputHash: localProposalInputHash(validated.data),
           material: { pageJobId: record.pageJobId },
+          agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
         return okJson(
@@ -1307,6 +1314,7 @@ export async function executeNativeBusinessToolCall(input: {
         validatedInput: parsed.data,
         inputHash,
         material,
+        agentRole: record.agentRole,
       });
       record.mintedProposalIds.add(proposal.id);
       return okJson(

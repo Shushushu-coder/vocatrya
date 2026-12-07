@@ -19,6 +19,7 @@ type ErrorContext = {
   requestId?: string | null;
   turnKey?: string | null;
   executionPath?: string | null;
+  aborted?: boolean;
 };
 
 export const AGENT_ERROR_CATEGORY = {
@@ -90,6 +91,7 @@ export function agentTurnCorrelationFields(input: {
   turnKey?: string | null;
   executionPath?: string | null;
   error?: unknown;
+  aborted?: boolean;
 }): Record<string, string> {
   const fields: Record<string, string> = {};
   const conversationId = boundedCorrelationId(input.conversationId);
@@ -100,7 +102,9 @@ export function agentTurnCorrelationFields(input: {
   if (requestId) fields.requestId = requestId;
   if (turnKey) fields.turnKey = turnKey;
   if (executionPath) fields.executionPath = executionPath;
-  if (input.error !== undefined) {
+  if (input.aborted === true) {
+    fields.errorCategory = AGENT_ERROR_CATEGORY.USER_ABORTED;
+  } else if (input.error !== undefined) {
     fields.errorCategory = classifyAgentError(input.error);
   }
   return fields;
@@ -153,6 +157,7 @@ export function mapAgentError(
       turnKey: context.turnKey,
       executionPath: context.executionPath,
       error,
+      aborted: context.aborted,
     }),
   });
 

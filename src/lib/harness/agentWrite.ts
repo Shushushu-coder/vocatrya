@@ -60,6 +60,7 @@ import {
   type LocalProposalWriteToolName,
 } from "@/lib/agent/localProposalWrite";
 import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
+import { resolveProposalApprovalRole } from "@/lib/agent/operationProposal";
 import {
   AGENT_PROPOSAL_OUTCOME,
   AGENT_PROPOSAL_REASON,
@@ -542,7 +543,7 @@ async function executeLocalAgentWriteTask(
   }
   const conversation = await db.chatConversation.findUnique({
     where: { id: proposal.conversationId },
-    select: { archivedAt: true, agentRole: true },
+    select: { archivedAt: true, agentRole: true, chatMode: true, activeRole: true },
   });
   if (!conversation) {
     await settle({
@@ -567,7 +568,11 @@ async function executeLocalAgentWriteTask(
     });
     return;
   }
-  const effective = effectiveAgentToolNames({ agentRole: conversation.agentRole });
+  const effectiveRole = resolveProposalApprovalRole(
+    conversation,
+    proposal.materialJson,
+  );
+  const effective = effectiveAgentToolNames({ agentRole: effectiveRole });
   if (!effective.includes(toolName)) {
     await settle({
       outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
@@ -1185,7 +1190,7 @@ export async function executeAgentWriteTask(
   }
   const conversation = await db.chatConversation.findUnique({
     where: { id: proposal.conversationId },
-    select: { archivedAt: true, agentRole: true },
+    select: { archivedAt: true, agentRole: true, chatMode: true, activeRole: true },
   });
   if (!conversation) {
     await settle({
@@ -1210,8 +1215,12 @@ export async function executeAgentWriteTask(
     });
     return;
   }
+  const effectiveRole = resolveProposalApprovalRole(
+    conversation,
+    proposal.materialJson,
+  );
   const effective = effectiveAgentToolNames({
-    agentRole: conversation.agentRole,
+    agentRole: effectiveRole,
     ...(spec.provider === "feishu"
       ? { feishuTools: [spec.toolName] }
       : { notionTools: [spec.toolName] }),

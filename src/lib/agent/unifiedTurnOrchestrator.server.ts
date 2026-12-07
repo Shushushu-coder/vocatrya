@@ -450,6 +450,7 @@ export async function unifiedChatResponse(input: {
     turnKey: turnKeyForConversationRequest(request),
     executionPath: "APP_ORCHESTRATED",
   };
+  const alreadyMappedErrors = new Set<string>();
   let routerTarget: Awaited<ReturnType<typeof resolveUnifiedRouterConfig>> | null = null;
   if (!layer0.hit) {
     try {
@@ -726,6 +727,8 @@ export async function unifiedChatResponse(input: {
             ? { reanswerOfMessageId: input.reanswerTargetMessageId }
             : {}),
         };
+
+        turnCorrelationContext.executionPath = step.executionPath;
 
         const executionPlan = resolveTurnExecutionPlan({
           executionPath: step.executionPath,
@@ -1222,6 +1225,15 @@ export async function unifiedChatResponse(input: {
           // D05/D07: if Step 1 succeeded and Step 2 failed at runtime, preserve Step 1
           // and surface honest Step 2 failure with single-step retry metadata instead of aborting Step 1!
           if (i > 0 && !isAbort) {
+            const stepMapped = formatAgentStreamError(stepError, {
+              provider: step.provider,
+              model: step.model,
+              conversationId,
+              requestId: request.requestId,
+              turnKey: userMessageId ?? request.requestId,
+              executionPath: step.executionPath,
+            });
+            alreadyMappedErrors.add(stepMapped);
             emitStatus({
               phase: "step_failed",
               turnId: createdTurnId!,
@@ -1229,14 +1241,7 @@ export async function unifiedChatResponse(input: {
               stepCount: lockedSteps.length,
               role: step.role,
               errorCode: errCode,
-              message: formatAgentStreamError(stepError, {
-                provider: step.provider,
-                model: step.model,
-                conversationId,
-                requestId: request.requestId,
-                turnKey: userMessageId ?? request.requestId,
-                executionPath: step.executionPath,
-              }),
+              message: stepMapped,
             });
             break;
           }
@@ -1250,7 +1255,14 @@ export async function unifiedChatResponse(input: {
       if (!turnSignal.aborted && !(error instanceof Error && error.name === "AbortError")) {
         turnFailed = true;
       }
-      return formatAgentStreamError(error, turnCorrelationContext);
+      const message = error instanceof Error ? error.message : "";
+      if (alreadyMappedErrors.has(message)) return message;
+      const mapped = formatAgentStreamError(error, {
+        ...turnCorrelationContext,
+        aborted: turnSignal.aborted,
+      });
+      alreadyMappedErrors.add(mapped);
+      return mapped;
     },
     onFinish: async ({ messages: finalMessages, isAborted }) => {
       const stopped = isAborted || turnSignal.aborted;
