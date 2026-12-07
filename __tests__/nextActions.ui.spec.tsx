@@ -173,15 +173,9 @@ describe("JourneySection", () => {
     const prepare = screen.getByTestId("journey-agent-prepare");
     const act = screen.getByTestId("journey-agent-act");
     const review = screen.getByTestId("journey-agent-review");
-    expect(prepare).toHaveTextContent(
-      "Ask Career Advisor — what the job wants, how to fix your resume",
-    );
-    expect(act).toHaveTextContent(
-      "Ask Action Pilot — log jobs, manage to-dos, run actions — always confirms first",
-    );
-    expect(review).toHaveTextContent(
-      "Ask Reflection Coach — talk through interviews and next steps",
-    );
+    expect(prepare).toHaveTextContent("Ask Voca");
+    expect(act).toHaveTextContent("Ask Voca");
+    expect(review).toHaveTextContent("Ask Voca");
     for (const button of [prepare, act, review]) {
       expect(button.textContent).not.toMatch(/notion/i);
     }
@@ -192,8 +186,8 @@ describe("JourneySection", () => {
     // No conversation, message, or prefilled context: open() is the whole
     // contract — with multi-agent landed, the same single entry passes the
     // stage's role (prepare→Insight, act→Pilot, review→Reflect).
-    expect(mocks.open).toHaveBeenNthCalledWith(1, { role: "insight" });
-    expect(mocks.open).toHaveBeenNthCalledWith(2, { role: "reflect" });
+    expect(mocks.open).toHaveBeenNthCalledWith(1, { skill: "career-advisor" });
+    expect(mocks.open).toHaveBeenNthCalledWith(2, { skill: "interview-coach" });
     expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });

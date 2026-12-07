@@ -116,6 +116,7 @@ function buildLoadToolGroupTool(ctx: {
   unlockedToolGroups?: readonly ToolGroupId[];
   toolGroupUnlockState?: { unlockedToolGroups: ToolGroupId[] };
   agentRole?: string | null;
+  voca?: boolean;
   freshNativeFull?: boolean;
   taskExtraTools?: readonly string[] | null;
   unified?: boolean;
@@ -146,6 +147,7 @@ function buildLoadToolGroupTool(ctx: {
       ) => {
         const visibleTools = visibleAgentToolNames({
           agentRole: ctx.agentRole,
+          voca: ctx.voca,
           freshNativeFull: ctx.freshNativeFull,
           notionTools: ctx.notionTools,
           feishuTools: ctx.feishuTools,
@@ -249,6 +251,7 @@ function buildLoadSkillTool(ctx: {
   unlockedToolGroups?: readonly ToolGroupId[];
   toolGroupUnlockState?: { unlockedToolGroups: ToolGroupId[] };
   agentRole?: string | null;
+  voca?: boolean;
   freshNativeFull?: boolean;
   taskExtraTools?: readonly string[] | null;
   unified?: boolean;
@@ -274,6 +277,7 @@ function buildLoadSkillTool(ctx: {
       ) => {
         const visibleTools = visibleAgentToolNames({
           agentRole: ctx.agentRole,
+          voca: ctx.voca,
           freshNativeFull: ctx.freshNativeFull,
           notionTools: ctx.notionTools,
           feishuTools: ctx.feishuTools,
@@ -373,6 +377,8 @@ export function buildAgentTools(ctx: {
    * (pre-multi-agent rows) keeps the full general-assistant registry.
    */
   agentRole?: string | null;
+  /** VOCA-S3 global assistant surface. Kept distinct from legacy NULL rows. */
+  voca?: boolean;
   /**
    * EXT-NOTION: the agent-tool names the connected Notion session can serve
    * (remote tools/list ∩ app allowlist, resolved by the route before build).

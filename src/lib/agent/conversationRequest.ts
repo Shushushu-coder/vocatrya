@@ -121,7 +121,7 @@ function admitMultimodalInputs(parts: UIMessage["parts"]): {
 }
 
 // Re-validates transient wire attachments re-supplied by the client during an
-// in-session regenerate / reanswer / retry_step. Only permitted when the
+// in-session regenerate / retry_step. Only permitted when the
 // target turn's persisted user message actually recorded media parts (prevents
 // smuggling new bytes onto a text-only turn); never persisted to SQLite.
 function admitWireMediaAttachments(
@@ -210,7 +210,7 @@ export type ConversationApprovalDecision = {
   editedInput?: Record<string, unknown>;
 };
 export type ConversationOperation = {
-  operation: "send" | "regenerate" | "approval" | "retry_step" | "reanswer";
+  operation: "send" | "regenerate" | "approval" | "retry_step";
   newMessage?: UIMessage;
   targetMessageId?: string;
   approvalId?: string;
@@ -393,22 +393,6 @@ export async function admitConversationRequest(input: ConversationOperation & {
           if (admitted.nativeImages.length > 0) nativeImages = admitted.nativeImages;
           if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
         }
-      } else if (input.operation === "reanswer") {
-        if (hasBlockingPending || !input.targetMessageId || !input.role) {
-          return { error: "CONVERSATION_TURN_CONFLICT" as const };
-        }
-        const target = messages.find(m => m.id === input.targetMessageId);
-        if (!target || target.role !== "assistant") {
-          return { error: "CONVERSATION_TURN_CONFLICT" as const };
-        }
-        if (input.attachments?.length) {
-          const admitted = admitWireMediaAttachments(input.attachments, messages);
-          if (!admitted) return { error: "NATIVE_IMAGE_INPUT_INVALID" as const };
-          if (admitted.nativeImages.length > 0) nativeImages = admitted.nativeImages;
-          if (admitted.mediaAttachments.length > 0) mediaAttachments = admitted.mediaAttachments;
-        }
-        // D05/D06: reanswer appends a new role reply while preserving existing
-        // messages, writes and approvals (never deletes or replays the target).
       } else if (input.operation === "regenerate") {
         const index = messages.findIndex(m => m.id === input.targetMessageId);
         const tail = messages.at(-1);

@@ -17,25 +17,16 @@ import {
 } from "@/lib/ai/managed-preflight-cache";
 import type { AgentRole } from "./agentRoles";
 import { APP_PATH, NATIVE_PATH, nativeReadinessReport } from "./nativeSession.server";
-import type { PlannedRouteStep } from "./unifiedRouter";
 
 export type UnifiedConfigSource =
   | "explicit"
   | "default"
   | "legacy_dialogue";
 
-export type ResolvedUnifiedRouterTarget = {
-  connectionId: string;
-  model: string;
-  provider: string;
-  backendKind: string;
-  configSource: UnifiedConfigSource;
-  connectionClass: "MANAGED" | "BYOK" | "ACCOUNT_LOGIN";
-  managedAiProvenance?: ManagedAiProvenanceV1;
-};
+export type UnifiedStepRole = AgentRole | "voca" | "general";
 
 export type ResolvedUnifiedStepTarget = {
-  role: AgentRole;
+  role: UnifiedStepRole;
   objective: string;
   connectionId: string;
   model: string;
@@ -60,8 +51,9 @@ function mapConfigSource(resolution: {
 
 /**
  * Checks whether the user has ANY unified/new-era assignment configured
- * (GLOBAL_DEFAULT, AGENT_*, or CAREER_DIALOGUE). Used to distinguish
- * unified-ready users from legacy null-lock `settings.ai` fixtures.
+ * (GLOBAL_DEFAULT, legacy AGENT_* rows, or CAREER_DIALOGUE). Used only to
+ * keep pre-VOCA unified rows on the orchestrated path; retired AGENT_* rows
+ * are read-only compatibility inputs, not editable routing slots.
  */
 export async function userHasUnifiedModelConfig(
   userId: string,
@@ -86,90 +78,6 @@ export async function userHasUnifiedModelConfig(
 }
 
 /**
- * Resolves the Layer 1 router model (D01/D07/D08-Q3):
- * AGENT_ROUTER -> GLOBAL_DEFAULT -> read-only legacy CAREER_DIALOGUE.
- * Explicit broken AGENT_ROUTER fails closed (never silently falls back).
- */
-export async function resolveUnifiedRouterConfig(
-  userId: string,
-  db: PrismaClient = prisma,
-): Promise<ResolvedUnifiedRouterTarget> {
-  const resolution = await resolveBusinessAIConfig(
-    { userId, purpose: "AGENT_ROUTER" },
-    db,
-  );
-  if (resolution.status === "INVALID_ASSIGNMENT") {
-    throw new AIBusinessError(
-      resolution.code,
-      `Smart Router configuration is unavailable (${resolution.code}). Check Model Configuration in Settings.`,
-    );
-  }
-  if (resolution.status !== "RESOLVED") {
-    throw new AIBusinessError(
-      AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
-      "No Default Model or Smart Router model is configured. Configure one in Settings > Model Configuration.",
-    );
-  }
-  const connection = await db.aIConnection.findFirst({
-    where: { id: resolution.connectionId, userId, archivedAt: null },
-    select: {
-      id: true,
-      provider: true,
-      backendKind: true,
-      authType: true,
-      credentialRef: true,
-      runtimeProfileRef: true,
-      accountIdentity: true,
-      status: true,
-      archivedAt: true,
-    },
-  });
-  if (!connection) {
-    throw new AIBusinessError(
-      AI_BUSINESS_ERROR_CODES.ASSIGNED_CONNECTION_UNAVAILABLE,
-      "Smart Router connection is unavailable.",
-    );
-  }
-  const cls = classifyAIConnection(connection);
-  if (cls === "INVALID") {
-    throw new AIBusinessError(
-      AI_BUSINESS_ERROR_CODES.UNSUPPORTED_PROVIDER_RUNTIME_COMBINATION,
-      "Smart Router connection has an invalid identity.",
-    );
-  }
-  let managedAiProvenance: ManagedAiProvenanceV1 | undefined;
-  if (isManagedResolution(resolution)) {
-    const bindInput = {
-      userId,
-      connectionId: resolution.connectionId,
-      model: resolution.model,
-      business: "CAREER_DIALOGUE",
-      resourceKey: `router:${userId}`,
-    };
-    const cached = getCachedManagedBinding(bindInput);
-    if (cached) {
-      managedAiProvenance = cached;
-    } else {
-      const lock = await bindManagedBusinessLock(bindInput);
-      managedAiProvenance =
-        decodeManagedAiProvenance(lock.managedAiProvenance) ?? undefined;
-      if (managedAiProvenance) {
-        setCachedManagedBinding(bindInput, managedAiProvenance);
-      }
-    }
-  }
-  return {
-    connectionId: resolution.connectionId,
-    model: resolution.model,
-    provider: resolution.provider,
-    backendKind: resolution.backendKind,
-    configSource: mapConfigSource(resolution),
-    connectionClass: cls,
-    managedAiProvenance,
-  };
-}
-
-/**
  * Resolves and pre-validates one role step (D07 + D08-Q3 + 1A):
  * AGENT_<ROLE> -> GLOBAL_DEFAULT -> read-only legacy CAREER_DIALOGUE.
  * Explicit broken binding fails closed with the stable business error code.
@@ -188,7 +96,7 @@ export type UnifiedExplicitSelection = {
 
 export async function resolveUnifiedStepConfig(
   userId: string,
-  step: PlannedRouteStep,
+  step: { role: UnifiedStepRole; objective: string },
   options: {
     conversationId: string;
     /** Explicit model pick locked onto the unified conversation via the composer model picker. */
@@ -247,8 +155,13 @@ export async function resolveUnifiedStepConfig(
     selectedBackendKind = connection.backendKind;
     configSource = "explicit";
   } else {
-    const purpose = agentRoleAssignmentPurpose(step.role);
-    const resolution = await resolveBusinessAIConfig({ userId, purpose }, db);
+    const voca = step.role === "voca" || step.role === "general";
+    const purpose = voca ? "AGENT_PILOT" : agentRoleAssignmentPurpose(step.role as AgentRole);
+    const resolution = await resolveBusinessAIConfig(
+      { userId, purpose },
+      db,
+      { vocaPilotFallback: voca },
+    );
     if (resolution.status === "INVALID_ASSIGNMENT") {
       throw new AIBusinessError(
         resolution.code,
@@ -379,7 +292,7 @@ export async function resolveUnifiedStepConfig(
  */
 export async function precheckUnifiedPlanSteps(
   userId: string,
-  steps: readonly PlannedRouteStep[],
+  steps: readonly { role: UnifiedStepRole; objective: string }[],
   options: {
     conversationId: string;
     explicitSelection?: UnifiedExplicitSelection | null;

@@ -25,11 +25,11 @@ import {
   DEFAULT_COMPANION_APPEARANCE,
   isDefaultCompanionAppearance,
   normalizeCompanionAppearance,
+  type CompanionAppearanceRole,
   type CompanionAppearanceSettings,
   type CompanionColorId,
   type CompanionShapeId,
 } from "@/lib/appearance/companions";
-import type { AgentRole } from "@/lib/agent/agentRoles";
 import { cn } from "@/lib/utils";
 import type { DisplaySettings as DisplaySettingsData } from "@/models/userSettings.model";
 
@@ -41,10 +41,8 @@ const THEME_OPTIONS: { value: ThemeValue; labelKey: string }[] = [
   { value: "system", labelKey: "settings.themeSystem" },
 ];
 
-const ROLE_SLOTS: { role: AgentRole; labelKey: string }[] = [
-  { role: "insight", labelKey: "settings.companionSlotInsight" },
-  { role: "pilot", labelKey: "settings.companionSlotPilot" },
-  { role: "reflect", labelKey: "settings.companionSlotReflect" },
+const ROLE_SLOTS: { role: CompanionAppearanceRole; labelKey: string }[] = [
+  { role: "voca", labelKey: "settings.companionSlotVoca" },
 ];
 
 const PRESET_LABEL_KEY: Record<string, string> = {
@@ -87,7 +85,7 @@ function companionAppearanceEquals(
   a: CompanionAppearanceSettings,
   b: CompanionAppearanceSettings,
 ): boolean {
-  return (["insight", "pilot", "reflect"] as const).every(
+  return (["voca", "insight", "pilot", "reflect"] as const).every(
     (role) => a[role].color === b[role].color && a[role].shape === b[role].shape,
   );
 }
@@ -268,7 +266,7 @@ function DisplaySettingsPanel() {
   );
 
   const handleRoleColorSelect = useCallback(
-    (role: AgentRole, color: CompanionColorId) => {
+    (role: CompanionAppearanceRole, color: CompanionColorId) => {
       const current = selectionCompanionsRef.current;
       commitCompanions({
         ...current,
@@ -279,7 +277,7 @@ function DisplaySettingsPanel() {
   );
 
   const handleRoleShapeSelect = useCallback(
-    (role: AgentRole, shape: CompanionShapeId) => {
+    (role: CompanionAppearanceRole, shape: CompanionShapeId) => {
       const current = selectionCompanionsRef.current;
       commitCompanions({
         ...current,
@@ -290,9 +288,10 @@ function DisplaySettingsPanel() {
   );
 
   const handlePresetSelect = useCallback(
-    (colors: Record<AgentRole, CompanionColorId>) => {
+    (colors: Record<"insight" | "pilot" | "reflect", CompanionColorId>) => {
       const current = selectionCompanionsRef.current;
       commitCompanions({
+        ...current,
         insight: { ...current.insight, color: colors.insight },
         pilot: { ...current.pilot, color: colors.pilot },
         reflect: { ...current.reflect, color: colors.reflect },
@@ -525,7 +524,7 @@ function DisplaySettingsPanel() {
               >
                 <div className="flex items-center gap-3">
                   <AgentRoleAvatar
-                    role={role}
+                    role={role === "voca" ? null : role}
                     size={36}
                     motion="idle"
                     label={t(labelKey)}
@@ -607,7 +606,7 @@ function DisplaySettingsPanel() {
                           )}
                         >
                           <AgentRoleAvatar
-                            role={role}
+                            role={role === "voca" ? null : role}
                             size={22}
                             motion="static"
                             colorOverride={currentStyle.color}

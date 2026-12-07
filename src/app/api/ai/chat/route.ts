@@ -707,7 +707,6 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
   const shouldRunUnified =
     conversation.chatMode === "UNIFIED" ||
     parsed.data.operation === "retry_step" ||
-    parsed.data.operation === "reanswer" ||
     (unifiedHeader &&
       conversation.executionPath !== "NATIVE_CODEX_V1" &&
       (await userHasUnifiedModelConfig(userId)));
@@ -737,11 +736,8 @@ const executePost = async (req: NextRequest, admitted: (request: ConversationReq
       conversation,
       request,
       operation: parsed.data.operation,
-      forcedRole: parsed.data.operation === "reanswer" ? parsed.data.role : null,
       retryTurnId: parsed.data.operation === "retry_step" ? parsed.data.turnId : undefined,
       retryStepIndex: parsed.data.operation === "retry_step" ? parsed.data.stepIndex : undefined,
-      reanswerTargetMessageId:
-        parsed.data.operation === "reanswer" ? parsed.data.targetMessageId : undefined,
       permissionMode,
       personalInstructions: preferences.personalInstructions,
       pastedText,

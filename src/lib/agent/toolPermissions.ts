@@ -24,6 +24,10 @@ const P1P2_WRITE_TOOLS = [
  */
 export type AgentToolSurfaceInput = {
   agentRole?: string | null;
+  /** VOCA-S3 global assistant surface: full business capability ceiling while
+   * keeping every approval gate below unchanged. Legacy NULL rows must keep
+   * `voca` unset/false so their pre-multi-agent permissions never widen. */
+  voca?: boolean;
   freshNativeFull?: boolean;
   notionTools?: readonly string[];
   feishuTools?: readonly string[];
@@ -42,6 +46,7 @@ export type AgentToolSurfaceInput = {
  */
 export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
   const role = normalizeAgentRole(input.agentRole);
+  const voca = input.voca === true;
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
   const names = ["add_job", "update_job", "update_application_status", "list_jobs", "list_questions",
@@ -51,22 +56,20 @@ export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
     "load_skill",
     // §8.4.2 is an evolved-role/Codex-bridge read primitive. The NULL legacy
     // general-assistant surface must not inherit it merely because NULL
-    // historically skips role filtering.
-    ...(role ? ["query_workspace_sql"] : []),
-    // questions_write is pilot-only by contract. In particular the NULL
-    // legacy general-assistant surface must not inherit it merely because
-    // NULL historically skips role filtering.
-    ...(role === "pilot" ? ["questions_write"] : []),
+    // historically skips role filtering; the global Voca surface explicitly does.
+    ...(role || voca ? ["query_workspace_sql"] : []),
+    // questions_write remains outside the NULL legacy general-assistant
+    // surface; Voca owns the retired Pilot capability superset.
+    ...(role === "pilot" || voca ? ["questions_write"] : []),
     "get_job", "list_interviews", "interview_write", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
     // §4.5 hot-path explicit memory tool: respects the long-term memory master
     // switch — explicit off keeps user_memory out of every surface.
     ...(input.longTermMemoryEnabled === false ? [] : ["user_memory"]),
     ...P1P2_READ_TOOLS,
-    // P1/P2 business writes are Pilot-only, matching questions_write: the
-    // NULL legacy general-assistant surface must not inherit them merely
-    // because it historically skips role filtering.
-    ...(role === "pilot" ? P1P2_WRITE_TOOLS : []),
+    // P1/P2 business writes historically belonged to Pilot. Voca inherits
+    // that full business-write capability; NULL legacy rows still do not.
+    ...(role === "pilot" || voca ? P1P2_WRITE_TOOLS : []),
     // M3 cross-session scenario search: independent settings switch, default
     // on — explicit off keeps the tool out of every surface (3C).
     ...(input.pastConversationsSearchEnabled === false ? [] : ["search_past_conversations"]),
@@ -77,12 +80,14 @@ export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
     // routing (D01/D08); legacy non-unified named roles keep suggest_role.
     ...(role && !input.unified ? ["suggest_role"] : []),
   ];
-  const extra = role === "pilot" ? input.taskExtraTools ?? [] : [];
+  const extra = role === "pilot" || voca ? input.taskExtraTools ?? [] : [];
   const pilotOnly = new Set(["update_job", "update_application_status"]);
   return names.filter(name =>
-    name === "load_tool_group" || name === "load_skill" || (role
-      ? AGENT_ROLE_TOOL_ALLOWLIST[role].includes(name) || extra.includes(name)
-      : !pilotOnly.has(name)),
+    name === "load_tool_group" || name === "load_skill" || (voca
+      ? true
+      : role
+        ? AGENT_ROLE_TOOL_ALLOWLIST[role].includes(name) || extra.includes(name)
+        : !pilotOnly.has(name)),
   );
 }
 

@@ -64,8 +64,10 @@ export function AgentRoleAvatar({
   shapeOverride?: CompanionShapeId;
 }) {
   const effective: AgentRole = role ?? "pilot";
+  const appearanceRole = role ?? "voca";
+  const avatarKey = role ?? "voca";
   const { getRoleStyle } = useCompanionAppearance();
-  const configured = getRoleStyle(effective);
+  const configured = getRoleStyle(appearanceRole);
   const colorId = colorOverride ?? configured.color;
   const shapeId = shapeOverride ?? configured.shape;
 
@@ -73,7 +75,7 @@ export function AgentRoleAvatar({
   const shapeSpec = COMPANION_SHAPES[shapeId];
 
   const rawId = useId();
-  const uid = `agent-avatar-${effective}-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const uid = `agent-avatar-${avatarKey}-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const bodyGradId = `${uid}-body`;
   const sheenGradId = `${uid}-sheen`;
 
@@ -96,7 +98,7 @@ export function AgentRoleAvatar({
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
-      data-testid={`agent-avatar-${effective}`}
+      data-testid={`agent-avatar-${avatarKey}`}
       data-avatar-motion={motion}
       data-avatar-color={colorId}
       data-avatar-shape={shapeId}

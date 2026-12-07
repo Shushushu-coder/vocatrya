@@ -6,96 +6,96 @@
     "null|fresh=false|notion=0|en": "b38572a913731b70b5c57c8efcabe935981b382ed484f9eaab83fe844027872c",
     "null|fresh=false|notion=7|zh-CN": "21c84feb4c6e4086da038b8595222260d0ff7f133609d4ed05ff3fffb772dae1",
     "null|fresh=false|notion=7|en": "354f20584f46dda3cbe0c19aa875f782192091a5a26f82ab0d531b71a4f26deb",
-    "null|fresh=false|notion=1|zh-CN": "9d02021603d22ca5e3daf20619d8654f1d49a5e9cb6b7d90be38e320b063c5a8",
-    "null|fresh=false|notion=1|en": "940f7bafbf47e6cd8452cf04932aa1ee3f55aea47f21146f8bbba68dc974b22f",
+    "null|fresh=false|notion=1|zh-CN": "f78aa0da41778e4f1089320e03e7875df4a470ad587524944b196aee4b7c48f1",
+    "null|fresh=false|notion=1|en": "89b2590288b1a53c96b0b5300ae875cf170c89c210d2ce2265a04dca1926465a",
     "null|fresh=true|notion=none|zh-CN": "4daa7642fe36cc6d9bde50775bf29dbb9c0f98d398fca3911cf577d6ed036813",
     "null|fresh=true|notion=none|en": "e9753c5796a208832622d8e627b4d2423165e0180b83d1f75598d08507ef73f1",
     "null|fresh=true|notion=0|zh-CN": "4daa7642fe36cc6d9bde50775bf29dbb9c0f98d398fca3911cf577d6ed036813",
     "null|fresh=true|notion=0|en": "e9753c5796a208832622d8e627b4d2423165e0180b83d1f75598d08507ef73f1",
     "null|fresh=true|notion=7|zh-CN": "b976ab34fe94bb491da90acb23f95231196aba54e17ba9cbba89875496b3df26",
     "null|fresh=true|notion=7|en": "91eda9bdc7929545a75a1a6aeb917baea2a0fbbe6a586ffaf1f73545e7e2fabd",
-    "null|fresh=true|notion=1|zh-CN": "9ae0b0f3b34172038fae97cec4a7124a5c81369bef6ef573b0e004c50148cc70",
-    "null|fresh=true|notion=1|en": "420a6436caaaaff8e598de7adc23c1a1d55434ef93a5760636d3be51369e1d3e",
+    "null|fresh=true|notion=1|zh-CN": "da55175662a6b1a24f341562eafb69dea536acbc25fed9a47b75b708eabd0243",
+    "null|fresh=true|notion=1|en": "fa82c5a25d8607a5797999f66d777417b46b5a8ea8b782bf5f5b5581dc59f022",
     "undefined|fresh=false|notion=none|zh-CN": "26563a5577e017cd80defa3216a74bd03bd6bf936ffadf81de53f34704d47681",
     "undefined|fresh=false|notion=none|en": "b38572a913731b70b5c57c8efcabe935981b382ed484f9eaab83fe844027872c",
     "undefined|fresh=false|notion=0|zh-CN": "26563a5577e017cd80defa3216a74bd03bd6bf936ffadf81de53f34704d47681",
     "undefined|fresh=false|notion=0|en": "b38572a913731b70b5c57c8efcabe935981b382ed484f9eaab83fe844027872c",
     "undefined|fresh=false|notion=7|zh-CN": "21c84feb4c6e4086da038b8595222260d0ff7f133609d4ed05ff3fffb772dae1",
     "undefined|fresh=false|notion=7|en": "354f20584f46dda3cbe0c19aa875f782192091a5a26f82ab0d531b71a4f26deb",
-    "undefined|fresh=false|notion=1|zh-CN": "9d02021603d22ca5e3daf20619d8654f1d49a5e9cb6b7d90be38e320b063c5a8",
-    "undefined|fresh=false|notion=1|en": "940f7bafbf47e6cd8452cf04932aa1ee3f55aea47f21146f8bbba68dc974b22f",
+    "undefined|fresh=false|notion=1|zh-CN": "f78aa0da41778e4f1089320e03e7875df4a470ad587524944b196aee4b7c48f1",
+    "undefined|fresh=false|notion=1|en": "89b2590288b1a53c96b0b5300ae875cf170c89c210d2ce2265a04dca1926465a",
     "undefined|fresh=true|notion=none|zh-CN": "4daa7642fe36cc6d9bde50775bf29dbb9c0f98d398fca3911cf577d6ed036813",
     "undefined|fresh=true|notion=none|en": "e9753c5796a208832622d8e627b4d2423165e0180b83d1f75598d08507ef73f1",
     "undefined|fresh=true|notion=0|zh-CN": "4daa7642fe36cc6d9bde50775bf29dbb9c0f98d398fca3911cf577d6ed036813",
     "undefined|fresh=true|notion=0|en": "e9753c5796a208832622d8e627b4d2423165e0180b83d1f75598d08507ef73f1",
     "undefined|fresh=true|notion=7|zh-CN": "b976ab34fe94bb491da90acb23f95231196aba54e17ba9cbba89875496b3df26",
     "undefined|fresh=true|notion=7|en": "91eda9bdc7929545a75a1a6aeb917baea2a0fbbe6a586ffaf1f73545e7e2fabd",
-    "undefined|fresh=true|notion=1|zh-CN": "9ae0b0f3b34172038fae97cec4a7124a5c81369bef6ef573b0e004c50148cc70",
-    "undefined|fresh=true|notion=1|en": "420a6436caaaaff8e598de7adc23c1a1d55434ef93a5760636d3be51369e1d3e",
-    "insight|fresh=false|notion=none|zh-CN": "0bdb4c711d01657118061bf05dca29488082fe853d0a47aa534d2528bdc0d416",
-    "insight|fresh=false|notion=none|en": "39a9b873fe65facf953718944109a5e124073c70d333d7e338649964eaa917b0",
-    "insight|fresh=false|notion=0|zh-CN": "0bdb4c711d01657118061bf05dca29488082fe853d0a47aa534d2528bdc0d416",
-    "insight|fresh=false|notion=0|en": "39a9b873fe65facf953718944109a5e124073c70d333d7e338649964eaa917b0",
-    "insight|fresh=false|notion=7|zh-CN": "9b10ba6fa24925fce5341f3b025232118ca30b88cdf73d41e75b23820e8907c4",
-    "insight|fresh=false|notion=7|en": "c929f68349449184353b90fe73e69398923599b6b21db7658086b11266f56855",
-    "insight|fresh=false|notion=1|zh-CN": "4b7e4e345110c173f43f6b14ef1223f7c78076ce88fcd756a920a911816f83ee",
-    "insight|fresh=false|notion=1|en": "dd53cc3fd756bfd45ba3e504c8644d1e72bfb58e8d461c2fe2038f34459a59ac",
-    "insight|fresh=true|notion=none|zh-CN": "1c4c4f2a537f4d41bb5f0be89427bfea359da70491357f6ba864f2905989853b",
-    "insight|fresh=true|notion=none|en": "f72355a36d078b9bffc0fae947268e5641881bbd27bc9d68278ce8fd205649be",
-    "insight|fresh=true|notion=0|zh-CN": "1c4c4f2a537f4d41bb5f0be89427bfea359da70491357f6ba864f2905989853b",
-    "insight|fresh=true|notion=0|en": "f72355a36d078b9bffc0fae947268e5641881bbd27bc9d68278ce8fd205649be",
-    "insight|fresh=true|notion=7|zh-CN": "fd00b3abb9257308044de17d02dfce222f7d4161d8406690643715ea1db7b8a9",
-    "insight|fresh=true|notion=7|en": "cbfbf5a2672771bd95a0f7b60c8bd8fa1227a19fe295a01f262af3b94106a477",
-    "insight|fresh=true|notion=1|zh-CN": "9d6fc03553518d7b48a62132ca0729dbd9e81d32371fa5717c9f7361f67ac336",
-    "insight|fresh=true|notion=1|en": "9472d440861fddcc9b13b5fb700a2098a4d9412a525127d4d37b4f12f5c28569",
-    "pilot|fresh=false|notion=none|zh-CN": "b0d380e1378c98d6ea662542a4c3c11e3dbf0126018bd357d8c1441a2b70dea9",
-    "pilot|fresh=false|notion=none|en": "b846e4585621510fefb1cd747b8c4403a5a46bcccee5acba7e74ed7d53392330",
-    "pilot|fresh=false|notion=0|zh-CN": "b0d380e1378c98d6ea662542a4c3c11e3dbf0126018bd357d8c1441a2b70dea9",
-    "pilot|fresh=false|notion=0|en": "b846e4585621510fefb1cd747b8c4403a5a46bcccee5acba7e74ed7d53392330",
-    "pilot|fresh=false|notion=7|zh-CN": "30a5256eb66741bb4234a85689912800fe5a3a842d5c3f6205643a7d258a6b11",
-    "pilot|fresh=false|notion=7|en": "be2c66d7190ca5e01be52a09c53196184f6a68d931fc228122f6eeeb4709aed9",
-    "pilot|fresh=false|notion=1|zh-CN": "c6f9ab839bbf9a06772dc8d133bae75c8e21a233245dfa42e0c4693abda61bef",
-    "pilot|fresh=false|notion=1|en": "4871424864a8ef658e71c17478b61563b230a108f2e3cb893148948c915bc0d2",
-    "pilot|fresh=true|notion=none|zh-CN": "719bb7725413371cd354820c5e95483b33b24f8ca6b24a5980ad01c3be0c94c2",
-    "pilot|fresh=true|notion=none|en": "6ab89d626f692ac63b18dc68295b0e6a24324362e3896a27b0c6c7f1118d2656",
-    "pilot|fresh=true|notion=0|zh-CN": "719bb7725413371cd354820c5e95483b33b24f8ca6b24a5980ad01c3be0c94c2",
-    "pilot|fresh=true|notion=0|en": "6ab89d626f692ac63b18dc68295b0e6a24324362e3896a27b0c6c7f1118d2656",
-    "pilot|fresh=true|notion=7|zh-CN": "875e3e3903c69e9ae50f3276554a54751c6d11b311cf29011192c1ca8612bac8",
-    "pilot|fresh=true|notion=7|en": "8d9a18662a72f2bb999236cc17cd760be2068879d2ec5822cb3b9ab5a0516d22",
-    "pilot|fresh=true|notion=1|zh-CN": "bc24b5ddc5450e3c9c3c1524e216d3ee8de904771e1e032b3d79d4de03bf1ccc",
-    "pilot|fresh=true|notion=1|en": "ab4593d904c77c4ef11773b8136b07488ed2f7dbcfced416663a2e12f0b15c78",
-    "reflect|fresh=false|notion=none|zh-CN": "74cab8dc378ebc50464a821a32f03a4f6e8e76de22ca49f69b89e64a5fbf4feb",
-    "reflect|fresh=false|notion=none|en": "a50a007527c2ead440318b1e0d2f8cb78b654912ac21639a60b8a200f4d9211b",
-    "reflect|fresh=false|notion=0|zh-CN": "74cab8dc378ebc50464a821a32f03a4f6e8e76de22ca49f69b89e64a5fbf4feb",
-    "reflect|fresh=false|notion=0|en": "a50a007527c2ead440318b1e0d2f8cb78b654912ac21639a60b8a200f4d9211b",
-    "reflect|fresh=false|notion=7|zh-CN": "c0ceb56840d5e44c2f04c8c7ce5b2d08bb8cf2e8059b6e55eda3fb756bafb898",
-    "reflect|fresh=false|notion=7|en": "7c8bcc5e209a2343218e7654a4333b09b6e542edb68636130b3d6bcef7c6f2a9",
-    "reflect|fresh=false|notion=1|zh-CN": "e78441bfcdf675652a8a283227a2c25c42b4be87a3c05c06e09845cd9060c03f",
-    "reflect|fresh=false|notion=1|en": "386e36ba8bb65fde1e040d447ec249579ba3cb0564dfc07de44854bea7501213",
-    "reflect|fresh=true|notion=none|zh-CN": "74cab8dc378ebc50464a821a32f03a4f6e8e76de22ca49f69b89e64a5fbf4feb",
-    "reflect|fresh=true|notion=none|en": "a50a007527c2ead440318b1e0d2f8cb78b654912ac21639a60b8a200f4d9211b",
-    "reflect|fresh=true|notion=0|zh-CN": "74cab8dc378ebc50464a821a32f03a4f6e8e76de22ca49f69b89e64a5fbf4feb",
-    "reflect|fresh=true|notion=0|en": "a50a007527c2ead440318b1e0d2f8cb78b654912ac21639a60b8a200f4d9211b",
-    "reflect|fresh=true|notion=7|zh-CN": "c0ceb56840d5e44c2f04c8c7ce5b2d08bb8cf2e8059b6e55eda3fb756bafb898",
-    "reflect|fresh=true|notion=7|en": "7c8bcc5e209a2343218e7654a4333b09b6e542edb68636130b3d6bcef7c6f2a9",
-    "reflect|fresh=true|notion=1|zh-CN": "e78441bfcdf675652a8a283227a2c25c42b4be87a3c05c06e09845cd9060c03f",
-    "reflect|fresh=true|notion=1|en": "386e36ba8bb65fde1e040d447ec249579ba3cb0564dfc07de44854bea7501213",
+    "undefined|fresh=true|notion=1|zh-CN": "da55175662a6b1a24f341562eafb69dea536acbc25fed9a47b75b708eabd0243",
+    "undefined|fresh=true|notion=1|en": "fa82c5a25d8607a5797999f66d777417b46b5a8ea8b782bf5f5b5581dc59f022",
+    "insight|fresh=false|notion=none|zh-CN": "a2654b75162f944bda2ce7bb3a32b14c61eb14c79b7fa8df7fead876bc5e9c43",
+    "insight|fresh=false|notion=none|en": "16102705ca8e4ce2be13278cc096412a253450df2cefed27c0fb07095cffea9a",
+    "insight|fresh=false|notion=0|zh-CN": "a2654b75162f944bda2ce7bb3a32b14c61eb14c79b7fa8df7fead876bc5e9c43",
+    "insight|fresh=false|notion=0|en": "16102705ca8e4ce2be13278cc096412a253450df2cefed27c0fb07095cffea9a",
+    "insight|fresh=false|notion=7|zh-CN": "ee4e6621179fedb69c40deb32eb44ee426774e8b1cadccb3569c58bd1e0a7eb4",
+    "insight|fresh=false|notion=7|en": "b5a5d3d1995fb4c606807f7921b88c1cf7983c1e9a75fab27ac4dca79068a0c9",
+    "insight|fresh=false|notion=1|zh-CN": "d41d19f885afc2ea6bd139bcd118ad327a50a4bc79b4b371088f6bbcaef8a62d",
+    "insight|fresh=false|notion=1|en": "a2479e715bc46e35382b311289cd8fd1dbe5471088ff8d06233a620fc7de4e3c",
+    "insight|fresh=true|notion=none|zh-CN": "9cb49e5f8b9837ce956433fac5c0d2e8a350605a74c0e4630364c0a79943930f",
+    "insight|fresh=true|notion=none|en": "baf9cd480422fe488a7f0e05a0e3a247eaf70d1541fcb8a31e5f8010412f9e83",
+    "insight|fresh=true|notion=0|zh-CN": "9cb49e5f8b9837ce956433fac5c0d2e8a350605a74c0e4630364c0a79943930f",
+    "insight|fresh=true|notion=0|en": "baf9cd480422fe488a7f0e05a0e3a247eaf70d1541fcb8a31e5f8010412f9e83",
+    "insight|fresh=true|notion=7|zh-CN": "8edbb8293b40bf8ab9d5d8c600ae39bcca57cc31540b6b41d64ca61776112121",
+    "insight|fresh=true|notion=7|en": "84614b137bb088f0328cf5baaaaf154a9fff7f12926d7b058e68b0bf79b4c9e0",
+    "insight|fresh=true|notion=1|zh-CN": "d0b0bb8d8f6067ae10426e4e3aabfa7ced212550672a2dfbdc155c7ada8389bf",
+    "insight|fresh=true|notion=1|en": "b151c6071f241528fa04bcfd7158f768230864b56473682fc56a04d380e54b1a",
+    "pilot|fresh=false|notion=none|zh-CN": "50ef47366cb800e95885fe4851ad23f695f1d05758b8c1b9cd00656f32fef387",
+    "pilot|fresh=false|notion=none|en": "e29ae69c07b434c8260d6f1a44eeaec9b180163aba4b1f825202f05fbcf7b31c",
+    "pilot|fresh=false|notion=0|zh-CN": "50ef47366cb800e95885fe4851ad23f695f1d05758b8c1b9cd00656f32fef387",
+    "pilot|fresh=false|notion=0|en": "e29ae69c07b434c8260d6f1a44eeaec9b180163aba4b1f825202f05fbcf7b31c",
+    "pilot|fresh=false|notion=7|zh-CN": "509f64b28f91ca108eba0eee7461b31e5d8321263b0985d111989bf9aa2ddd14",
+    "pilot|fresh=false|notion=7|en": "f0ad4fa1dfc407c5dacd294411ed8bf5c9e2421a358d1064fa6e45c165ed9db0",
+    "pilot|fresh=false|notion=1|zh-CN": "77c394c214682612141c097b00204908dac6e5d36f3ccf50c21477d06d9835d1",
+    "pilot|fresh=false|notion=1|en": "dbb1b01e04da11bc46179a74a81cd625e81e402597d099b5854e23215645aa4e",
+    "pilot|fresh=true|notion=none|zh-CN": "9e84e6c24f4535cc41f5a2096586caafc8251cd89d1b12236ede74e347d43f24",
+    "pilot|fresh=true|notion=none|en": "425a8de1433c4fba355951ed89c7c5f6585bad42cd8c69509e4a6b686e25e2f9",
+    "pilot|fresh=true|notion=0|zh-CN": "9e84e6c24f4535cc41f5a2096586caafc8251cd89d1b12236ede74e347d43f24",
+    "pilot|fresh=true|notion=0|en": "425a8de1433c4fba355951ed89c7c5f6585bad42cd8c69509e4a6b686e25e2f9",
+    "pilot|fresh=true|notion=7|zh-CN": "ae7f02ebad02433abf08be734c85b2e38a56f4f6a5c4e1ae2b460c867642956c",
+    "pilot|fresh=true|notion=7|en": "8205d73176143c7f3f73440c8135668c841e6760668eb67c053b2f572e08d9fc",
+    "pilot|fresh=true|notion=1|zh-CN": "ec5ed0f17ff28f9911ee854b11a8d0ff4b7974964f85a3da06677f26378e4431",
+    "pilot|fresh=true|notion=1|en": "924ab43f274a44d8bccb3509f198e827c031bd52690c04b9ebd983aec7372074",
+    "reflect|fresh=false|notion=none|zh-CN": "972e2091a21e4b514f99ff6107f99ee7adcbd8fea7e64c4ea66f8f898407faa6",
+    "reflect|fresh=false|notion=none|en": "20521fcc30933166f97dd71f3d15fe18b9c7cdddcab568f677d3da7613ef01e2",
+    "reflect|fresh=false|notion=0|zh-CN": "972e2091a21e4b514f99ff6107f99ee7adcbd8fea7e64c4ea66f8f898407faa6",
+    "reflect|fresh=false|notion=0|en": "20521fcc30933166f97dd71f3d15fe18b9c7cdddcab568f677d3da7613ef01e2",
+    "reflect|fresh=false|notion=7|zh-CN": "592ebf01082bf27ba9c4e0fc66f0e2b75abe7e5d72079a5339ced3fa22afff44",
+    "reflect|fresh=false|notion=7|en": "477e2d7c737f01650ae2be15f5488a911ee527fcbf10015f982f2a881b55963a",
+    "reflect|fresh=false|notion=1|zh-CN": "30359d5caff3e70c555816740bfb5966dc078f6f6d491cc2a35b57e2ae472677",
+    "reflect|fresh=false|notion=1|en": "b157a83ad7caa82367c2b75c12c0f2ab9f06553ee50cd444c5f41bad2f6ec058",
+    "reflect|fresh=true|notion=none|zh-CN": "972e2091a21e4b514f99ff6107f99ee7adcbd8fea7e64c4ea66f8f898407faa6",
+    "reflect|fresh=true|notion=none|en": "20521fcc30933166f97dd71f3d15fe18b9c7cdddcab568f677d3da7613ef01e2",
+    "reflect|fresh=true|notion=0|zh-CN": "972e2091a21e4b514f99ff6107f99ee7adcbd8fea7e64c4ea66f8f898407faa6",
+    "reflect|fresh=true|notion=0|en": "20521fcc30933166f97dd71f3d15fe18b9c7cdddcab568f677d3da7613ef01e2",
+    "reflect|fresh=true|notion=7|zh-CN": "592ebf01082bf27ba9c4e0fc66f0e2b75abe7e5d72079a5339ced3fa22afff44",
+    "reflect|fresh=true|notion=7|en": "477e2d7c737f01650ae2be15f5488a911ee527fcbf10015f982f2a881b55963a",
+    "reflect|fresh=true|notion=1|zh-CN": "30359d5caff3e70c555816740bfb5966dc078f6f6d491cc2a35b57e2ae472677",
+    "reflect|fresh=true|notion=1|en": "b157a83ad7caa82367c2b75c12c0f2ab9f06553ee50cd444c5f41bad2f6ec058",
     "bogus|fresh=false|notion=none|zh-CN": "26563a5577e017cd80defa3216a74bd03bd6bf936ffadf81de53f34704d47681",
     "bogus|fresh=false|notion=none|en": "b38572a913731b70b5c57c8efcabe935981b382ed484f9eaab83fe844027872c",
     "bogus|fresh=false|notion=0|zh-CN": "26563a5577e017cd80defa3216a74bd03bd6bf936ffadf81de53f34704d47681",
     "bogus|fresh=false|notion=0|en": "b38572a913731b70b5c57c8efcabe935981b382ed484f9eaab83fe844027872c",
     "bogus|fresh=false|notion=7|zh-CN": "21c84feb4c6e4086da038b8595222260d0ff7f133609d4ed05ff3fffb772dae1",
     "bogus|fresh=false|notion=7|en": "354f20584f46dda3cbe0c19aa875f782192091a5a26f82ab0d531b71a4f26deb",
-    "bogus|fresh=false|notion=1|zh-CN": "9d02021603d22ca5e3daf20619d8654f1d49a5e9cb6b7d90be38e320b063c5a8",
-    "bogus|fresh=false|notion=1|en": "940f7bafbf47e6cd8452cf04932aa1ee3f55aea47f21146f8bbba68dc974b22f",
+    "bogus|fresh=false|notion=1|zh-CN": "f78aa0da41778e4f1089320e03e7875df4a470ad587524944b196aee4b7c48f1",
+    "bogus|fresh=false|notion=1|en": "89b2590288b1a53c96b0b5300ae875cf170c89c210d2ce2265a04dca1926465a",
     "bogus|fresh=true|notion=none|zh-CN": "4daa7642fe36cc6d9bde50775bf29dbb9c0f98d398fca3911cf577d6ed036813",
     "bogus|fresh=true|notion=none|en": "e9753c5796a208832622d8e627b4d2423165e0180b83d1f75598d08507ef73f1",
     "bogus|fresh=true|notion=0|zh-CN": "4daa7642fe36cc6d9bde50775bf29dbb9c0f98d398fca3911cf577d6ed036813",
     "bogus|fresh=true|notion=0|en": "e9753c5796a208832622d8e627b4d2423165e0180b83d1f75598d08507ef73f1",
     "bogus|fresh=true|notion=7|zh-CN": "b976ab34fe94bb491da90acb23f95231196aba54e17ba9cbba89875496b3df26",
     "bogus|fresh=true|notion=7|en": "91eda9bdc7929545a75a1a6aeb917baea2a0fbbe6a586ffaf1f73545e7e2fabd",
-    "bogus|fresh=true|notion=1|zh-CN": "9ae0b0f3b34172038fae97cec4a7124a5c81369bef6ef573b0e004c50148cc70",
-    "bogus|fresh=true|notion=1|en": "420a6436caaaaff8e598de7adc23c1a1d55434ef93a5760636d3be51369e1d3e"
+    "bogus|fresh=true|notion=1|zh-CN": "da55175662a6b1a24f341562eafb69dea536acbc25fed9a47b75b708eabd0243",
+    "bogus|fresh=true|notion=1|en": "fa82c5a25d8607a5797999f66d777417b46b5a8ea8b782bf5f5b5581dc59f022"
   },
   "tools": {
     "null|fresh=false|notion=none": [
@@ -576,8 +576,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "insight|fresh=false|notion=0": [
       "list_jobs",
@@ -601,8 +600,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "insight|fresh=false|notion=7": [
       "list_jobs",
@@ -628,8 +626,7 @@
       "list_automations",
       "search_past_conversations",
       "notion_search",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "insight|fresh=false|notion=1": [
       "list_jobs",
@@ -654,8 +651,7 @@
       "get_job_search_metrics",
       "list_automations",
       "search_past_conversations",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "insight|fresh=true|notion=none": [
       "list_jobs",
@@ -679,8 +675,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "insight|fresh=true|notion=0": [
       "list_jobs",
@@ -704,8 +699,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "insight|fresh=true|notion=7": [
       "list_jobs",
@@ -731,8 +725,7 @@
       "list_automations",
       "search_past_conversations",
       "notion_search",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "insight|fresh=true|notion=1": [
       "list_jobs",
@@ -757,8 +750,7 @@
       "get_job_search_metrics",
       "list_automations",
       "search_past_conversations",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "pilot|fresh=false|notion=none": [
       "add_job",
@@ -793,8 +785,7 @@
       "update_application_profile",
       "resume_variant_write",
       "automation_write",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "pilot|fresh=false|notion=0": [
       "add_job",
@@ -829,8 +820,7 @@
       "update_application_profile",
       "resume_variant_write",
       "automation_write",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "pilot|fresh=false|notion=7": [
       "add_job",
@@ -872,8 +862,7 @@
       "notion_append_content",
       "notion_update_record",
       "notion_update_content",
-      "notion_delete_pages",
-      "suggest_role"
+      "notion_delete_pages"
     ],
     "pilot|fresh=false|notion=1": [
       "add_job",
@@ -909,8 +898,7 @@
       "resume_variant_write",
       "automation_write",
       "search_past_conversations",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "pilot|fresh=true|notion=none": [
       "add_job",
@@ -945,8 +933,7 @@
       "update_application_profile",
       "resume_variant_write",
       "automation_write",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "pilot|fresh=true|notion=0": [
       "add_job",
@@ -981,8 +968,7 @@
       "update_application_profile",
       "resume_variant_write",
       "automation_write",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "pilot|fresh=true|notion=7": [
       "add_job",
@@ -1024,8 +1010,7 @@
       "notion_append_content",
       "notion_update_record",
       "notion_update_content",
-      "notion_delete_pages",
-      "suggest_role"
+      "notion_delete_pages"
     ],
     "pilot|fresh=true|notion=1": [
       "add_job",
@@ -1061,8 +1046,7 @@
       "resume_variant_write",
       "automation_write",
       "search_past_conversations",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "reflect|fresh=false|notion=none": [
       "list_jobs",
@@ -1084,8 +1068,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "reflect|fresh=false|notion=0": [
       "list_jobs",
@@ -1107,8 +1090,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "reflect|fresh=false|notion=7": [
       "list_jobs",
@@ -1132,8 +1114,7 @@
       "list_automations",
       "search_past_conversations",
       "notion_search",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "reflect|fresh=false|notion=1": [
       "list_jobs",
@@ -1156,8 +1137,7 @@
       "get_job_search_metrics",
       "list_automations",
       "search_past_conversations",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "reflect|fresh=true|notion=none": [
       "list_jobs",
@@ -1179,8 +1159,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "reflect|fresh=true|notion=0": [
       "list_jobs",
@@ -1202,8 +1181,7 @@
       "list_resume_variants",
       "get_job_search_metrics",
       "list_automations",
-      "search_past_conversations",
-      "suggest_role"
+      "search_past_conversations"
     ],
     "reflect|fresh=true|notion=7": [
       "list_jobs",
@@ -1227,8 +1205,7 @@
       "list_automations",
       "search_past_conversations",
       "notion_search",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "reflect|fresh=true|notion=1": [
       "list_jobs",
@@ -1251,8 +1228,7 @@
       "get_job_search_metrics",
       "list_automations",
       "search_past_conversations",
-      "notion_read",
-      "suggest_role"
+      "notion_read"
     ],
     "bogus|fresh=false|notion=none": [
       "add_job",

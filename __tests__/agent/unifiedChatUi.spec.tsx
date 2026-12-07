@@ -10,7 +10,6 @@ const mockChat = {
   toolStreams: {} as Record<string, string>,
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
   regenerate: vi.fn(),
-  reanswer: vi.fn(),
   retryStep: vi.fn(),
   nativeSession: false,
   addToolApprovalResponse: vi.fn(),
@@ -23,7 +22,7 @@ const mockChat = {
   failedStep: null as {
     turnId: string;
     stepIndex: number;
-    role: AgentRole;
+    role: AgentRole | null;
     message?: string;
   } | null,
   isOpen: true,
@@ -87,29 +86,6 @@ describe("Unified Chat UI (Slice U4)", () => {
     expect(screen.getByTestId("agent-avatar-pilot")).toBeInTheDocument();
     expect(headers[0]).toHaveTextContent("Insight");
     expect(headers[1]).toHaveTextContent("Pilot");
-  });
-
-  it("exposes reanswer menu with 3 action+role options and invokes reanswer(messageId, role)", async () => {
-    const user = userEvent.setup();
-    mockChat.messages = [
-      { id: "u1", role: "user", parts: [{ type: "text", text: "聊聊这次面试" }] },
-      {
-        id: "a1",
-        role: "assistant",
-        metadata: { agentRole: "insight" },
-        parts: [{ type: "text", text: "先从能力匹配角度看..." }],
-      },
-    ] as UIMessage[];
-
-    render(<AgentChatMessages />);
-
-    await user.click(screen.getByTestId("agent-reanswer-trigger"));
-    expect(screen.getByTestId("agent-reanswer-pilot")).toBeInTheDocument();
-    expect(screen.getByTestId("agent-reanswer-insight")).toBeInTheDocument();
-    expect(screen.getByTestId("agent-reanswer-reflect")).toBeInTheDocument();
-
-    await user.click(screen.getByTestId("agent-reanswer-reflect"));
-    expect(mockChat.reanswer).toHaveBeenCalledWith("a1", "reflect");
   });
 
   it("renders neutral routing status (no role avatar), approval stop notice, and Step 2 retry banner", async () => {

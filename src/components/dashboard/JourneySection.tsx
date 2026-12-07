@@ -22,7 +22,6 @@ import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
 import { useCompanionAppearance } from "@/context/CompanionAppearanceContext";
 import { useI18n } from "@/i18n";
-import { copyFor, rosterAskLine } from "@/lib/agent/roleCopy";
 import {
   COMPANION_COLORS,
   JOURNEY_STAGE_TO_ROLE,
@@ -48,12 +47,18 @@ type JourneyStage = {
   entries: JourneyEntry[];
 };
 
-// The Agent slot stays a single open() entry (frozen §9 D7) — with
-// multi-agent it passes the stage's role through the same call: prepare →
-// Insight, act → Pilot, review → Reflect. Still no send, no conversation.
+// The Agent slot stays a single open() entry (frozen §9 D7). VOCA-S3 opens
+// the global Voca assistant with the stage skill pre-mounted: prepare →
+// career-advisor, act → action-pilot, review → interview-coach. Still no
+// send, no conversation.
 // Stage colors are driven by the shared companion appearance palette
 // (defaults match the original Blue / Green / Purple stage tints).
 const STAGE_AGENT_ROLE = JOURNEY_STAGE_TO_ROLE;
+const STAGE_AGENT_SKILL = {
+  prepare: "career-advisor",
+  act: "action-pilot",
+  review: "interview-coach",
+} as const;
 
 // O1 welcome + O2 journey cards (frozen contract §2.1/§2.2, UI-RC-OVERVIEW
 // D2). The three stages map to real routes; gated entries follow the same
@@ -67,8 +72,7 @@ export default function JourneySection({
 }: {
   jobsAbRead: boolean;
 }) {
-  const { t, locale } = useI18n();
-  const copy = copyFor(t, locale);
+  const { t } = useI18n();
   const { open } = useAgentChat();
   const { jobMutationsEnabled, resumeV1Enabled } = useCareerSurfaces();
   const { getRoleStyle } = useCompanionAppearance();
@@ -191,7 +195,7 @@ export default function JourneySection({
           const agentRole = STAGE_AGENT_ROLE[stage.key];
           const roleStyle = getRoleStyle(agentRole);
           const tone = COMPANION_COLORS[roleStyle.color].stageTone;
-          const agentLabel = rosterAskLine(agentRole, copy);
+          const agentLabel = t("dashboard.journeyAskAgent");
           return (
             <Card
               key={stage.key}
@@ -242,7 +246,7 @@ export default function JourneySection({
                   type="button"
                   data-testid={`journey-agent-${stage.key}`}
                   title={agentLabel}
-                  onClick={() => open({ role: agentRole })}
+                  onClick={() => open({ skill: STAGE_AGENT_SKILL[stage.key] })}
                   className={cn(
                     "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                     tone.agent,

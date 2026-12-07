@@ -544,6 +544,7 @@ export async function* executeNativeTurn(input: {
   unlockedToolGroups?: readonly ToolGroupId[];
   permissionMode?: PermissionMode;
   agentRole?: string | null;
+  voca?: boolean;
   turnKey?: string;
   freshNativeFull?: boolean;
   canonicalJobs?: boolean;
@@ -592,6 +593,7 @@ export async function* executeNativeTurn(input: {
     unlockedToolGroups: input.unlockedToolGroups,
     permissionMode: input.permissionMode,
     agentRole: input.agentRole,
+    voca: input.voca,
     turnKey: input.turnKey,
     freshNativeFull: input.freshNativeFull,
     canonicalJobs: input.canonicalJobs,

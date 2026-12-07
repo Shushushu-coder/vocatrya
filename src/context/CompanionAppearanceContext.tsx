@@ -8,10 +8,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { AgentRole } from "@/lib/agent/agentRoles";
 import {
   DEFAULT_COMPANION_APPEARANCE,
   normalizeCompanionAppearance,
+  type CompanionAppearanceRole,
   type CompanionAppearanceSettings,
   type CompanionRoleStyle,
 } from "@/lib/appearance/companions";
@@ -19,7 +19,7 @@ import {
 interface CompanionAppearanceContextValue {
   appearance: CompanionAppearanceSettings;
   setAppearance: (next: CompanionAppearanceSettings) => void;
-  getRoleStyle: (role: AgentRole) => CompanionRoleStyle;
+  getRoleStyle: (role: CompanionAppearanceRole) => CompanionRoleStyle;
 }
 
 const CompanionAppearanceContext =
@@ -42,7 +42,7 @@ export function CompanionAppearanceProvider({
   }, []);
 
   const getRoleStyle = useCallback(
-    (role: AgentRole) => appearance[role],
+    (role: CompanionAppearanceRole) => appearance[role],
     [appearance],
   );
 

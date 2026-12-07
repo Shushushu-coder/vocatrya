@@ -302,6 +302,7 @@ export async function runNativeStreamingTurn(
               input.canonicalJobs === true || input.freshNativeFull === true,
             request: input.request,
             agentRole: input.agentRole,
+            voca: input.voca,
             notionTools: input.notionTools,
             feishuTools: input.feishuTools,
             taskExtraTools: input.taskExtraTools,
@@ -327,6 +328,7 @@ export async function runNativeStreamingTurn(
   const activeToolNames = (): string[] =>
     visibleAgentToolNames({
       agentRole: input.agentRole,
+      voca: input.voca,
       freshNativeFull: input.freshNativeFull,
       notionTools: input.notionTools,
       feishuTools: input.feishuTools,

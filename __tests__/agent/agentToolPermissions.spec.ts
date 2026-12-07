@@ -1,6 +1,6 @@
 import { effectiveAgentToolNames, agentToolApproval } from "@/lib/agent/toolPermissions";
 it("intersects role, runtime and extension availability", () => {
-  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "load_tool_group", "query_workspace_sql", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read", "suggest_role"]);
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "load_tool_group", "load_skill", "query_workspace_sql", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read"]);
   // Master long-term memory switch off keeps user_memory out of every surface.
   expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
   expect(effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
@@ -15,7 +15,7 @@ it("intersects role, runtime and extension availability", () => {
   expect(general).not.toContain("update_job");
   expect(general).not.toContain("update_application_status");
   expect(effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true })).toEqual(expect.arrayContaining(["update_job", "update_application_status"]));
-  // A sibling handoff needs siblings: the general assistant never gets it.
+  // VOCA-S3 retires sibling handoffs from every active surface.
   expect(general).not.toContain("suggest_role");
   // The legacy NULL surface reads the shared bank but must not inherit the
   // Pilot-only write merely because it skips role filtering.
@@ -33,7 +33,22 @@ it("intersects role, runtime and extension availability", () => {
     expect(agentToolApproval(write, true, "full")).toBe("always");
   }
   expect(pilot).toEqual(expect.arrayContaining(["list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations"]));
-  expect(effectiveAgentToolNames({ agentRole: "pilot", notionTools: [] })).not.toContain("notion_read");
+  const voca = effectiveAgentToolNames({
+    agentRole: null,
+    voca: true,
+    unified: true,
+    notionTools: ["notion_read", "notion_create_page"],
+  });
+  // Voca owns the unified cross-role business surface in one step; approval
+  // gates remain encoded in agentToolApproval rather than in visibility.
+  expect(voca).toEqual(expect.arrayContaining([
+    "match_job", "review_resume", "today_plan", "update_job",
+    "update_application_status", "interview_write", "questions_write",
+    "task_write", "job_note_write", "reminder_write", "save_contact",
+    "update_application_profile", "resume_variant_write", "automation_write",
+    "notion_read", "notion_create_page", "query_workspace_sql",
+  ]));
+  expect(voca).not.toContain("suggest_role");
 });
 it("describes conditional local and mandatory external approvals accurately", () => {
   expect(agentToolApproval("add_job", true)).toBe("conditional");

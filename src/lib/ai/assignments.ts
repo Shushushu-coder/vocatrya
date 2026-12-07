@@ -216,6 +216,11 @@ function classifyAssignment(
 export async function resolveBusinessAIConfig(
   { userId, purpose }: { userId: string; purpose: string },
   dbClient: DbClient = prisma,
+  options?: {
+    /** VOCA-S3: the global assistant inherits the retired Pilot binding only
+     * after GLOBAL_DEFAULT; never before it. Read-only, no row mutation. */
+    vocaPilotFallback?: boolean;
+  },
 ): Promise<BusinessAIResolution> {
   if (!isAIAssignmentPurpose(purpose)) {
     return {
@@ -242,7 +247,8 @@ export async function resolveBusinessAIConfig(
   })) as AssignmentRow[];
 
   const specific = rows.find((row) => row.purpose === purpose);
-  if (specific) {
+  const vocaGlobalFirst = options?.vocaPilotFallback === true && unified;
+  if (specific && !vocaGlobalFirst) {
     // Resolving GLOBAL_DEFAULT itself reports that source — the
     // "business assignment" label is for purpose-specific rows only.
     return classifyAssignment(
@@ -282,6 +288,9 @@ export async function resolveBusinessAIConfig(
   const globalDefault = rows.find((row) => row.purpose === "GLOBAL_DEFAULT");
   if (globalDefault) {
     return classifyAssignment(globalDefault, userId, purpose, "GLOBAL_DEFAULT");
+  }
+  if (vocaGlobalFirst && specific) {
+    return classifyAssignment(specific, userId, purpose, "BUSINESS_ASSIGNMENT");
   }
   // D08-Q3 read-only compatibility fallback: if an existing user configured
   // legacy CAREER_DIALOGUE before unified chat and has neither an explicit

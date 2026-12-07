@@ -11,6 +11,7 @@ export type TurnExecutionPlanInput = {
   freshNativeFull?: boolean;
   canonicalJobs?: boolean;
   agentRole?: string | null;
+  voca?: boolean;
   permissionMode?: PermissionMode;
   notionTools?: readonly string[];
   feishuTools?: readonly string[];
@@ -27,6 +28,7 @@ export type TurnExecutionPlan = Readonly<{
   canonicalJobs: boolean;
   freshNativeFull: boolean;
   agentRole: AgentRole | null;
+  voca: boolean;
   permissionMode: PermissionMode;
   /** Currently visible core+unlocked surface for this step. */
   allowedToolNames: readonly string[];
@@ -71,8 +73,10 @@ export function resolveTurnExecutionPlan(
     longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
   });
   const unlockedToolGroups = Object.freeze(normalizeToolGroupIds(input.unlockedToolGroups));
+  const voca = input.voca === true;
   const effectiveInput = {
     agentRole,
+    voca,
     freshNativeFull,
     notionTools,
     feishuTools,
@@ -105,6 +109,7 @@ export function resolveTurnExecutionPlan(
     canonicalJobs,
     freshNativeFull,
     agentRole,
+    voca,
     permissionMode,
     allowedToolNames,
     unlockableToolNames,
