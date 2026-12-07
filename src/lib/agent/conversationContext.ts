@@ -28,6 +28,8 @@ export type AgentConversationContextV1 = {
   forceAppOrchestrated?: boolean;
   /** VOCA-S1 monotonically unlocked on-demand tool groups. */
   unlockedToolGroups?: ToolGroupId[];
+  /** VOCA-S2 active inline skill; explicit null records a user close. */
+  activeSkillId?: string | null;
 };
 
 export const EMPTY_CONVERSATION_CONTEXT: AgentConversationContextV1 = {
@@ -120,6 +122,13 @@ export function titleFallbackFromUiMessages(
   return text ? truncateTitle(text) : null;
 }
 
+function normalizeActiveSkillId(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim();
+  return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(normalized) ? normalized : undefined;
+}
+
 function isContextItem(value: unknown): value is AgentConversationContextItem {
   if (!value || typeof value !== "object") return false;
   const item = value as AgentConversationContextItem;
@@ -143,10 +152,12 @@ export function parseConversationContext(
       permissionMode?: unknown;
       forceAppOrchestrated?: unknown;
       unlockedToolGroups?: unknown;
+      activeSkillId?: unknown;
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.items)) {
       return { version: 1, items: [] };
     }
+    const activeSkillId = normalizeActiveSkillId(parsed.activeSkillId);
     return {
       version: 1,
       ...(isPermissionMode(parsed.permissionMode) ? { permissionMode: parsed.permissionMode } : {}),
@@ -154,6 +165,7 @@ export function parseConversationContext(
       ...(normalizeToolGroupIds(parsed.unlockedToolGroups).length > 0
         ? { unlockedToolGroups: normalizeToolGroupIds(parsed.unlockedToolGroups) }
         : {}),
+      ...(activeSkillId !== undefined ? { activeSkillId } : {}),
       items: parsed.items.filter(isContextItem).map((item) => ({
         kind: item.kind,
         entityId: item.entityId,
@@ -188,9 +200,19 @@ export function contextWithUnlockedToolGroups(
   };
 }
 
+export function contextWithActiveSkill(
+  context: AgentConversationContextV1,
+  activeSkillId: string | null,
+): AgentConversationContextV1 {
+  const normalized = normalizeActiveSkillId(activeSkillId);
+  if (normalized === undefined) return context;
+  return { ...context, activeSkillId: normalized };
+}
+
 export function serializeConversationContext(
   context: AgentConversationContextV1,
 ): string {
+  const activeSkillId = normalizeActiveSkillId(context.activeSkillId);
   return JSON.stringify({
     version: AGENT_CONVERSATION_CONTEXT_VERSION,
     items: context.items,
@@ -199,6 +221,7 @@ export function serializeConversationContext(
     ...(normalizeToolGroupIds(context.unlockedToolGroups).length > 0
       ? { unlockedToolGroups: normalizeToolGroupIds(context.unlockedToolGroups) }
       : {}),
+    ...(activeSkillId !== undefined ? { activeSkillId } : {}),
   });
 }
 

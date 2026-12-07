@@ -137,6 +137,7 @@ import {
 } from "@/lib/agent/writeDiffPreview.server";
 import type { AgentWriteDiffPreview } from "@/lib/agent/writeDiffs";
 import {
+  contextWithActiveSkill,
   contextWithUnlockedToolGroups,
   parseConversationContext,
   serializeConversationContext,
@@ -152,6 +153,11 @@ import {
 } from "@/lib/agent/toolGroups";
 import { resolveNotionAgentToolNames } from "@/lib/extensions/notion/service";
 import { resolveFeishuAgentToolNames } from "@/lib/extensions/feishu/service";
+import {
+  AgentLoadSkillSchema,
+  declarativeSkillById,
+  type DeclarativeSkillSpec,
+} from "@/lib/agent/skills/registry";
 
 export const NATIVE_BUSINESS_MCP_SERVER_KEY = "vocatrya_business";
 export const NATIVE_BUSINESS_MCP_TOKEN_ENV = "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN";
@@ -163,6 +169,7 @@ const RESULT_MAX_CHARS = 8000;
 /** Core business read tools (Slice 1 + M3 search_past_conversations + Step-4 1B read_webpage). */
 export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_jobs",
+  "load_skill",
   "load_tool_group",
   "list_questions",
   "query_workspace_sql",
@@ -244,6 +251,7 @@ export function isNativeBusinessWriteTool(name: string): boolean {
 
 const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   list_jobs: AgentListJobsSchema,
+  load_skill: AgentLoadSkillSchema,
   load_tool_group: AgentLoadToolGroupSchema,
   list_questions: AgentListQuestionsSchema,
   query_workspace_sql: AgentQueryWorkspaceSqlSchema,
@@ -514,6 +522,12 @@ function findReadToolExecutor(
   db?: PrismaClient,
 ): ExecutableTool | null {
   switch (name) {
+    case "load_skill":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.load_skill,
+        inputSchema: AgentLoadSkillSchema,
+        execute: async (raw) => raw,
+      };
     case "load_tool_group":
       return {
         description: AGENT_TOOL_DESCRIPTIONS.load_tool_group,
@@ -1005,6 +1019,103 @@ async function executeNativeLoadToolGroup(input: {
   }));
 }
 
+function loadSkillResultPayload(input: {
+  skill: DeclarativeSkillSpec;
+  unlockedToolGroups: readonly ToolGroupId[];
+  addedGroups: readonly ToolGroupId[];
+  visibleTools: readonly string[];
+  notionTools: readonly string[];
+  feishuTools: readonly string[];
+}): Record<string, unknown> {
+  const groupPayload = loadToolGroupResultPayload({
+    requestedGroups: input.skill.recommendedToolGroups,
+    unlockedToolGroups: input.unlockedToolGroups,
+    addedGroups: input.addedGroups,
+    visibleTools: input.visibleTools,
+    notionTools: input.notionTools,
+    feishuTools: input.feishuTools,
+  });
+  return {
+    status: "loaded",
+    skillId: input.skill.id,
+    mode: input.skill.mode,
+    slashCommand: input.skill.slashCommand,
+    instructions: input.skill.instructions,
+    recommendedToolGroups: [...input.skill.recommendedToolGroups],
+    unlockedGroups: [...input.unlockedToolGroups],
+    addedGroups: [...input.addedGroups],
+    tools: groupPayload.tools ?? groupPayload.groups ?? [],
+  };
+}
+
+async function executeNativeLoadSkill(input: {
+  record: NativeBusinessTicketRecord;
+  args: unknown;
+  db: PrismaClient;
+  liveRole: string | null;
+  ownedContext: string | null;
+}): Promise<NativeBusinessCallResult> {
+  const parsed = AgentLoadSkillSchema.safeParse(input.args ?? {});
+  const skill = parsed.success ? declarativeSkillById(parsed.data.skillId) : null;
+  if (!skill) {
+    return { ok: false, error: "invalid input: unknown inline skill" };
+  }
+
+  const [notionTools, feishuTools] = await Promise.all([
+    resolveNotionAgentToolNames(input.record.userId, { db: input.db }),
+    resolveFeishuAgentToolNames(input.record.userId, { db: input.db }),
+  ]);
+  const persisted = parseConversationContext(input.ownedContext);
+  const existing = mergeToolGroupIds(
+    input.record.unlockedToolGroups,
+    persisted.unlockedToolGroups ?? [],
+  ).unlockedToolGroups;
+  const merged = mergeToolGroupIds(existing, skill.recommendedToolGroups);
+
+  const groupsContext = contextWithUnlockedToolGroups(persisted, merged.unlockedToolGroups);
+  const nextContext = contextWithActiveSkill(groupsContext.context, skill.id);
+  if (groupsContext.addedGroups.length > 0 || persisted.activeSkillId !== skill.id) {
+    const updated = await input.db.chatConversation.updateMany({
+      where: {
+        id: input.record.conversationId,
+        userId: input.record.userId,
+        activeRequestId: input.record.requestId,
+        context: input.ownedContext,
+      },
+      data: { context: serializeConversationContext(nextContext) },
+    });
+    if (updated.count !== 1) return { ok: false, error: "conversation context changed" };
+  }
+  input.record.unlockedToolGroups = [...merged.unlockedToolGroups];
+
+  const visibleAfter = nativeBusinessAllowedTools({
+    agentRole: input.liveRole,
+    freshNativeFull: input.record.freshNativeFull,
+    notionTools,
+    feishuTools,
+    unified: input.record.unified,
+    taskExtraTools: input.record.taskExtraTools,
+    pastConversationsSearchEnabled: input.record.pastConversationsSearchEnabled,
+    longTermMemoryEnabled: input.record.longTermMemoryEnabled,
+    unlockedToolGroups: input.record.unlockedToolGroups,
+  });
+  for (const toolName of visibleAfter) {
+    if (input.record.allowedTools.includes(toolName)) continue;
+    if (!input.record.unlockableTools.includes(toolName)) continue;
+    if (input.record.allowedTools.length >= NATIVE_BUSINESS_TOOLS_MAX) break;
+    input.record.allowedTools.push(toolName);
+  }
+
+  return okJson(loadSkillResultPayload({
+    skill,
+    unlockedToolGroups: input.record.unlockedToolGroups,
+    addedGroups: merged.addedGroups,
+    visibleTools: visibleAfter,
+    notionTools,
+    feishuTools,
+  }));
+}
+
 /**
  * Executes one tools/call after validating ticket → allowlist → ownership →
  * live role/capability → dynamic approval gate.
@@ -1083,6 +1194,18 @@ export async function executeNativeBusinessToolCall(input: {
   // state and is never approval-gated; unavailable integrations are explicit.
   if (name === "load_tool_group") {
     return executeNativeLoadToolGroup({
+      record,
+      args,
+      db,
+      liveRole,
+      ownedContext: owned.context,
+    });
+  }
+
+  // VOCA-S2 read-only inline-skill primitive. It persists only the active-skill
+  // marker and the monotonic recommended-group visibility state.
+  if (name === "load_skill") {
+    return executeNativeLoadSkill({
       record,
       args,
       db,

@@ -41,10 +41,16 @@ import {
   type ToolGroupId,
 } from "../toolGroups";
 import {
+  contextWithActiveSkill,
   contextWithUnlockedToolGroups,
   parseConversationContext,
   serializeConversationContext,
 } from "../conversationContext";
+import {
+  AgentLoadSkillSchema,
+  declarativeSkillById,
+  type DeclarativeSkillSpec,
+} from "../skills/registry";
 
 function loadToolGroupPayload(input: {
   requestedGroups: readonly ToolGroupId[];
@@ -203,6 +209,132 @@ function buildLoadToolGroupTool(ctx: {
   });
 }
 
+function loadSkillPayload(input: {
+  skill: DeclarativeSkillSpec;
+  unlockedToolGroups: readonly ToolGroupId[];
+  addedGroups: readonly ToolGroupId[];
+  visibleTools: readonly string[];
+  notionTools?: readonly string[];
+  feishuTools?: readonly string[];
+  persisted: boolean;
+}): Record<string, unknown> {
+  const groupPayload = loadToolGroupPayload({
+    requestedGroups: input.skill.recommendedToolGroups,
+    unlockedToolGroups: input.unlockedToolGroups,
+    addedGroups: input.addedGroups,
+    visibleTools: input.visibleTools,
+    notionTools: input.notionTools,
+    feishuTools: input.feishuTools,
+    persisted: input.persisted,
+  });
+  return {
+    status: "loaded",
+    skillId: input.skill.id,
+    mode: input.skill.mode,
+    slashCommand: input.skill.slashCommand,
+    instructions: input.skill.instructions,
+    recommendedToolGroups: [...input.skill.recommendedToolGroups],
+    unlockedGroups: [...input.unlockedToolGroups],
+    addedGroups: [...input.addedGroups],
+    tools: groupPayload.tools ?? groupPayload.groups ?? [],
+    persisted: input.persisted,
+  };
+}
+
+function buildLoadSkillTool(ctx: {
+  userId: string;
+  request?: ConversationRequest;
+  notionTools?: readonly string[];
+  feishuTools?: readonly string[];
+  unlockedToolGroups?: readonly ToolGroupId[];
+  toolGroupUnlockState?: { unlockedToolGroups: ToolGroupId[] };
+  agentRole?: string | null;
+  freshNativeFull?: boolean;
+  taskExtraTools?: readonly string[] | null;
+  unified?: boolean;
+  pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
+}) {
+  return tool({
+    description: AGENT_TOOL_DESCRIPTIONS.load_skill,
+    inputSchema: AgentLoadSkillSchema,
+    execute: async (raw, { toolCallId }) => {
+      const parsed = AgentLoadSkillSchema.safeParse(raw ?? {});
+      const skill = parsed.success ? declarativeSkillById(parsed.data.skillId) : null;
+      if (!skill) {
+        return { status: "invalid", error: "unknown inline skill" };
+      }
+      const initialGroups = normalizeToolGroupIds(
+        ctx.toolGroupUnlockState?.unlockedToolGroups ?? ctx.unlockedToolGroups,
+      );
+      const payloadFor = (
+        unlockedToolGroups: readonly ToolGroupId[],
+        addedGroups: readonly ToolGroupId[],
+        persisted: boolean,
+      ) => {
+        const visibleTools = visibleAgentToolNames({
+          agentRole: ctx.agentRole,
+          freshNativeFull: ctx.freshNativeFull,
+          notionTools: ctx.notionTools,
+          feishuTools: ctx.feishuTools,
+          taskExtraTools: ctx.taskExtraTools,
+          unified: ctx.unified,
+          pastConversationsSearchEnabled: ctx.pastConversationsSearchEnabled,
+          longTermMemoryEnabled: ctx.longTermMemoryEnabled,
+          unlockedToolGroups,
+        });
+        return loadSkillPayload({
+          skill,
+          unlockedToolGroups,
+          addedGroups,
+          visibleTools,
+          notionTools: ctx.notionTools,
+          feishuTools: ctx.feishuTools,
+          persisted,
+        });
+      };
+
+      const optimistic = mergeToolGroupIds(initialGroups, skill.recommendedToolGroups);
+      if (!ctx.request) {
+        if (ctx.toolGroupUnlockState) {
+          ctx.toolGroupUnlockState.unlockedToolGroups = [...optimistic.unlockedToolGroups];
+        }
+        return payloadFor(optimistic.unlockedToolGroups, optimistic.addedGroups, false);
+      }
+
+      return checkpointConversationTool(
+        ctx.request,
+        { toolName: "load_skill", toolCallId, input: raw ?? {} },
+        async (tx) => {
+          const row = await tx.chatConversation.findFirst({
+            where: { id: ctx.request!.conversationId, userId: ctx.userId },
+            select: { context: true },
+          });
+          if (!row) throw new Error("CONVERSATION_NOT_FOUND");
+          const persisted = parseConversationContext(row.context);
+          const merged = contextWithUnlockedToolGroups(persisted, skill.recommendedToolGroups);
+          const nextContext = contextWithActiveSkill(merged.context, skill.id);
+          if (merged.addedGroups.length > 0 || persisted.activeSkillId !== skill.id) {
+            const updated = await tx.chatConversation.updateMany({
+              where: {
+                id: ctx.request!.conversationId,
+                userId: ctx.userId,
+                context: row.context,
+              },
+              data: { context: serializeConversationContext(nextContext) },
+            });
+            if (updated.count !== 1) throw new Error("CONVERSATION_CONTEXT_CHANGED");
+          }
+          if (ctx.toolGroupUnlockState) {
+            ctx.toolGroupUnlockState.unlockedToolGroups = [...merged.unlockedToolGroups];
+          }
+          return payloadFor(merged.unlockedToolGroups, merged.addedGroups, true);
+        },
+      );
+    },
+  });
+}
+
 // The three nested tools deliberately break the "a tool touches neither the
 // route nor provider resolution" rule in CLAUDE.md: they run their own
 // generation, so they need the resolved model and the stream writer. Recorded
@@ -309,6 +441,7 @@ export function buildAgentTools(ctx: {
     ),
     list_jobs: buildListJobsTool(ctx.userId),
     load_tool_group: buildLoadToolGroupTool(ctx),
+    load_skill: buildLoadSkillTool(ctx),
     // Question-bank reads are shared across all three roles; writes are
     // registered here but pruned to Pilot by effectiveAgentToolNames.
     list_questions: buildListQuestionsTool(ctx.userId),

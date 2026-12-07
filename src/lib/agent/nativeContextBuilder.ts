@@ -31,6 +31,11 @@ import {
   buildFileContextMessage,
   buildPasteContextMessage,
 } from "./prompt";
+import {
+  activeSkillActivationFromMessages,
+  declarativeSkillById,
+  readActiveSkillMetadata,
+} from "./skills/registry";
 
 type AssistantContentPart = {
   type?: string;
@@ -289,6 +294,16 @@ export function buildDeltaPagePointer(input: {
     pointerKey,
     block: `<opened-page ${attrs.join(" ")} />`,
   };
+}
+
+function buildActiveSkillBlock(skillId: string): string | null {
+  const skill = declarativeSkillById(skillId);
+  if (!skill || skill.mode !== "inline") return null;
+  return [
+    `<active-skill id="${escapeXmlAttr(skill.id)}">`,
+    skill.instructions,
+    "</active-skill>",
+  ].join("\n");
 }
 
 export function isAnthropicRoutedModel(input: {
@@ -554,6 +569,24 @@ export async function buildNativeModelMessages(input: {
   });
   if (lastIsUser && pointer.block) {
     modelMessages.push({ role: "user", content: pointer.block });
+  }
+
+  const latestSkillActivation = lastIsUser
+    ? readActiveSkillMetadata(messages[messages.length - 1]?.metadata)
+    : null;
+  const historySkillActivation = activeSkillActivationFromMessages(messages);
+  const activeSkillId = latestSkillActivation !== null
+    ? latestSkillActivation.skillId
+    : historySkillActivation !== null
+      ? historySkillActivation.skillId
+      : input.conversationContext?.activeSkillId ?? null;
+  if (lastIsUser && typeof activeSkillId === "string") {
+    const activeSkillBlock = buildActiveSkillBlock(activeSkillId);
+    if (activeSkillBlock) {
+      modelMessages.push({ role: "user", content: activeSkillBlock });
+    }
+  } else if (lastIsUser && latestSkillActivation?.skillId === null) {
+    modelMessages.push({ role: "user", content: `<active-skill status="closed" />` });
   }
 
   if (lastIsUser && pasteBlock) {

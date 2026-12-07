@@ -2549,6 +2549,12 @@
     "skillsMenuLabel": "技能",
     "skillsMenuTitle": "已启用的技能",
     "skillsManage": "管理技能",
+    "activeSkillLabel": "已挂载：{name}",
+    "activeSkillClose": "关闭技能 {name}",
+    "slashMenuEmpty": "没有匹配的技能",
+    "emptySkillAdvisor": "职业顾问",
+    "emptySkillPilot": "执行助手",
+    "emptySkillCoach": "面试教练",
     "addContent": "添加",
     "fileSection": "文件",
     "addFile": "添加文件（.txt、.md、.pdf、.docx）",
@@ -3705,9 +3711,26 @@
         "reflect": "Reflect"
       },
       "modes": {
+        "inline": "内置 · 场景方法",
+        "fork": "内置 · 独立会话（预留）",
         "draftOnly": "内置 · 草稿模式（不保存）"
       },
       "items": {
+        "careerAdvisor": {
+          "name": "职业顾问",
+          "description": "分析职业方向、岗位匹配与简历证据，给出坦诚的求职策略建议。",
+          "howToStart": "开始方式：在对话空白状态或输入框 / 菜单选择「职业顾问」，或输入 /advisor。"
+        },
+        "actionPilot": {
+          "name": "执行助手",
+          "description": "把求职目标拆成今天可执行的任务、提醒、笔记与跟进动作。",
+          "howToStart": "开始方式：在对话空白状态或输入框 / 菜单选择「执行助手」，或输入 /pilot。"
+        },
+        "interviewCoach": {
+          "name": "面试教练",
+          "description": "围绕真实面试进行准备、逐题练习与复盘，沉淀题库和答案证据。",
+          "howToStart": "开始方式：在对话空白状态或输入框 / 菜单选择「面试教练」，或输入 /coach。"
+        },
         "resumeEvidence": {
           "name": "简历证据深挖",
           "description": "围绕一段经历逐步追问，帮你整理出可写进简历的证据点草稿。",

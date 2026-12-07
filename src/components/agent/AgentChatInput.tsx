@@ -55,6 +55,14 @@ import {
 } from "@/lib/agent/agentImages";
 import { isMediaFileLike } from "@/lib/ai/media";
 import { insertDictationText } from "@/lib/dictation/insert";
+import {
+  activeSkillActivationFromMessages,
+  AGENT_ACTIVE_SKILL_METADATA_KEY,
+  DECLARATIVE_SKILLS,
+  declarativeSkillById,
+  parseLeadingSkillCommand,
+  skillMatchesSlashFilter,
+} from "@/lib/agent/skills/registry";
 
 import { useI18n, type TranslateFn } from "@/i18n";
 
@@ -134,12 +142,32 @@ function AgentChatComposer() {
     activeRole,
     conversationId,
     isOpen,
+    messages,
+    context,
   } = useAgentChat();
   const controller = usePromptInputController();
   const { t, formatNumber } = useI18n();
   const formatChars = (n: number) => formatNumber(n);
 
   const text = controller.textInput.value;
+  const [pendingSkillActivation, setPendingSkillActivation] = useState<string | null | undefined>(undefined);
+  const metadataSkillActivation = activeSkillActivationFromMessages(messages);
+  const activeSkillId = pendingSkillActivation !== undefined
+    ? pendingSkillActivation
+    : metadataSkillActivation !== null
+      ? metadataSkillActivation.skillId
+      : context?.activeSkillId ?? null;
+  const activeSkill = declarativeSkillById(activeSkillId);
+  const slashFilter = text.startsWith("/") && !/\s/.test(text) ? text.slice(1) : null;
+  const slashMatches = slashFilter === null
+    ? []
+    : DECLARATIVE_SKILLS.filter((skill) =>
+        skillMatchesSlashFilter(
+          skill,
+          slashFilter,
+          t(`extensions.skills.items.${skill.i18nKey}.name`),
+        ),
+      );
   // The paste chip is provider state — a model switch remounts this composer
   // (D1) and the card survives the remount on the provider, not here.
   const chip = pasteChip;
@@ -205,7 +233,9 @@ function AgentChatComposer() {
   };
 
   const submit = (submitted: string) => {
-    const trimmed = submitted.trim();
+    const slashCommand = parseLeadingSkillCommand(submitted);
+    const trimmed = (slashCommand ? slashCommand.rest : submitted).trim();
+    const outgoingSkillId = slashCommand?.skill.id ?? activeSkillId;
     const fileParts = fileChips
       .map(fileChipToPartData)
       .filter((data): data is NonNullable<typeof data> => data !== null)
@@ -258,7 +288,21 @@ function AgentChatComposer() {
     // Unconditional. Whether this goes out now or waits — for an approval, or
     // for the reply already streaming — is the provider's call, because it is
     // the only place that sees every sender.
-    sendMessage({ parts });
+    const shouldSendSkillMetadata =
+      slashCommand !== null ||
+      pendingSkillActivation !== undefined ||
+      metadataSkillActivation !== null;
+    const outgoing = {
+      parts,
+      ...(shouldSendSkillMetadata
+        ? {
+            metadata: {
+              [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: outgoingSkillId ?? null },
+            },
+          }
+        : {}),
+    };
+    sendMessage(outgoing as never);
     setPasteChip(undefined);
     clearFileChips();
     clearImageChips();
@@ -271,6 +315,33 @@ function AgentChatComposer() {
   const insertDictation = useCallback(
     (transcript: string) => {
       setInput(insertDictationText(valueRef.current, transcript).text);
+    },
+    [setInput],
+  );
+
+  const mountSkill = useCallback(
+    (skillId: string) => {
+      const skill = declarativeSkillById(skillId);
+      if (!skill) return;
+      setPendingSkillActivation(skill.id);
+      textareaRef.current?.focus();
+    },
+    [],
+  );
+
+  const closeActiveSkill = useCallback(() => {
+    setPendingSkillActivation(null);
+    const command = parseLeadingSkillCommand(valueRef.current);
+    if (command) setInput(command.rest);
+  }, [setInput]);
+
+  const chooseSlashSkill = useCallback(
+    (skillId: string) => {
+      const skill = declarativeSkillById(skillId);
+      if (!skill) return;
+      setPendingSkillActivation(skill.id);
+      setInput(`${skill.slashCommand} `);
+      textareaRef.current?.focus();
     },
     [setInput],
   );
@@ -360,6 +431,56 @@ function AgentChatComposer() {
       ) : null}
 
       {approvalPending && !queued && <p role="status" className="px-1 text-xs text-amber-600">{t("agent.waitingOnApproval")}</p>}
+
+      {activeSkill ? (
+        <div
+          data-testid="agent-active-skill-capsule"
+          className="flex w-fit items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs text-foreground"
+        >
+          <span>
+            {t("agent.activeSkillLabel", {
+              name: t(`extensions.skills.items.${activeSkill.i18nKey}.name`),
+            })}
+          </span>
+          <Button
+            aria-label={t("agent.activeSkillClose", {
+              name: t(`extensions.skills.items.${activeSkill.i18nKey}.name`),
+            })}
+            className="size-4"
+            data-testid="agent-active-skill-close"
+            onClick={closeActiveSkill}
+            size="icon"
+            type="button"
+            variant="ghost"
+          >
+            <XIcon className="size-3" />
+          </Button>
+        </div>
+      ) : null}
+
+      {slashFilter !== null ? (
+        <div
+          data-testid="agent-slash-skill-menu"
+          className="flex flex-col gap-1 rounded-md border bg-popover p-1.5 text-sm shadow-sm"
+        >
+          {slashMatches.length === 0 ? (
+            <p className="px-2 py-1 text-xs text-muted-foreground">{t("agent.slashMenuEmpty")}</p>
+          ) : (
+            slashMatches.map((skill) => (
+              <button
+                key={skill.id}
+                type="button"
+                data-testid={`agent-slash-skill-${skill.id}`}
+                className="flex items-center justify-between rounded-sm px-2 py-1.5 text-left hover:bg-muted"
+                onClick={() => chooseSlashSkill(skill.id)}
+              >
+                <span>{t(`extensions.skills.items.${skill.i18nKey}.name`)}</span>
+                <span className="text-xs text-muted-foreground">{skill.slashCommand}</span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
       {/* No PromptInputBody: it wraps these in a display:contents div, and
           InputGroup only stacks vertically via has-[>[data-align=block-end]],
           a DOM-child selector that wrapper defeats. Nested, the group stays a
@@ -386,7 +507,7 @@ function AgentChatComposer() {
         <PromptInputFooter className="flex-wrap gap-2 border-t border-border/50 px-3 pb-3 pt-2">
           <PromptInputTools className={`min-w-0 gap-1.5 ${compact ? "basis-full" : "flex-1"}`}>
             {nativeSession ? null : <AgentAddContextMenu compact={compact} />}
-            {nativeSession ? null : <AgentSkillsMenu compact={compact} />}
+            {nativeSession ? null : <AgentSkillsMenu compact={compact} onMountSkill={mountSkill} />}
             <AgentChatIdentity compact={compact} />
             {nativeSession ? null : <AgentPermissionChip compact={compact} />}
           </PromptInputTools>

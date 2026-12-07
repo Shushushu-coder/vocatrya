@@ -1,0 +1,207 @@
+// @vitest-environment node
+import type { UIMessage } from "ai";
+import { describe, expect, it } from "vitest";
+import {
+  AGENT_ACTIVE_SKILL_METADATA_KEY,
+  DECLARATIVE_SKILLS,
+  activeSkillActivationFromMessages,
+  declarativeSkillById,
+  inlineSkillForSlashToken,
+  parseLeadingSkillCommand,
+  skillMatchesSlashFilter,
+} from "@/lib/agent/skills/registry";
+import {
+  contextWithActiveSkill,
+  parseConversationContext,
+  serializeConversationContext,
+} from "@/lib/agent/conversationContext";
+import { buildAgentTools } from "@/lib/agent/tools";
+import { buildNativeModelMessages } from "@/lib/agent/nativeContextBuilder";
+import {
+  buildCareerDialogueSummaryPrompt,
+  projectConversationSummaryInput,
+} from "@/lib/agent/conversationSummaryPrompt";
+
+function userMessage(text: string, metadata?: Record<string, unknown>): UIMessage {
+  return {
+    id: `u-${text}`,
+    role: "user",
+    parts: [{ type: "text", text }],
+    ...(metadata ? { metadata } : {}),
+  } as UIMessage;
+}
+
+describe("declarative inline skill registry", () => {
+  it("declares exactly the three frozen inline scenarios with reserved fork mode support", () => {
+    expect(DECLARATIVE_SKILLS.map((skill) => skill.id)).toEqual([
+      "career-advisor",
+      "action-pilot",
+      "interview-coach",
+    ]);
+    for (const skill of DECLARATIVE_SKILLS) {
+      expect(skill.mode).toBe("inline");
+      expect(skill.instructions.length).toBeGreaterThan(300);
+    }
+    expect(declarativeSkillById("career-advisor")?.recommendedToolGroups).toEqual(["resume_profile"]);
+    expect(declarativeSkillById("action-pilot")?.recommendedToolGroups).toEqual(["workspace_admin"]);
+    expect(declarativeSkillById("interview-coach")?.recommendedToolGroups).toEqual(["questions"]);
+  });
+
+  it("resolves slash commands and Chinese fuzzy keywords without resolving draft-only skills", () => {
+    expect(parseLeadingSkillCommand("/advisor 帮我分析方向")?.skill.id).toBe("career-advisor");
+    expect(parseLeadingSkillCommand("/pilot 今天做什么")?.skill.id).toBe("action-pilot");
+    expect(parseLeadingSkillCommand("/coach 模拟面试")?.skill.id).toBe("interview-coach");
+    expect(inlineSkillForSlashToken("/职业顾问")?.id).toBe("career-advisor");
+    expect(inlineSkillForSlashToken("/执行助手")?.id).toBe("action-pilot");
+    expect(inlineSkillForSlashToken("/面试教练")?.id).toBe("interview-coach");
+    expect(inlineSkillForSlashToken("resumeEvidence")).toBeNull();
+    expect(skillMatchesSlashFilter(declarativeSkillById("career-advisor")!, "adv", "Career advisor")).toBe(true);
+    expect(skillMatchesSlashFilter(declarativeSkillById("career-advisor")!, "职业", "职业顾问")).toBe(true);
+    expect(parseLeadingSkillCommand("/unknown hello")).toBeNull();
+  });
+});
+
+describe("active skill state and tail injection", () => {
+  it("round-trips activeSkillId including the explicit-null close marker", () => {
+    const base = { version: 1 as const, items: [] };
+    const mounted = contextWithActiveSkill(base, "career-advisor");
+    const parsedMounted = parseConversationContext(serializeConversationContext(mounted));
+    expect(parsedMounted.activeSkillId).toBe("career-advisor");
+    const closed = contextWithActiveSkill(mounted, null);
+    const parsedClosed = parseConversationContext(serializeConversationContext(closed));
+    expect(parsedClosed.activeSkillId).toBeNull();
+  });
+
+  it("injects the active inline skill SOP as a tail user block without rewriting history", async () => {
+    const message = userMessage("继续", {
+      [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: "interview-coach" },
+    });
+    const result = await buildNativeModelMessages({
+      systemPrompt: "BASE SYSTEM",
+      messages: [message],
+      freshNativeFull: true,
+      agentRole: "pilot",
+    });
+    const tail = result.modelMessages.at(-1);
+    expect(tail).toMatchObject({ role: "user" });
+    expect(String((tail as { content?: unknown }).content)).toContain('<active-skill id="interview-coach">');
+    expect(String((tail as { content?: unknown }).content)).toContain("# Interview Coach Skill");
+    expect(JSON.stringify(result.modelMessages.slice(0, -1))).not.toContain("Interview Coach SOP");
+  });
+
+  it("falls back to persisted conversation activeSkillId and emits an explicit close tail block", async () => {
+    const mounted = await buildNativeModelMessages({
+      systemPrompt: "BASE SYSTEM",
+      messages: [userMessage("继续")],
+      conversationContext: { version: 1, items: [], activeSkillId: "career-advisor" },
+      freshNativeFull: true,
+      agentRole: "pilot",
+    });
+    expect(String((mounted.modelMessages.at(-1) as { content?: unknown }).content)).toContain(
+      '<active-skill id="career-advisor">',
+    );
+
+    const closed = await buildNativeModelMessages({
+      systemPrompt: "BASE SYSTEM",
+      messages: [userMessage("关闭", {
+        [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: null },
+      })],
+      conversationContext: { version: 1, items: [], activeSkillId: "career-advisor" },
+      freshNativeFull: true,
+      agentRole: "pilot",
+    });
+    expect((closed.modelMessages.at(-1) as { content?: unknown }).content).toBe('<active-skill status="closed" />');
+  });
+});
+
+describe("load_skill API in-memory path", () => {
+  it("returns the Markdown SOP and monotonically unlocks only recommended groups in the same turn", async () => {
+    const unlockState = { unlockedToolGroups: [] as string[] };
+    const tools = buildAgentTools({
+      userId: "skill-user",
+      messages: [],
+      model: {} as never,
+      provider: "TEST",
+      modelName: "test-model",
+      writer: { write: () => undefined, merge: () => undefined } as never,
+      freshNativeFull: true,
+      canonicalJobs: true,
+      agentRole: "pilot",
+      permissionMode: "full",
+      unified: true,
+      notionTools: [],
+      feishuTools: [],
+      toolGroupUnlockState: unlockState as never,
+    });
+    const execute = tools.load_skill.execute as unknown as (
+      input: unknown,
+      options: { toolCallId: string; messages: []; abortSignal: undefined },
+    ) => Promise<Record<string, unknown>>;
+    const result = await execute(
+      { skillId: "action-pilot" },
+      { toolCallId: "load-pilot", messages: [], abortSignal: undefined },
+    );
+    expect(result).toMatchObject({
+      status: "loaded",
+      skillId: "action-pilot",
+      mode: "inline",
+      slashCommand: "/pilot",
+      persisted: false,
+    });
+    expect(String(result.instructions)).toContain("# Action Pilot Skill");
+    expect(result.addedGroups).toEqual(["workspace_admin"]);
+    expect(unlockState.unlockedToolGroups).toEqual(["workspace_admin"]);
+    const again = await execute(
+      { skillId: "interview-coach" },
+      { toolCallId: "load-coach", messages: [], abortSignal: undefined },
+    );
+    expect(again.skillId).toBe("interview-coach");
+    expect(unlockState.unlockedToolGroups).toEqual(["questions", "workspace_admin"]);
+  });
+});
+
+describe("summary compaction projection", () => {
+  it("projects the latest mounted skill id into the compaction input and instructs the summarizer to preserve it", () => {
+    const messages = [
+      userMessage("先挂载"),
+      {
+        id: "a-load",
+        role: "assistant",
+        parts: [{
+          type: "tool-load_skill",
+          toolCallId: "call-1",
+          state: "output-available",
+          input: { skillId: "career-advisor" },
+          output: { status: "loaded", skillId: "career-advisor" },
+        }],
+      } as UIMessage,
+      userMessage("继续分析"),
+    ];
+    const projection = projectConversationSummaryInput(messages);
+    expect(projection).toContain("Active inline skill: career-advisor.");
+    const prompt = buildCareerDialogueSummaryPrompt(projection);
+    expect(prompt).toContain("preserve its exact skill id");
+    expect(prompt).toContain("career-advisor");
+  });
+
+  it("lets a later explicit close metadata override an earlier load_skill output", () => {
+    const messages = [
+      {
+        id: "a-load",
+        role: "assistant",
+        parts: [{
+          type: "tool-load_skill",
+          toolCallId: "call-1",
+          state: "output-available",
+          input: { skillId: "career-advisor" },
+          output: { status: "loaded", skillId: "career-advisor" },
+        }],
+      } as UIMessage,
+      userMessage("关闭", {
+        [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: null },
+      }),
+    ];
+    expect(projectConversationSummaryInput(messages)).toContain("Active inline skill: none (cleared by the user).");
+    expect(activeSkillActivationFromMessages(messages)).toEqual({ skillId: null });
+  });
+});

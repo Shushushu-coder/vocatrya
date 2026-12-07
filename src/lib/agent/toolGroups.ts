@@ -3,10 +3,10 @@ import { NOTION_ALL_TOOL_NAMES } from "@/lib/extensions/notion/constants";
 import { FEISHU_ALL_TOOL_NAMES } from "@/lib/extensions/feishu/constants";
 
 /**
- * VOCA-S1 frozen tool surface. The core list is the exact S1 resident set:
- * `load_skill` is deliberately absent until VOCA-S2 registers it, leaving one
- * slot inside the frozen 18-tool budget. Keep this array lexicographically
- * sorted — tool material participates in provider prefix-cache identity.
+ * VOCA frozen tool surface. The core list is the exact 18-tool resident set
+ * after VOCA-S2 added `load_skill` to the slot reserved by VOCA-S1. Keep this
+ * array lexicographically sorted — tool material participates in provider
+ * prefix-cache identity.
  */
 export const CORE_RESIDENT_TOOL_NAMES = [
   "add_job",
@@ -15,6 +15,7 @@ export const CORE_RESIDENT_TOOL_NAMES = [
   "interview_write",
   "list_interviews",
   "list_jobs",
+  "load_skill",
   "load_tool_group",
   "match_job",
   "query_workspace_sql",

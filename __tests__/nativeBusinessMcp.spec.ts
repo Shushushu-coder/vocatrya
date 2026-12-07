@@ -217,6 +217,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       'interview_write',
       'list_interviews',
       'list_jobs',
+      'load_skill',
       'load_tool_group',
       'match_job',
       'query_workspace_sql',
@@ -263,7 +264,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(insight).not.toContain('add_job');
     expect(insight).not.toContain(NOTION_TOOL.createPage);
     expect(NATIVE_BUSINESS_TOOL_COUNT).toBeLessThanOrEqual(NATIVE_BUSINESS_TOOLS_MAX);
-    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(45);
+    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(46);
   });
 
   it('tools/call runs an owned core read and returns bounded text', async () => {
@@ -463,6 +464,76 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       expect(JSON.parse(notConnected.content[0].text)).toEqual({ status: 'not_connected', group: 'notion' });
     }
     expect((await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } })).context).toBe(beforeContext);
+  });
+
+  it('load_skill returns the inline SOP, persists activeSkillId, and monotonically unlocks recommended groups on the same ticket', async () => {
+    const { conversation, requestId } = await createOwnedConversation({ agentRole: 'pilot' });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['load_skill'],
+      unlockableTools: ['load_skill', 'list_tasks', 'task_write', 'list_questions', 'questions_write'],
+    });
+
+    const loaded = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_skill',
+      args: { skillId: 'action-pilot' },
+      db,
+    });
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    const receipt = JSON.parse(loaded.content[0].text) as {
+      status?: string;
+      skillId?: string;
+      instructions?: string;
+      addedGroups?: string[];
+      unlockedGroups?: string[];
+    };
+    expect(receipt).toMatchObject({
+      status: 'loaded',
+      skillId: 'action-pilot',
+      addedGroups: ['workspace_admin'],
+    });
+    expect(receipt.instructions).toContain('# Action Pilot Skill');
+    expect(ticket.allowedTools).toEqual(expect.arrayContaining(['load_skill', 'list_tasks', 'task_write']));
+    expect(ticket.unlockedToolGroups).toEqual(['workspace_admin']);
+
+    const persisted = await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    const context = parseConversationContext(persisted.context);
+    expect(context.activeSkillId).toBe('action-pilot');
+    expect(context.unlockedToolGroups).toEqual(['workspace_admin']);
+
+    const write = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'task_write',
+      args: { action: 'create', title: `Skill-unlocked task ${randomUUID()}` },
+      db,
+    });
+    expect(write.ok).toBe(true);
+
+    const switched = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_skill',
+      args: { skillId: 'interview-coach' },
+      db,
+    });
+    expect(switched.ok).toBe(true);
+    const switchedContext = parseConversationContext(
+      (await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } })).context,
+    );
+    expect(switchedContext.activeSkillId).toBe('interview-coach');
+    expect(switchedContext.unlockedToolGroups).toEqual(expect.arrayContaining(['workspace_admin', 'questions']));
+
+    const invalid = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_skill',
+      args: { skillId: 'resumeEvidence' },
+      db,
+    });
+    expect(invalid).toMatchObject({ ok: false, error: 'invalid input: unknown inline skill' });
   });
 
   it('passes list_jobs filters and pagination through the native bridge without exposing unsafe statuses', async () => {
