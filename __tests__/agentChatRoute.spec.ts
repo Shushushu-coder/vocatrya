@@ -413,6 +413,7 @@ describe("POST /api/ai/chat", () => {
     expect(Object.keys(streamArgs().tools)).toEqual([
       "add_job",
       "list_jobs",
+      "load_tool_group",
       "list_questions",
       "get_job",
       "list_interviews",
@@ -595,6 +596,7 @@ describe("POST /api/ai/chat", () => {
     expect(Object.keys(streamArgs().tools)).toEqual([
       "add_job",
       "list_jobs",
+      "load_tool_group",
       "list_questions",
       "get_job",
       "list_interviews",

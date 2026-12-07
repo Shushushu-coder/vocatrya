@@ -1,7 +1,8 @@
 import { normalizeAgentRole, type AgentRole } from "./agentRoles";
-import { nativeBusinessAllowedTools } from "./nativeBusinessMcp.server";
+import { nativeBusinessAllowedTools, nativeBusinessToolCeiling } from "./nativeBusinessMcp.server";
 import { isPermissionMode, type PermissionMode } from "./preferences";
-import { agentToolApproval, effectiveAgentToolNames } from "./toolPermissions";
+import { agentToolApproval, effectiveAgentToolNames, visibleAgentToolNames } from "./toolPermissions";
+import { normalizeToolGroupIds, type ToolGroupId } from "./toolGroups";
 
 export type TurnExecutionPath = "APP_ORCHESTRATED" | "NATIVE_CODEX_V1" | string;
 
@@ -18,6 +19,7 @@ export type TurnExecutionPlanInput = {
   forceTodayPlanSuggestOnly?: boolean;
   pastConversationsSearchEnabled?: boolean;
   longTermMemoryEnabled?: boolean;
+  unlockedToolGroups?: readonly ToolGroupId[];
 };
 
 export type TurnExecutionPlan = Readonly<{
@@ -26,7 +28,11 @@ export type TurnExecutionPlan = Readonly<{
   freshNativeFull: boolean;
   agentRole: AgentRole | null;
   permissionMode: PermissionMode;
+  /** Currently visible core+unlocked surface for this step. */
   allowedToolNames: readonly string[];
+  /** Broad role/connection ceiling used only to pre-register schemas that may unlock later in this turn. */
+  unlockableToolNames: readonly string[];
+  unlockedToolGroups: readonly ToolGroupId[];
   toolApprovalMap: Readonly<Record<string, "always" | "conditional" | "none">>;
   memoryFlags: Readonly<{
     pastConversationsSearchEnabled: boolean;
@@ -64,6 +70,7 @@ export function resolveTurnExecutionPlan(
     pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
     longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
   });
+  const unlockedToolGroups = Object.freeze(normalizeToolGroupIds(input.unlockedToolGroups));
   const effectiveInput = {
     agentRole,
     freshNativeFull,
@@ -73,14 +80,23 @@ export function resolveTurnExecutionPlan(
     unified,
     pastConversationsSearchEnabled: memoryFlags.pastConversationsSearchEnabled,
     longTermMemoryEnabled: memoryFlags.longTermMemoryEnabled,
+    unlockedToolGroups,
   } as const;
   const allowedToolNames = Object.freeze(
     input.executionPath === "NATIVE_CODEX_V1"
       ? nativeBusinessAllowedTools(effectiveInput)
+      : visibleAgentToolNames(effectiveInput),
+  );
+  const unlockableToolNames = Object.freeze(
+    input.executionPath === "NATIVE_CODEX_V1"
+      ? nativeBusinessToolCeiling(effectiveInput)
       : effectiveAgentToolNames(effectiveInput),
   );
+  // Approval classes are static per tool/mode and must cover the whole
+  // unlockable ceiling: a group unlocked mid-turn exposes its writes within
+  // the same turn, and their gates must already be correct at that moment.
   const approvals: Record<string, "always" | "conditional" | "none"> = {};
-  for (const name of allowedToolNames) {
+  for (const name of unlockableToolNames) {
     approvals[name] = agentToolApproval(name, freshNativeFull, permissionMode);
   }
 
@@ -91,6 +107,8 @@ export function resolveTurnExecutionPlan(
     agentRole,
     permissionMode,
     allowedToolNames,
+    unlockableToolNames,
+    unlockedToolGroups,
     toolApprovalMap: Object.freeze(approvals),
     memoryFlags,
     taskExtraTools,

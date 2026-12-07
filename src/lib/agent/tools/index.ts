@@ -1,9 +1,9 @@
-import type { ConversationRequest } from "../conversationRequest";
-import type { LanguageModel, ToolSet, UIMessage, UIMessageStreamWriter } from "ai";
+import { checkpointConversationTool, type ConversationRequest } from "../conversationRequest";
+import { tool, type LanguageModel, type ToolSet, type UIMessage, type UIMessageStreamWriter } from "ai";
 import { buildReadWebpageTool } from "./readWebpage";
 import type { PageContext } from "@/models/agent.model";
 import type { NestedGenerationGuard } from "@/lib/agent/nestedGeneration";
-import { effectiveAgentToolNames, isLowRiskOptimisticWriteInput } from "../toolPermissions";
+import { effectiveAgentToolNames, isLowRiskOptimisticWriteInput, visibleAgentToolNames } from "../toolPermissions";
 import { optimisticUndoMetaOf } from "../optimisticUndo";
 import { buildAddJobTool } from "./addJob";
 import { buildUpdateJobTool } from "./updateJob";
@@ -30,6 +30,178 @@ import { buildUserMemoryTool } from "./userMemory";
 import type { PermissionMode } from "../preferences";
 import type { ManagedTurnContext } from "../managedTurnTypes";
 import type { TurnExecutionPlan } from "../turnExecutionPlan";
+import { AGENT_TOOL_DESCRIPTIONS } from "../prompt";
+import {
+  AgentLoadToolGroupSchema,
+  mergeToolGroupIds,
+  normalizeToolGroupIds,
+  requestedToolGroups,
+  TOOL_GROUP_TOOL_SUMMARIES,
+  toolNamesForToolGroup,
+  type ToolGroupId,
+} from "../toolGroups";
+import {
+  contextWithUnlockedToolGroups,
+  parseConversationContext,
+  serializeConversationContext,
+} from "../conversationContext";
+
+function loadToolGroupPayload(input: {
+  requestedGroups: readonly ToolGroupId[];
+  unlockedToolGroups: readonly ToolGroupId[];
+  addedGroups: readonly ToolGroupId[];
+  visibleTools: readonly string[];
+  notionTools?: readonly string[];
+  feishuTools?: readonly string[];
+  persisted: boolean;
+}): Record<string, unknown> {
+  const results = input.requestedGroups.map((group) => {
+    const candidateTools = toolNamesForToolGroup(group, {
+      notionTools: input.notionTools,
+      feishuTools: input.feishuTools,
+    });
+    const notConnected =
+      (group === "notion" || group === "feishu") && candidateTools.length === 0;
+    const tools = candidateTools
+      .filter((name) => input.visibleTools.includes(name))
+      .map((name) => ({ name, summary: TOOL_GROUP_TOOL_SUMMARIES[name] ?? name }));
+    return {
+      group,
+      status: notConnected
+        ? "not_connected"
+        : input.addedGroups.includes(group)
+          ? "unlocked"
+          : "already_unlocked",
+      tools,
+    };
+  });
+  const single = results.length === 1 ? results[0] : null;
+  if (single) {
+    if (single.status === "not_connected") {
+      return { status: "not_connected", group: single.group };
+    }
+    return {
+      status: single.status,
+      group: single.group,
+      tools: single.tools,
+      unlockedGroups: [...input.unlockedToolGroups],
+      addedGroups: [...input.addedGroups],
+      persisted: input.persisted,
+    };
+  }
+  return {
+    status: results.every((result) => result.status === "not_connected")
+      ? "not_connected"
+      : input.addedGroups.length > 0
+        ? "unlocked"
+        : "already_unlocked",
+    groups: results,
+    unlockedGroups: [...input.unlockedToolGroups],
+    addedGroups: [...input.addedGroups],
+    persisted: input.persisted,
+  };
+}
+
+function buildLoadToolGroupTool(ctx: {
+  userId: string;
+  request?: ConversationRequest;
+  notionTools?: readonly string[];
+  feishuTools?: readonly string[];
+  unlockedToolGroups?: readonly ToolGroupId[];
+  toolGroupUnlockState?: { unlockedToolGroups: ToolGroupId[] };
+  agentRole?: string | null;
+  freshNativeFull?: boolean;
+  taskExtraTools?: readonly string[] | null;
+  unified?: boolean;
+  pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
+}) {
+  return tool({
+    description: AGENT_TOOL_DESCRIPTIONS.load_tool_group,
+    inputSchema: AgentLoadToolGroupSchema,
+    execute: async (raw, { toolCallId }) => {
+      const requested = requestedToolGroups(raw ?? {});
+      if (requested.length === 0) {
+        return { status: "invalid", error: "group or groups is required" };
+      }
+      const initialGroups = normalizeToolGroupIds(
+        ctx.toolGroupUnlockState?.unlockedToolGroups ?? ctx.unlockedToolGroups,
+      );
+      const availability = { notionTools: ctx.notionTools ?? [], feishuTools: ctx.feishuTools ?? [] };
+      const connectable = requested.filter((group) => {
+        if (group !== "notion" && group !== "feishu") return true;
+        return toolNamesForToolGroup(group, availability).length > 0;
+      });
+
+      const payloadFor = (
+        unlockedToolGroups: readonly ToolGroupId[],
+        addedGroups: readonly ToolGroupId[],
+        persisted: boolean,
+      ) => {
+        const visibleTools = visibleAgentToolNames({
+          agentRole: ctx.agentRole,
+          freshNativeFull: ctx.freshNativeFull,
+          notionTools: ctx.notionTools,
+          feishuTools: ctx.feishuTools,
+          taskExtraTools: ctx.taskExtraTools,
+          unified: ctx.unified,
+          pastConversationsSearchEnabled: ctx.pastConversationsSearchEnabled,
+          longTermMemoryEnabled: ctx.longTermMemoryEnabled,
+          unlockedToolGroups,
+        });
+        return loadToolGroupPayload({
+          requestedGroups: requested,
+          unlockedToolGroups,
+          addedGroups,
+          visibleTools,
+          notionTools: ctx.notionTools,
+          feishuTools: ctx.feishuTools,
+          persisted,
+        });
+      };
+
+      if (connectable.length === 0) {
+        return payloadFor(initialGroups, [], true);
+      }
+      const optimistic = mergeToolGroupIds(initialGroups, connectable);
+      if (!ctx.request) {
+        if (ctx.toolGroupUnlockState) {
+          ctx.toolGroupUnlockState.unlockedToolGroups = [...optimistic.unlockedToolGroups];
+        }
+        return payloadFor(optimistic.unlockedToolGroups, optimistic.addedGroups, false);
+      }
+
+      return checkpointConversationTool(
+        ctx.request,
+        { toolName: "load_tool_group", toolCallId, input: raw ?? {} },
+        async (tx) => {
+          const row = await tx.chatConversation.findFirst({
+            where: { id: ctx.request!.conversationId, userId: ctx.userId },
+            select: { context: true },
+          });
+          if (!row) throw new Error("CONVERSATION_NOT_FOUND");
+          const persisted = parseConversationContext(row.context);
+          const merged = contextWithUnlockedToolGroups(persisted, connectable);
+          if (merged.addedGroups.length > 0) {
+            const updated = await tx.chatConversation.updateMany({
+              where: {
+                id: ctx.request!.conversationId,
+                userId: ctx.userId,
+                context: row.context,
+              },
+              data: { context: serializeConversationContext(merged.context) },
+            });
+            if (updated.count !== 1) throw new Error("CONVERSATION_CONTEXT_CHANGED");
+          }
+          if (ctx.toolGroupUnlockState) {
+            ctx.toolGroupUnlockState.unlockedToolGroups = [...merged.unlockedToolGroups];
+          }
+          return payloadFor(merged.unlockedToolGroups, merged.addedGroups, true);
+        },
+      );
+    },
+  });
+}
 
 // The three nested tools deliberately break the "a tool touches neither the
 // route nor provider resolution" rule in CLAUDE.md: they run their own
@@ -99,6 +271,10 @@ export function buildAgentTools(ctx: {
    * canonical mode and the effective tool surface; individual boolean inputs
    * remain for legacy callers that have not yet been migrated. */
   executionPlan?: Readonly<TurnExecutionPlan>;
+  /** VOCA-S1 initial persisted groups for legacy callers without a precompiled plan. */
+  unlockedToolGroups?: readonly ToolGroupId[];
+  /** Mutable per-turn state written by load_tool_group so prepareStep can expose later steps. */
+  toolGroupUnlockState?: { unlockedToolGroups: ToolGroupId[] };
   /**
    * Native streaming-loop heavy task bridge. Present only on the API native
    * loop; the legacy app-orchestrated comparison path keeps its synchronous
@@ -132,6 +308,7 @@ export function buildAgentTools(ctx: {
       { canonical: canonicalJobs, request: ctx.request },
     ),
     list_jobs: buildListJobsTool(ctx.userId),
+    load_tool_group: buildLoadToolGroupTool(ctx),
     // Question-bank reads are shared across all three roles; writes are
     // registered here but pruned to Pilot by effectiveAgentToolNames.
     list_questions: buildListQuestionsTool(ctx.userId),
@@ -245,12 +422,19 @@ export function buildAgentTools(ctx: {
     }
   }
 
-  // Effective set = role allowlist ∩ registered runtime tools (built after
-  // the canonical rebind above so Insight's match_job is the approval-gated
-  // variant wherever the runtime gates it).
-  const allowed = new Set(ctx.executionPlan?.allowedToolNames ?? effectiveAgentToolNames(ctx));
+  // Registration keeps the pre-VOCA role/connection ceiling for every caller:
+  // the legacy app-orchestrated route has no unlock mechanism, so narrowing
+  // here would silently strip deferred tools it can never re-expose. VOCA-S1
+  // visibility is instead enforced where the unlock loop actually lives — the
+  // API native streaming loop narrows each step through activeTools, and the
+  // Codex bridge narrows through its ticket allowlist. Schemas registered but
+  // not yet visible cost no prompt tokens because activeTools filters what is
+  // advertised to the model.
+  const registeredSurface = new Set(
+    ctx.executionPlan?.unlockableToolNames ?? effectiveAgentToolNames(ctx),
+  );
   for (const name of Object.keys(tools)) {
-    if (!allowed.has(name)) delete tools[name];
+    if (!registeredSurface.has(name)) delete tools[name];
   }
   // Only known reversible local operations are automatically approved.
   // Detached external writes retain their proposal gate even in Full access;

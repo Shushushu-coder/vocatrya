@@ -1,6 +1,7 @@
 import { NOTION_ALL_TOOL_NAMES } from "@/lib/extensions/notion/constants";
 import { FEISHU_ALL_TOOL_NAMES } from "@/lib/extensions/feishu/constants";
 import { AGENT_ROLE_TOOL_ALLOWLIST, normalizeAgentRole } from "./agentRoles";
+import { normalizeToolGroupIds, toolGroupForToolName, type ToolGroupId } from "./toolGroups";
 
 const NOTION_CONFIRM_WRITES = ["notion_create_page", "notion_append_content", "notion_update_record", "notion_update_content", "notion_delete_pages"];
 // All three Feishu writes are detached (proposal-gated) — no mode lifts the
@@ -21,11 +22,32 @@ const P1P2_WRITE_TOOLS = [
  * only re-admit tools the runtime already registers (the base list below), and
  * only for Pilot; every other role/conversation is filtered exactly as before.
  */
-export function effectiveAgentToolNames(input: { agentRole?: string | null; freshNativeFull?: boolean; notionTools?: readonly string[]; feishuTools?: readonly string[]; taskExtraTools?: readonly string[] | null; unified?: boolean; pastConversationsSearchEnabled?: boolean; longTermMemoryEnabled?: boolean }) {
+export type AgentToolSurfaceInput = {
+  agentRole?: string | null;
+  freshNativeFull?: boolean;
+  notionTools?: readonly string[];
+  feishuTools?: readonly string[];
+  taskExtraTools?: readonly string[] | null;
+  unified?: boolean;
+  pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
+  unlockedToolGroups?: readonly ToolGroupId[];
+};
+
+/**
+ * Permission/capability ceiling. VOCA-S1 group visibility is deliberately
+ * layered on top by visibleAgentToolNames rather than weakening this function:
+ * already-approved durable writes must remain validatable against the role and
+ * connection ceiling even when their group is not currently visible.
+ */
+export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
   const role = normalizeAgentRole(input.agentRole);
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
   const names = ["add_job", "update_job", "update_application_status", "list_jobs", "list_questions",
+    // VOCA-S1 read-only meta primitive. It is present for every role surface;
+    // the role filter below explicitly preserves it without editing frozen role allowlists.
+    "load_tool_group",
     // §8.4.2 is an evolved-role/Codex-bridge read primitive. The NULL legacy
     // general-assistant surface must not inherit it merely because NULL
     // historically skips role filtering.
@@ -57,10 +79,24 @@ export function effectiveAgentToolNames(input: { agentRole?: string | null; fres
   const extra = role === "pilot" ? input.taskExtraTools ?? [] : [];
   const pilotOnly = new Set(["update_job", "update_application_status"]);
   return names.filter(name =>
-    role
+    name === "load_tool_group" || (role
       ? AGENT_ROLE_TOOL_ALLOWLIST[role].includes(name) || extra.includes(name)
-      : !pilotOnly.has(name),
+      : !pilotOnly.has(name)),
   );
+}
+
+/** VOCA-S1 currently visible surface: core resident tools plus monotonically
+ * unlocked deferred groups. Ungrouped legacy/task-extra tools pass through so
+ * the pre-VOCA role surfaces do not regress while roles still exist. The
+ * result is lexicographically sorted to keep tool ordering deterministic. */
+export function visibleAgentToolNames(input: AgentToolSurfaceInput): string[] {
+  const unlocked = new Set(normalizeToolGroupIds(input.unlockedToolGroups));
+  return effectiveAgentToolNames(input)
+    .filter((name) => {
+      const group = toolGroupForToolName(name);
+      return group === null || unlocked.has(group);
+    })
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 

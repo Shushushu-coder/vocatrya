@@ -134,6 +134,8 @@ describe("agent harness boundary contract", () => {
           conversationId: "contract-conversation",
           requestId: "contract-request",
           allowedTools: [name],
+          unlockableTools: [name],
+          unlockedToolGroups: [],
           permissionMode: "ask",
           agentRole: "pilot",
           turnKey: "contract-request",

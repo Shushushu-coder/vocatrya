@@ -46,6 +46,7 @@ describe("list_jobs and get_job", () => {
       "update_job",
       "update_application_status",
       "list_jobs",
+      "load_tool_group",
       "list_questions",
       "query_workspace_sql",
       "questions_write",

@@ -1,6 +1,6 @@
 import { effectiveAgentToolNames, agentToolApproval } from "@/lib/agent/toolPermissions";
 it("intersects role, runtime and extension availability", () => {
-  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "query_workspace_sql", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read", "suggest_role"]);
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "load_tool_group", "query_workspace_sql", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read", "suggest_role"]);
   // Master long-term memory switch off keeps user_memory out of every surface.
   expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
   expect(effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
