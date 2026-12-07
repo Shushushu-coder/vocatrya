@@ -339,10 +339,14 @@ const NATIVE_PARALLEL_TOOLS_SECTION =
 const NATIVE_TEXT_ONLY_RUNTIME_SECTION =
   "Runtime capability notice: this connected runtime currently operates in text-only mode with no Vocatrya business tools registered. Never claim to have read saved jobs or resumes or saved/updated any workspace records.";
 
+const NATIVE_TEXT_ONLY_FEISHU_SECTION =
+  "Feishu passed capability checks in Extensions, but the AI connection used for this turn cannot call Feishu tools. This runtime limit takes precedence over any Feishu tool descriptions earlier in the prompt. When the user asks what they can do with Feishu or requests an action, lead with that distinction. Describe supported Feishu actions only as available in a tool-capable conversation. To use them, suggest starting a new conversation with a tool-capable API key (BYOK) model or a ready native Codex connection. Do not ask the user to reconnect Feishu or change its permissions to fix this runtime limit.";
+
 export function buildNativeSystemPrompt(input: {
   baseSystemPrompt: string;
   longTermMemoryLine?: string;
   toolsEnabled: boolean;
+  hasVerifiedFeishuCapabilities?: boolean;
 }): string {
   const sections = [input.baseSystemPrompt.trim()];
   sections.push(
@@ -350,6 +354,9 @@ export function buildNativeSystemPrompt(input: {
       ? NATIVE_PARALLEL_TOOLS_SECTION
       : NATIVE_TEXT_ONLY_RUNTIME_SECTION,
   );
+  if (!input.toolsEnabled && input.hasVerifiedFeishuCapabilities) {
+    sections.push(NATIVE_TEXT_ONLY_FEISHU_SECTION);
+  }
   if (input.longTermMemoryLine?.trim()) {
     sections.push(input.longTermMemoryLine.trim());
   }

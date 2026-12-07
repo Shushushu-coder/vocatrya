@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, Circle, Loader2, RefreshCw, Unplug } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Circle, ExternalLink, Loader2, RefreshCw, Unplug } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -101,6 +101,11 @@ export function FeishuExtensionClient() {
         : "status.disconnected";
   const connected = state?.status === "CONNECTED";
   const needsReauth = state?.status === "REAUTH_REQUIRED";
+  const configuredAppId = state?.appId;
+  const hasPermissionsLink = !!configuredAppId && /^cli_[A-Za-z0-9]+$/.test(configuredAppId);
+  const consoleUrl = hasPermissionsLink
+    ? `https://open.feishu.cn/app/${configuredAppId}/auth`
+    : "https://open.feishu.cn/app";
   const errorText = (code: string | null | undefined): string => {
     const key = `error.${code ?? "generic"}` as FeishuCopyKey;
     return t[key] ?? t["error.generic"];
@@ -158,6 +163,23 @@ export function FeishuExtensionClient() {
               {t["status.lastVerified"]}: {formatDateTime(state.lastVerifiedAt)}
             </div>
           )}
+
+          <section aria-labelledby="feishu-permissions" className="space-y-2 rounded-sm bg-muted/50 p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="feishu-permissions" className="font-medium">{t["guide.title"]}</h2>
+              <Button asChild size="sm" variant="outline">
+                <a href={consoleUrl} target="_blank" rel="noopener noreferrer">
+                  {t[hasPermissionsLink ? "guide.openPermissions" : "guide.openConsole"]}
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+              </Button>
+            </div>
+            <ol className="list-decimal space-y-1.5 ps-5 text-muted-foreground">
+              <li>{t["guide.permissions"]}</li>
+              <li>{t["guide.publish"]}</li>
+              <li>{t["guide.resources"]}</li>
+            </ol>
+          </section>
 
           <div className="space-y-3 rounded-sm border p-3">
             <div>
@@ -238,17 +260,6 @@ export function FeishuExtensionClient() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t["guide.title"]}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2 text-sm text-muted-foreground">
-          <p>{t["guide.permissions"]}</p>
-          <p>{t["guide.resources"]}</p>
-          <p>{t["guide.scope"]}</p>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle>{t["capabilities.title"]}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -268,7 +279,10 @@ export function FeishuExtensionClient() {
               </div>
             );
           })}
-          <p className="pt-2 text-xs text-muted-foreground">{t["cap.note"]}</p>
+          <div className="space-y-1 pt-2 text-xs text-muted-foreground">
+            <p>{t["guide.scope"]}</p>
+            <p>{t["cap.note"]}</p>
+          </div>
         </CardContent>
       </Card>
     </div>

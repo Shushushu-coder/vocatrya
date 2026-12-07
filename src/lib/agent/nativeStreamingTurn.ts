@@ -299,6 +299,7 @@ export async function runNativeStreamingTurn(
     baseSystemPrompt: input.systemPrompt,
     longTermMemoryLine: input.longTermMemoryLine,
     toolsEnabled,
+    hasVerifiedFeishuCapabilities: Boolean(input.feishuTools?.length),
   });
 
   const previousPagePointerKey =

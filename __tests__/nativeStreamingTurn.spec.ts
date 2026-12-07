@@ -458,7 +458,8 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
       backendKind: "DEVIN_RUNTIME",
       modelName: "swe-2",
       systemPrompt: "System",
-      messages: [userMsg("hello")],
+      messages: [userMsg("How can I use Feishu?")],
+      feishuTools: ["feishu_read_doc"],
       writer,
       signal: new AbortController().signal,
     });
@@ -471,6 +472,8 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
       prompt: string;
     };
     expect(callArg.prompt).toContain("text-only mode with no Vocatrya business tools");
+    expect(callArg.prompt).toContain("Feishu passed capability checks in Extensions");
+    expect(callArg.prompt).toContain("the AI connection used for this turn cannot call Feishu tools");
   });
 
   it("splits mixed read and approval-gated write calls: reads finish, write pauses without execution", async () => {
