@@ -14,7 +14,13 @@ import { useI18n } from "@/i18n";
 import { useToolbarSkills } from "@/lib/agent/skills/preferences";
 import { RESUME_EVIDENCE_SKILL_ID } from "@/lib/agent/skills/resumeEvidence/contract";
 
-export function AgentSkillsMenu({ compact = false }: { compact?: boolean }) {
+export function AgentSkillsMenu({
+  compact = false,
+  onMountSkill,
+}: {
+  compact?: boolean;
+  onMountSkill?: (skillId: string) => void;
+}) {
   const { t } = useI18n();
   const { openSkill } = useAgentChat();
   const { enabledSkills } = useToolbarSkills();
@@ -52,7 +58,11 @@ export function AgentSkillsMenu({ compact = false }: { compact?: boolean }) {
                 className="flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-muted"
                 onClick={() => {
                   setOpen(false);
-                  openSkill?.(skill.id);
+                  if (skill.declarative?.mode === "inline") {
+                    onMountSkill?.(skill.id);
+                  } else {
+                    openSkill?.(skill.id);
+                  }
                 }}
               >
                 <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">

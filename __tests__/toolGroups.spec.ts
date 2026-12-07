@@ -36,13 +36,13 @@ const fullSurfaceInput = {
 
 describe("VOCA-S1 tool groups", () => {
   it("locks the frozen core and deferred-group partition", () => {
-    expect(CORE_RESIDENT_TOOL_NAMES.length).toBe(17);
+    expect(CORE_RESIDENT_TOOL_NAMES.length).toBe(18);
     expect(CORE_RESIDENT_TOOL_NAMES.length).toBeLessThanOrEqual(18);
     expect([...CORE_RESIDENT_TOOL_NAMES]).toEqual(
       [...CORE_RESIDENT_TOOL_NAMES].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     );
     expect(CORE_RESIDENT_TOOL_NAMES).toContain("load_tool_group");
-    expect(CORE_RESIDENT_TOOL_NAMES).not.toContain("load_skill");
+    expect(CORE_RESIDENT_TOOL_NAMES).toContain("load_skill");
     expect(TOOL_GROUP_IDS).toEqual([
       "questions",
       "workspace_admin",
@@ -63,6 +63,7 @@ describe("VOCA-S1 tool groups", () => {
     expect(visible.length).toBeLessThanOrEqual(20);
     expect(visible).toEqual([...visible].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
     expect(visible).toContain("load_tool_group");
+    expect(visible).toContain("load_skill");
     for (const deferred of [
       "list_questions",
       "list_tasks",
@@ -134,6 +135,7 @@ describe("VOCA-S1 tool groups", () => {
       }
     }
     expect(agentToolApproval("load_tool_group", true, "full")).toBe("none");
+    expect(agentToolApproval("load_skill", true, "full")).toBe("none");
   });
 
   it("load_tool_group unlocks local groups in memory and reports disconnected integrations honestly", async () => {

@@ -12,6 +12,7 @@ import {
   rosterFallback,
 } from "./roleCopy";
 import { TOOL_GROUP_PROMPT_CATALOG } from "./toolGroups";
+import { SKILL_PROMPT_CATALOG } from "./skills/registry";
 
 // Assembled from named sections rather than authored as one frozen string:
 // the next increment (in-app help) appends a corpus section, and "what I can
@@ -195,6 +196,7 @@ export function buildAgentChatSystemPrompt(
     const extras = [
       WEBPAGE_PROMPT_SECTION,
       TOOL_GROUP_PROMPT_CATALOG,
+      SKILL_PROMPT_CATALOG,
       ...(notion ? [notion] : []),
       ...(feishu ? [feishu] : []),
     ];
@@ -319,6 +321,8 @@ export const AGENT_TOOL_DESCRIPTIONS = {
     "Update one saved job's application progress. Pass status to advance the overall state (applied, interview, offer, offer-accepted, offer-declined, rejected, or expired), appliedDate only with status applied when the user supplied an exact submission time, and/or step to record one process round such as 笔试, 一面, HR面, or an offer call. Re-reporting the same category and round label updates that round instead of duplicating it. Use a jobId returned by list_jobs, or omit it only for the job open on the current page. The user approves every update. Never set or clear archived state.",
   load_tool_group:
     "Unlock one deferred tool group for this conversation when the user's task needs it. Pass group as one of questions, workspace_admin, resume_profile, notion, or feishu (or groups as a small array). This is read-only and never asks for approval. Unlocked groups stay available for the rest of the conversation; integration groups honestly report not_connected when that extension is unavailable.",
+  load_skill:
+    "Load one declarative inline skill for this conversation when the user's intent matches it. Pass skillId as career-advisor, action-pilot, or interview-coach. This is read-only and never asks for approval. It returns the skill methodology and automatically unlocks that skill's recommended tool group without removing any other capability.",
   list_jobs: "List the jobs currently visible to the user in My Jobs. When the user asks about a specific company, role, or stage, pass `query` and/or `status` instead of scanning the whole list: `status` is one of draft, applied, interview, offer, offer-accepted, offer-declined, rejected, expired ('applied' means ever applied). It never exposes archived or dismissed jobs, and those are not valid filters. Use `limit` (1-40, default 40; at most 40 per call) and zero-based `offset` to page beyond the first 40; the response includes total, offset, hasMore, and truncated. Returns a bounded list with id, title, company, status, location, salaryRange, workplaceType, deadline, and latest saved match conclusion when available (no full JD). Read-only. It does not update jobs or application tracking.",
   list_questions:
     "List the user's own active interview question bank. Pass `query` to search question text and reference answers, and/or `tag` as an exact tag label; use `limit` (1-40, default 20) and zero-based `offset` for pagination. Returns bounded rows with id, question, answer preview, tags, category, createdAt, total, hasMore and truncated. It never exposes archived, soft-deleted or inactive questions, or another user's rows. Read-only.",

@@ -49,7 +49,11 @@ import { buildAgentTools } from "./tools";
 import { measureTurnPrefix } from "./turnMetrics";
 import { peekWriteDiffPreview } from "./writeDiffPreview.server";
 import { visibleAgentToolNames } from "./toolPermissions";
-import { normalizeToolGroupIds, toolGroupUnlockState as createToolGroupUnlockState } from "./toolGroups";
+import { mergeToolGroupIds, normalizeToolGroupIds, toolGroupUnlockState as createToolGroupUnlockState } from "./toolGroups";
+import {
+  activeSkillActivationFromMessages,
+  declarativeSkillById,
+} from "./skills/registry";
 
 const MAX_TOOL_REPAIR_ATTEMPTS = 2;
 
@@ -272,9 +276,14 @@ export async function runNativeStreamingTurn(
     toolsEnabled = false;
   }
 
-  const toolGroupUnlocks = createToolGroupUnlockState(
-    input.executionPlan?.unlockedToolGroups ?? input.conversationContext?.unlockedToolGroups,
-  );
+  const metadataSkill = declarativeSkillById(activeSkillActivationFromMessages(messages)?.skillId);
+  const initialUnlockGroups = metadataSkill
+    ? mergeToolGroupIds(
+        input.executionPlan?.unlockedToolGroups ?? input.conversationContext?.unlockedToolGroups,
+        metadataSkill.recommendedToolGroups,
+      ).unlockedToolGroups
+    : input.executionPlan?.unlockedToolGroups ?? input.conversationContext?.unlockedToolGroups;
+  const toolGroupUnlocks = createToolGroupUnlockState(initialUnlockGroups);
 
   const rawTools: ToolSet = toolsEnabled
     ? wrapToolsForConcurrentIsolation(

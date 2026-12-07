@@ -45,9 +45,10 @@ export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
   const notion = new Set<string>(NOTION_ALL_TOOL_NAMES);
   const feishu = new Set<string>(FEISHU_ALL_TOOL_NAMES);
   const names = ["add_job", "update_job", "update_application_status", "list_jobs", "list_questions",
-    // VOCA-S1 read-only meta primitive. It is present for every role surface;
-    // the role filter below explicitly preserves it without editing frozen role allowlists.
+    // VOCA read-only meta primitives. They are present for every role surface;
+    // the role filter below explicitly preserves them without editing frozen role allowlists.
     "load_tool_group",
+    "load_skill",
     // §8.4.2 is an evolved-role/Codex-bridge read primitive. The NULL legacy
     // general-assistant surface must not inherit it merely because NULL
     // historically skips role filtering.
@@ -79,7 +80,7 @@ export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
   const extra = role === "pilot" ? input.taskExtraTools ?? [] : [];
   const pilotOnly = new Set(["update_job", "update_application_status"]);
   return names.filter(name =>
-    name === "load_tool_group" || (role
+    name === "load_tool_group" || name === "load_skill" || (role
       ? AGENT_ROLE_TOOL_ALLOWLIST[role].includes(name) || extra.includes(name)
       : !pilotOnly.has(name)),
   );

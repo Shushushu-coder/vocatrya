@@ -52,6 +52,23 @@ export function AgentChatEmptyState() {
           </span>
         ))}
       </div>
+      <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+        {[
+          { testId: "empty-skill-career-advisor", command: "/advisor ", label: t("agent.emptySkillAdvisor") },
+          { testId: "empty-skill-action-pilot", command: "/pilot ", label: t("agent.emptySkillPilot") },
+          { testId: "empty-skill-interview-coach", command: "/coach ", label: t("agent.emptySkillCoach") },
+        ].map((skill) => (
+          <button
+            key={skill.testId}
+            type="button"
+            data-testid={skill.testId}
+            className="rounded-full border px-3 py-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => fillComposer(skill.command)}
+          >
+            {skill.label}
+          </button>
+        ))}
+      </div>
       <Suggestions className={`${styles.actions} w-full`}>
         {suggestions.map((item) => (
           <Suggestion

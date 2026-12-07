@@ -2549,6 +2549,12 @@
     "skillsMenuLabel": "Skills",
     "skillsMenuTitle": "Enabled skills",
     "skillsManage": "Manage skills",
+    "activeSkillLabel": "Mounted: {name}",
+    "activeSkillClose": "Close skill {name}",
+    "slashMenuEmpty": "No matching skills",
+    "emptySkillAdvisor": "Career advisor",
+    "emptySkillPilot": "Action pilot",
+    "emptySkillCoach": "Interview coach",
     "addContent": "Add",
     "fileSection": "Files",
     "addFile": "Attach a file (.txt, .md, .pdf, .docx)",
@@ -3708,9 +3714,26 @@
         "reflect": "Reflect"
       },
       "modes": {
+        "inline": "Built-in · Scenario method",
+        "fork": "Built-in · Separate session (reserved)",
         "draftOnly": "Built-in · Draft mode (nothing saved)"
       },
       "items": {
+        "careerAdvisor": {
+          "name": "Career advisor",
+          "description": "Analyzes career direction, job fit, and resume evidence to give candid job-search strategy.",
+          "howToStart": "To start: choose Career advisor from the empty state or the / menu, or type /advisor."
+        },
+        "actionPilot": {
+          "name": "Action pilot",
+          "description": "Turns job-search goals into executable tasks, reminders, notes, and follow-up actions.",
+          "howToStart": "To start: choose Action pilot from the empty state or the / menu, or type /pilot."
+        },
+        "interviewCoach": {
+          "name": "Interview coach",
+          "description": "Prepares for real interviews, practices one question at a time, and turns debriefs into better answers.",
+          "howToStart": "To start: choose Interview coach from the empty state or the / menu, or type /coach."
+        },
         "resumeEvidence": {
           "name": "Resume evidence deep-dive",
           "description": "Digs into one experience with follow-up questions and drafts evidence points for your resume.",

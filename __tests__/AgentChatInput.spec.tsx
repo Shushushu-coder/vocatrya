@@ -133,6 +133,7 @@ describe("AgentChatInput", () => {
       persistedLegacy: false,
     };
     chat.contextUsage = null;
+    chat.messages = [];
     chat.contextPickerNonce = 0;
     chat.modelPickerNonce = 0;
   });
@@ -371,6 +372,16 @@ describe("AgentChatInput", () => {
       setToolbarSkillEnabled(RESUME_EVIDENCE_SKILL_ID, false);
     });
     rerender(harness());
+    await user.click(screen.getByTestId("agent-skills-menu"));
+    expect(screen.queryByTestId("resume-evidence-entry")).not.toBeInTheDocument();
+    expect(screen.getByTestId("agent-skill-careerAdvisor")).toBeInTheDocument();
+
+    act(() => {
+      for (const id of ["career-advisor", "action-pilot", "interview-coach"]) {
+        setToolbarSkillEnabled(id, false);
+      }
+    });
+    rerender(harness());
     expect(screen.queryByTestId("agent-skills-menu")).not.toBeInTheDocument();
     act(() => {
       resetToolbarSkillsPreference();
@@ -488,5 +499,47 @@ describe("AgentChatInput", () => {
     );
     await userEvent.keyboard("{Escape}");
     expect(chat.stop).not.toHaveBeenCalled();
+  });
+
+  it("filters the slash skill menu, mounts an inline skill capsule, and strips the command on send", async () => {
+    renderComposer();
+    const box = screen.getByRole("textbox");
+    await userEvent.type(box, "/");
+    expect(screen.getByTestId("agent-slash-skill-menu")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-slash-skill-career-advisor")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-slash-skill-action-pilot")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("agent-slash-skill-career-advisor"));
+    expect((box as HTMLTextAreaElement).value).toBe("/advisor ");
+    expect(screen.getByTestId("agent-active-skill-capsule")).toBeInTheDocument();
+
+    await userEvent.type(box, "帮我分析方向");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+    const outgoing = chat.sendMessage.mock.calls[0][0];
+    expect(outgoing.parts).toEqual([{ type: "text", text: "帮我分析方向" }]);
+    expect(outgoing.metadata).toEqual({
+      vocatryaActiveSkill: { skillId: "career-advisor" },
+    });
+  });
+
+  it("closes the active skill capsule without rewriting the current draft or history", async () => {
+    chat.messages = [{
+      id: "u1",
+      role: "user",
+      parts: [{ type: "text", text: "继续" }],
+      metadata: { vocatryaActiveSkill: { skillId: "interview-coach" } },
+    }];
+    const { rerender } = renderComposer();
+    expect(screen.getByTestId("agent-active-skill-capsule")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("agent-active-skill-close"));
+    rerender(harness());
+    expect(screen.queryByTestId("agent-active-skill-capsule")).not.toBeInTheDocument();
+
+    await userEvent.type(screen.getByRole("textbox"), "普通回复");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+    expect(chat.sendMessage.mock.calls[0][0].metadata).toEqual({
+      vocatryaActiveSkill: { skillId: null },
+    });
+    expect(chat.messages[0].parts[0].text).toBe("继续");
   });
 });
