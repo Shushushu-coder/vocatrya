@@ -7,6 +7,7 @@ import {
   resetPagePointerCacheForTests,
   runNativeStreamingTurn,
 } from "@/lib/agent/nativeStreamingTurn";
+import { rememberWriteDiffPreview } from "@/lib/agent/writeDiffPreview.server";
 
 vi.mock("@/lib/agent/tools", () => ({
   buildAgentTools: vi.fn(),
@@ -485,8 +486,18 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
       }),
       task_write: tool({
         description: "write task",
-        inputSchema: z.object({ action: z.string(), title: z.string().optional() }),
-        needsApproval: true,
+        inputSchema: z.object({ action: z.string(), title: z.string().optional(), status: z.string().optional() }),
+        needsApproval: async (input, approval) => {
+          const stripped = { ...(input as Record<string, unknown>) };
+          delete stripped.status;
+          rememberWriteDiffPreview(approval.toolCallId, input, {
+            input: stripped,
+            changedFields: ["title"],
+            fieldDiffs: [{ field: "title", before: "Old", after: "Prepare" }],
+            noChanges: false,
+          });
+          return true;
+        },
         execute: async () => {
           events.push("execute:task_write");
           return { status: "ok", saved: true };
@@ -505,7 +516,7 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
           chunks: [
             { type: "stream-start" as const, warnings: [] },
             { type: "tool-call" as const, toolCallId: "read-1", toolName: "list_jobs", input: "{}" },
-            { type: "tool-call" as const, toolCallId: "write-1", toolName: "task_write", input: '{"action":"create","title":"Prepare"}' },
+            { type: "tool-call" as const, toolCallId: "write-1", toolName: "task_write", input: '{"action":"create","title":"Prepare","status":"in-progress"}' },
             { type: "finish" as const, finishReason: { unified: "tool-calls" as const, raw: "tool_calls" }, usage },
           ],
         }),
@@ -532,6 +543,11 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
     expect(lm.doStream).toHaveBeenCalledTimes(1);
     expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "read-1")).toBe(true);
     expect(chunks.some((c) => c.type === "tool-approval-request" && c.toolCallId === "write-1")).toBe(true);
+    const writeInput = chunks.find((c) => c.type === "tool-input-available" && c.toolCallId === "write-1");
+    expect(writeInput?.input).toEqual({ action: "create", title: "Prepare" });
+    expect((writeInput?.toolMetadata as any)?.vocatrya?.fieldDiffs).toEqual([
+      { field: "title", before: "Old", after: "Prepare" },
+    ]);
     expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "write-1")).toBe(false);
   });
 

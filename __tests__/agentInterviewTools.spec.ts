@@ -82,26 +82,26 @@ const exec = (tool: { execute?: (i: never, o: never) => unknown }, input: unknow
 // --- registration & approval gate -----------------------------------------
 
 describe("interview tool registration and approval gate", () => {
-  it("interview_write is approval-gated for every valid action in every mode", () => {
+  it("interview_write is approval-gated for every valid action in every mode", async () => {
     const tool = buildInterviewWriteTool(userId);
     const needsApproval = tool.needsApproval;
     if (typeof needsApproval !== "function") {
       throw new Error("interview_write needsApproval must be a function");
     }
     for (const action of ["upsert_round", "save_prep", "save_reflection"]) {
-      expect(
+      await expect(
         needsApproval(
           { action } as never,
           { toolCallId: "tc-1", messages: [] } as never,
         ),
-      ).toBe(true);
+      ).resolves.toBe(true);
     }
-    expect(
+    await expect(
       needsApproval(
         { action: "nope" } as never,
         { toolCallId: "tc-1", messages: [] } as never,
       ),
-    ).toBe(false);
+    ).resolves.toBe(false);
     expect(buildListInterviewsTool(userId).needsApproval).toBeUndefined();
   });
 });

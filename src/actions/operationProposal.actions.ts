@@ -68,6 +68,7 @@ export async function decideOperationProposalAction(input: {
   proposalId: string;
   decision: "approve" | "reject";
   reason?: string;
+  editedInput?: Record<string, unknown>;
 }): Promise<Result<unknown>> {
   try {
     const user = await requireUser();
@@ -76,6 +77,7 @@ export async function decideOperationProposalAction(input: {
       proposalId: input.proposalId,
       decision: input.decision,
       reason: input.reason,
+      editedInput: input.editedInput,
     });
     if (result.state === "approved") {
       void import("@/lib/harness/runner")

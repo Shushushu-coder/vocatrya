@@ -2,6 +2,7 @@ import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { isAgentFilePart, isAgentImagePart, isAgentMediaPart, isAgentPastePart } from "@/models/agent.model";
 import { agentFilePlaceholder } from "./agentFiles";
 import { agentImagePlaceholder, agentMediaPlaceholder } from "./agentImages";
+import { readUserEditedFields, type AgentUserEditedFields } from "./approvalEdits";
 
 /** The only supported summary contract. Older text is stale, not reinterpreted. */
 export const CAREER_DIALOGUE_SUMMARY_PROMPT_VERSION = "career-dialogue-summary-v3";
@@ -65,6 +66,15 @@ export function projectConversationSummaryInput(messages: UIMessage[]): string {
       lines.push(
         status ? `Tool ${name} finished (${status}).` : `Tool ${name} finished.`,
       );
+      const correction = correctionProjection(
+        name,
+        readUserEditedFields(
+          part.output && typeof part.output === "object" && !Array.isArray(part.output)
+            ? (part.output as { userEditedFields?: unknown }).userEditedFields
+            : undefined,
+        ) ?? readUserEditedFields((part as { userEditedFields?: unknown }).userEditedFields),
+      );
+      if (correction) lines.push(correction);
     }
   }
   return lines.join("\n");
@@ -127,6 +137,45 @@ function visibleUserText(message: UIMessage): string {
     })
     .filter(Boolean)
     .join("\n");
+}
+
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function correctionValue(value: unknown): string {
+  if (value === null) return "cleared";
+  if (typeof value === "string") {
+    const flat = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+    if (!flat) return '""';
+    if (UUID_LIKE.test(flat)) return "<record id>";
+    const clipped = flat.length > 72 ? `${flat.slice(0, 69).trimEnd()}…` : flat;
+    return JSON.stringify(clipped);
+  }
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === undefined) return "<absent>";
+  return "[structured value]";
+}
+
+function correctionProjection(
+  toolName: string,
+  fields: AgentUserEditedFields | undefined,
+): string | null {
+  if (!fields) return null;
+  const entries = Object.entries(fields);
+  if (!entries.length) return null;
+  const fragments = entries.slice(0, 4).map(([field, row]) => {
+    const safeField = /^[a-z0-9_.-]{1,64}$/i.test(field) ? field : "field";
+    if (!("proposed" in row)) {
+      return `set ${safeField} to ${correctionValue(row.committed)}`;
+    }
+    if (row.committed === null) {
+      return `cleared ${safeField} (was ${correctionValue(row.proposed)})`;
+    }
+    return `changed ${safeField} from ${correctionValue(row.proposed)} to ${correctionValue(row.committed)}`;
+  });
+  if (entries.length > fragments.length) {
+    fragments.push(`+${entries.length - fragments.length} more field(s)`);
+  }
+  return `User corrected ${toolName} approval input: ${fragments.join("; ")}.`;
 }
 
 function safeStatus(output: unknown): string | null {

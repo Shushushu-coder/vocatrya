@@ -60,8 +60,14 @@ export type AgentOperationProposalDTO = {
   toolName: string;
   status: AgentProposalStatus;
   derived: AgentProposalDerived;
-  /** Validated immutable input — the decision binds exactly this. */
+  /** Validated committed input — the decision binds exactly this. */
   input: Record<string, unknown>;
+  /** Original model-proposed input when the user edited it before approval. */
+  proposedInput?: Record<string, unknown>;
+  /** Field-level user correction receipt (`proposed` vs committed). */
+  userEditedFields?: Record<string, { proposed?: unknown; committed: unknown }>;
+  /** Pre-approval authoritative old→new field diff for update-type writes. */
+  fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
   target?: string;
   contentSummary?: string;
   conversationId: string | null;

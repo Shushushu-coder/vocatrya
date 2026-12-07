@@ -33,8 +33,12 @@ import {
 import { effectiveAgentToolNames } from "./toolPermissions";
 import {
   isLocalProposalWriteTool,
+  localProposalInputHash,
   localProposalSummaryOf,
+  validateLocalProposalInput,
 } from "./localProposalWrite";
+import { diffEditedInput, readUserEditedFields } from "./approvalEdits";
+import { readAgentWriteFieldDiffs } from "./writeDiffs";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -50,6 +54,36 @@ export class OperationProposalError extends Error {
 const fail = (code: string, message?: string): never => {
   throw new OperationProposalError(code, message);
 };
+
+function parseJsonObject(json: string | null | undefined): Record<string, unknown> {
+  if (!json) return {};
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function userEditOfMaterial(material: Record<string, unknown>): {
+  proposedInput?: Record<string, unknown>;
+  userEditedFields?: Record<string, { proposed?: unknown; committed: unknown }>;
+} {
+  const raw = material.awgUserEdit;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const row = raw as Record<string, unknown>;
+  const proposedInput =
+    row.proposedInput && typeof row.proposedInput === "object" && !Array.isArray(row.proposedInput)
+      ? row.proposedInput as Record<string, unknown>
+      : undefined;
+  const userEditedFields = readUserEditedFields(row.userEditedFields);
+  return {
+    ...(proposedInput ? { proposedInput } : {}),
+    ...(userEditedFields ? { userEditedFields } : {}),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Transcript-part helpers (the part is display, the row is authority)
@@ -430,6 +464,7 @@ export async function decideOperationProposalInTx(
     toolCallId?: string;
     decision: "approve" | "reject";
     reason?: string;
+    editedInput?: Record<string, unknown>;
     mirrorPart?: boolean;
   },
 ): Promise<ProposalDecisionResult> {
@@ -468,6 +503,49 @@ export async function decideOperationProposalInTx(
       };
     }
     return fail("PROPOSAL_ALREADY_DECIDED");
+  }
+
+  if (input.editedInput !== undefined) {
+    if (
+      input.decision !== "approve" ||
+      !isLocalProposalWriteTool(row.toolName) ||
+      typeof input.editedInput !== "object" ||
+      input.editedInput === null ||
+      Array.isArray(input.editedInput) ||
+      JSON.stringify(input.editedInput).length > 100_000
+    ) {
+      return fail("PROPOSAL_EDIT_NOT_ALLOWED");
+    }
+    const proposedInput = parseJsonObject(row.inputJson);
+    const material = parseJsonObject(row.materialJson);
+    const validated = validateLocalProposalInput(row.toolName, input.editedInput, material);
+    if (!validated.ok) return fail("PROPOSAL_INPUT_INVALID", validated.error);
+    const userEditedFields = diffEditedInput(proposedInput, validated.data);
+    if (userEditedFields) {
+      const nextInputJson = JSON.stringify(validated.data);
+      const nextMaterial = {
+        ...material,
+        awgUserEdit: { proposedInput, userEditedFields },
+      };
+      const updated = await tx.agentOperationProposal.updateMany({
+        where: {
+          id: row.id,
+          status: AGENT_PROPOSAL_STATUS.PROPOSED,
+          revision: row.revision,
+        },
+        data: {
+          inputJson: nextInputJson,
+          inputHash: localProposalInputHash(validated.data),
+          materialJson: JSON.stringify(nextMaterial),
+          revision: { increment: 1 },
+        },
+      });
+      if (updated.count !== 1) return fail("PROPOSAL_ALREADY_DECIDED");
+      row.inputJson = nextInputJson;
+      row.inputHash = localProposalInputHash(validated.data);
+      row.materialJson = JSON.stringify(nextMaterial);
+      row.revision += 1;
+    }
   }
 
   if (input.decision === "approve") {
@@ -957,12 +1035,18 @@ export async function toProposalDTO(
     (isLocalProposalWriteTool(row.toolName)
       ? localProposalSummaryOf(row.toolName, parsedInput)
       : {});
+  const material = parseJsonObject(row.materialJson);
+  const userEdit = userEditOfMaterial(material);
+  const fieldDiffs = readAgentWriteFieldDiffs(material.awgFieldDiffs);
   return {
     id: row.id,
     toolName: row.toolName,
     status: row.status as AgentProposalStatus,
     derived: derivedOf(row, task),
     input: parsedInput,
+    ...(userEdit.proposedInput ? { proposedInput: userEdit.proposedInput } : {}),
+    ...(userEdit.userEditedFields ? { userEditedFields: userEdit.userEditedFields } : {}),
+    ...(fieldDiffs.length ? { fieldDiffs } : {}),
     target: summary.target,
     contentSummary: summary.content,
     conversationId: row.conversationId,
@@ -1053,6 +1137,7 @@ export async function decideOperationProposal(
     proposalId: string;
     decision: "approve" | "reject";
     reason?: string;
+    editedInput?: Record<string, unknown>;
   },
 ): Promise<ProposalDecisionResult> {
   return db.$transaction(async (tx) => {
@@ -1061,6 +1146,7 @@ export async function decideOperationProposal(
       proposalId: input.proposalId,
       decision: input.decision,
       reason: input.reason,
+      editedInput: input.editedInput,
       mirrorPart: true,
     });
     // Expired reads still mirror the part so the pending card unblocks.

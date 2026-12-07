@@ -513,7 +513,7 @@ describe("Unified Multi-Agent D07/D08-Q3 — Model Assignments & M2.1 Router Slo
   });
 });
 
-describe("Unified Multi-Agent D08 — Per-Role Native Bindings, Backup v15 & SQLite Migration", () => {
+describe("Unified Multi-Agent D08 — Per-Role Native Bindings, Backup v17 & SQLite Migration", () => {
   it("stores independent per-role NativeConversationBinding rows per conversation", async () => {
     const userId = await seedAccount(prisma, `nat-${randomUUID()}@x.com`);
     const conn = await prisma.aIConnection.create({
@@ -609,8 +609,8 @@ describe("Unified Multi-Agent D08 — Per-Role Native Bindings, Backup v15 & SQL
     expect(legacyTurn).toBeNull();
   });
 
-  it("round-trips ChatTurn, ChatTurnStep, and unified ChatConversation fields in Backup v15", async () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(15);
+  it("round-trips ChatTurn, ChatTurnStep, and unified ChatConversation fields in Backup v17", async () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(17);
     expect(backupCoverageStatus("ChatTurn")).toBe("BACKED_UP");
     expect(backupCoverageStatus("ChatTurnStep")).toBe("BACKED_UP");
     expect(backupCoverageStatus("NativeConversationBinding")).toBe("INTENTIONALLY_EXCLUDED");
@@ -623,7 +623,9 @@ describe("Unified Multi-Agent D08 — Per-Role Native Bindings, Backup v15 & SQL
     };
     expect(ManifestSchema.safeParse({ ...baseManifest, formatVersion: 14 }).success).toBe(true);
     expect(ManifestSchema.safeParse({ ...baseManifest, formatVersion: 15 }).success).toBe(true);
-    expect(ManifestSchema.safeParse({ ...baseManifest, formatVersion: 16 }).success).toBe(false);
+    expect(ManifestSchema.safeParse({ ...baseManifest, formatVersion: 16 }).success).toBe(true);
+    expect(ManifestSchema.safeParse({ ...baseManifest, formatVersion: 17 }).success).toBe(true);
+    expect(ManifestSchema.safeParse({ ...baseManifest, formatVersion: 18 }).success).toBe(false);
 
     const userId = await seedAccount(prisma, `bk-u15-${randomUUID()}@x.com`);
     const convo = await prisma.chatConversation.create({

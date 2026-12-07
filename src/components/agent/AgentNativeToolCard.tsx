@@ -3,7 +3,10 @@
 import { ClockIcon, Loader2, ShieldAlert, Wrench } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
-import { AgentProposalInputBody } from "@/components/agent/AgentApprovalCard";
+import {
+  AgentProposalInputBody,
+  AgentWriteFieldDiffList,
+} from "@/components/agent/AgentApprovalCard";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
 import {
   safeActionInputSummary,
@@ -88,10 +91,13 @@ export function AgentNativeToolCard({
             proposalId={data.proposalId}
             approvalId={data.approvalId}
             renderInput={(dto) => (
-              <AgentProposalInputBody
-                toolName={dto.toolName}
-                input={dto.input}
-              />
+              <>
+                <AgentProposalInputBody
+                  toolName={dto.toolName}
+                  input={dto.input}
+                />
+                <AgentWriteFieldDiffList diffs={dto.fieldDiffs ?? []} />
+              </>
             )}
           />
         ) : argumentsSummary ? (

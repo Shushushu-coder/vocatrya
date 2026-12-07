@@ -19,6 +19,11 @@ import { updateAgentJob } from "@/lib/jobs/updateAgentJob";
 import { JobResolutionError } from "@/lib/jobs/resolve";
 import { CareerRuntimeError } from "@/lib/career/errors";
 import { log } from "@/lib/telemetry";
+import {
+  consumeWriteDiffPreview,
+  previewUpdateJobWrite,
+  rememberWriteDiffPreview,
+} from "../writeDiffPreview.server";
 
 const SAVE_FAILED = "Updating the job failed. Try again, or edit it from the Jobs page.";
 const NO_JOB = "No job was specified, and no job is open on the current page. Call list_jobs and pass the id of the job the user means.";
@@ -52,14 +57,45 @@ export function buildUpdateJobTool(
     inputSchema: canonical
       ? AgentUpdateJobSchema
       : AgentUpdateJobSchema.omit({ deadlineOn: true }),
-    needsApproval: true,
+    needsApproval: async (raw, approval) => {
+      const preview = await previewUpdateJobWrite({
+        userId,
+        pageJobId,
+        rawInput: (raw ?? {}) as Record<string, unknown>,
+        canonicalJobs: canonical,
+      });
+      rememberWriteDiffPreview(approval.toolCallId, raw ?? {}, preview);
+      return !preview.noChanges;
+    },
     execute: async (raw, exec): Promise<AgentUpdateJobResult> => {
       if (!canonical && raw && typeof raw === "object" && "deadlineOn" in raw) {
         return failed(
           "deadlineOn is not supported in this mode. Pass dueDate only when the user gave an exact instant; never invent midnight for a calendar-day deadline.",
         );
       }
-      const parsed = AgentUpdateJobParseSchema.safeParse(raw ?? {});
+      const cachedPreview = consumeWriteDiffPreview(exec.toolCallId, raw ?? {});
+      const writePreview = cachedPreview ?? await previewUpdateJobWrite({
+        userId,
+        pageJobId,
+        rawInput: (raw ?? {}) as Record<string, unknown>,
+        canonicalJobs: canonical,
+      });
+      const previewJobId =
+        typeof (raw as { jobId?: unknown } | undefined)?.jobId === "string" &&
+          ((raw as { jobId: string }).jobId.trim())
+          ? (raw as { jobId: string }).jobId.trim()
+          : pageJobId;
+      if (writePreview.noChanges) {
+        return {
+          updated: true,
+          ...(previewJobId ? { jobId: previewJobId, ...(canonical ? { jobOpportunityId: previewJobId } : {}) } : {}),
+          changedFields: [],
+          noChanges: true,
+          fieldDiffs: [],
+        };
+      }
+      const effectiveRaw = writePreview.input as typeof raw;
+      const parsed = AgentUpdateJobParseSchema.safeParse(effectiveRaw ?? {});
       if (!parsed.success) {
         return failed(
           parsed.error.issues
@@ -88,6 +124,7 @@ export function buildUpdateJobTool(
               title: outcome.title,
               changedFields: outcome.kind === "updated" ? outcome.changedFields : [],
               noChanges: outcome.kind === "unchanged",
+              fieldDiffs: writePreview.fieldDiffs,
               resolutions: outcome.kind === "updated" ? outcome.resolutions : [],
             };
           }
@@ -101,13 +138,14 @@ export function buildUpdateJobTool(
             jobId: outcome.jobId,
             changedFields: outcome.kind === "updated" ? outcome.changedFields : [],
             noChanges: outcome.kind === "unchanged",
+            fieldDiffs: writePreview.fieldDiffs,
             resolutions: outcome.kind === "updated" ? outcome.resolutions : [],
           };
         };
         if (options?.request) {
           return await checkpointConversationTool(
             options.request,
-            { toolName: "update_job", toolCallId: exec.toolCallId, input: raw },
+            { toolName: "update_job", toolCallId: exec.toolCallId, input: effectiveRaw },
             (tx) => mutate(tx),
           );
         }

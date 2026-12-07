@@ -31,6 +31,7 @@ import { refreshInterviewDebriefSearchDoc } from "@/lib/agent/conversationSearch
 import { AgentInterviewWriteSchema } from "@/models/agent.schema";
 import type { AgentInterviewWriteResult } from "@/models/agent.model";
 import { log } from "@/lib/telemetry";
+import { previewInterviewWrite } from "./writeDiffPreview.server";
 
 // The write module runs inside the caller's transaction (conversation
 // checkpoint, harness dispatch, or its own db.$transaction for the native
@@ -701,15 +702,36 @@ export async function executeInterviewWrite(input: {
   if (raw.jobId === undefined && input.pageJobId && data.action === "upsert_round") {
     raw.jobId = input.pageJobId;
   }
+  const writePreview = await previewInterviewWrite({
+    userId: input.userId,
+    rawInput: raw,
+    db,
+  });
+  if (writePreview.noChanges) {
+    return {
+      status: "ok",
+      action: data.action,
+      saved: true,
+      stepId: writePreview.target?.stepId ?? "",
+      jobId: writePreview.target?.jobId ?? "",
+      noChanges: true,
+      changedFields: [],
+      fieldDiffs: [],
+    };
+  }
+  const effectiveRaw = writePreview.input;
   const timeZone = input.timeZone ?? runtimeTimeZone();
   try {
-    return await db.$transaction((tx) =>
+    const result = await db.$transaction((tx) =>
       applyInterviewWriteInTx(
         tx,
         { userId: input.userId, timeZone, env: input.env },
-        { ...raw, action: data.action },
+        { ...effectiveRaw, action: data.action },
       ),
     );
+    return result.status === "ok"
+      ? { ...result, fieldDiffs: writePreview.fieldDiffs }
+      : result;
   } catch (error) {
     if (error instanceof CareerRuntimeError) {
       return {

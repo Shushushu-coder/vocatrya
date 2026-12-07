@@ -309,6 +309,81 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(proposal?.input).toMatchObject({ action: 'create', title: 'Native follow-up', priority: 7 });
   });
 
+  it('task_write update strips unchanged fields, exposes fieldDiffs, and skips an all-no-op proposal', async () => {
+    const { conversation, requestId } = await createOwnedConversation({ agentRole: 'pilot' });
+    const task = await db.task.create({
+      data: { userId, title: `Native noop ${randomUUID()}`, status: 'in-progress' },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      allowedTools: ['task_write'],
+      agentRole: 'pilot',
+    });
+
+    const changed = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'task_write',
+      args: { action: 'update', taskId: task.id, title: 'Native changed title', status: 'in-progress' },
+      db: db as never,
+    });
+    expect(changed.ok).toBe(true);
+    if (!changed.ok) return;
+    const receipt = JSON.parse(changed.content[0].text) as { status?: string; proposalId?: string };
+    expect(receipt.status).toBe('approval_required');
+    const proposal = await getOperationProposal(db, { userId, proposalId: receipt.proposalId! });
+    expect(proposal?.input).toMatchObject({
+      action: 'update',
+      taskId: task.id,
+      title: 'Native changed title',
+    });
+    expect(proposal?.input).not.toHaveProperty('status');
+    expect(proposal?.fieldDiffs).toEqual([
+      expect.objectContaining({ field: 'title', before: task.title, after: 'Native changed title' }),
+    ]);
+
+    const noop = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'task_write',
+      args: { action: 'update', taskId: task.id, title: task.title, status: 'in-progress' },
+      db: db as never,
+    });
+    expect(noop.ok).toBe(true);
+    if (!noop.ok) return;
+    expect(JSON.parse(noop.content[0].text)).toMatchObject({
+      status: 'ok',
+      updated: true,
+      noChanges: true,
+      changedFields: [],
+    });
+    expect(await db.agentOperationProposal.count({ where: { userId, toolName: 'task_write', inputJson: { contains: task.id } } })).toBe(1);
+
+    const approved = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId!,
+      decision: 'approve',
+      editedInput: { action: 'update', taskId: task.id, title: 'User corrected title' },
+    });
+    expect(approved.state).toBe('approved');
+    const editedDto = await getOperationProposal(db, { userId, proposalId: receipt.proposalId! });
+    expect(editedDto?.input).toMatchObject({ title: 'User corrected title' });
+    expect(editedDto?.proposedInput).toMatchObject({ title: 'Native changed title' });
+    expect(editedDto?.userEditedFields).toEqual({
+      title: { proposed: 'Native changed title', committed: 'User corrected title' },
+    });
+
+    await harnessRunnerTick(db);
+    expect((await db.task.findUniqueOrThrow({ where: { id: task.id } })).title).toBe('User corrected title');
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId! });
+    expect(settled?.derived).toBe('succeeded');
+    expect(settled?.outcome).toMatchObject({
+      userEditedFields: {
+        title: { proposed: 'Native changed title', committed: 'User corrected title' },
+      },
+    });
+  });
+
   it('passes list_jobs filters and pagination through the native bridge without exposing unsafe statuses', async () => {
     const { conversation, requestId } = await createOwnedConversation();
     await createLegacyJobForNativeListTest({
@@ -1094,6 +1169,14 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
       where: { id: notionReceipt.proposalId },
     });
     expect(JSON.parse(notionProposal.materialJson!)).toMatchObject({ workspaceId: 'ws-test-1' });
+    await expect(decideOperationProposal(db, {
+      userId,
+      proposalId: notionReceipt.proposalId,
+      decision: 'approve',
+      editedInput: { title: 'Tampered Title', content: 'Round 1 questions' },
+    })).rejects.toMatchObject({ code: 'PROPOSAL_EDIT_NOT_ALLOWED' });
+    expect((await db.agentOperationProposal.findUniqueOrThrow({ where: { id: notionReceipt.proposalId } })).inputHash)
+      .toBe(notionProposal.inputHash);
 
     const feishuRes = await executeNativeBusinessToolCall({
       record: ticketAsk,

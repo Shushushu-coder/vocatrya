@@ -25,6 +25,7 @@ import {
 } from "@/lib/extensions/feishu/constants";
 import { feishuCopy, type FeishuCopyKey } from "@/lib/extensions/feishu/copy";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
+import { readAgentWriteFieldDiffs, type AgentWriteFieldDiff } from "@/lib/agent/writeDiffs";
 
 type Respond = (r: {
   id: string;
@@ -47,6 +48,49 @@ function Row({ label, value }: { label: string; value?: string }) {
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
+}
+
+function diffValueText(value: unknown, emptyLabel: string): string {
+  if (value === null || value === undefined || value === "") return emptyLabel;
+  const raw = typeof value === "string" ? value : JSON.stringify(value);
+  return raw.length > 160 ? `${raw.slice(0, 157)}…` : raw;
+}
+
+export function AgentWriteFieldDiffList({ diffs }: { diffs: AgentWriteFieldDiff[] }) {
+  const { t } = useI18n();
+  if (diffs.length === 0) return null;
+  const emptyLabel = t("agent.writeDiffEmpty");
+  return (
+    <div className="mt-2 rounded-sm border bg-muted/20 p-2" data-testid="agent-write-field-diffs">
+      <p className="text-xs font-medium text-muted-foreground">{t("agent.writeDiffTitle")}</p>
+      <div className="mt-1 space-y-1">
+        {diffs.map((row) => (
+          <div key={row.field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
+            <span className="break-words font-medium">{row.field}</span>
+            <span className="min-w-0 break-words">
+              <span className="text-red-600 line-through decoration-red-600/60 dark:text-red-400">
+                {diffValueText(row.before, emptyLabel)}
+              </span>
+              <span className="mx-1 text-muted-foreground">→</span>
+              <span className="text-emerald-700 dark:text-emerald-400">
+                {row.cleared ? t("agent.writeDiffCleared") : diffValueText(row.after, emptyLabel)}
+              </span>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function toolPartWriteFieldDiffs(part: ToolUIPart): AgentWriteFieldDiff[] {
+  const metadata = part.toolMetadata && typeof part.toolMetadata === "object"
+    ? (part.toolMetadata as Record<string, unknown>)
+    : null;
+  const vocatrya = metadata?.vocatrya && typeof metadata.vocatrya === "object"
+    ? (metadata.vocatrya as Record<string, unknown>)
+    : null;
+  return readAgentWriteFieldDiffs(vocatrya?.fieldDiffs);
 }
 
 function AddJobBody({
@@ -609,12 +653,15 @@ export function AgentApprovalCard({
     (part.state === "approval-responded" && approved === false);
 
   const body = (
-    <AgentProposalInputBody
-      toolName={toolName}
-      input={input}
-      pastedText={pastedText}
-      priorMessages={priorMessages}
-    />
+    <>
+      <AgentProposalInputBody
+        toolName={toolName}
+        input={input}
+        pastedText={pastedText}
+        priorMessages={priorMessages}
+      />
+      <AgentWriteFieldDiffList diffs={toolPartWriteFieldDiffs(part)} />
+    </>
   );
 
   const declineReason =

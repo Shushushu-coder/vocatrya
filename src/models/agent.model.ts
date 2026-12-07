@@ -186,6 +186,7 @@ export type AgentUpdateJobResult = {
   changedFields?: string[];
   /** True when every supplied field already matched — nothing was written. */
   noChanges?: boolean;
+  fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
   resolutions?: AgentResolvedEntity[];
   /** The job exists but is archived — the write was refused, not applied. */
   archived?: boolean;
@@ -211,7 +212,9 @@ export type AgentUpdateApplicationStatusResult = {
   stepCreated?: boolean;
   /** True when nothing changed — the job already had this status/step state. */
   noChanges?: boolean;
+  changedFields?: string[];
   replayed?: boolean;
+  fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
   archived?: boolean;
   validationError?: string;
   displayError?: string;
@@ -417,6 +420,9 @@ export type AgentInterviewWriteResult =
       prepCount?: number;
       reflectionCompletedAt?: string | null;
       reflectionItemCount?: number;
+      noChanges?: boolean;
+      changedFields?: string[];
+      fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
     }
   | {
       status: "failed";

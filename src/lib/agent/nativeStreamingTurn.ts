@@ -47,6 +47,7 @@ import {
 } from "./nativeContextBuilder";
 import { buildAgentTools } from "./tools";
 import { measureTurnPrefix } from "./turnMetrics";
+import { peekWriteDiffPreview } from "./writeDiffPreview.server";
 
 const MAX_TOOL_REPAIR_ATTEMPTS = 2;
 
@@ -535,7 +536,7 @@ export async function runNativeStreamingTurn(
       UIMessageChunk,
       { type: "tool-input-available" | "tool-output-available" | "tool-output-error" }
     >,
-    values: Record<string, number>,
+    values: Record<string, unknown>,
   ): UIMessageChunk => {
     const toolMetadata = (chunk.toolMetadata ?? {}) as Record<string, unknown>;
     const prior =
@@ -568,7 +569,12 @@ export async function runNativeStreamingTurn(
     }
     if (chunk.type === "tool-input-available") {
       toolInputStartedAt.set(chunk.toolCallId, now);
-      return withToolTiming(chunk, { inputAvailableAtMs: now });
+      const writePreview = peekWriteDiffPreview(chunk.toolCallId, chunk.input);
+      const displayChunk = writePreview ? { ...chunk, input: writePreview.input } : chunk;
+      return withToolTiming(displayChunk, {
+        inputAvailableAtMs: now,
+        ...(writePreview?.fieldDiffs.length ? { fieldDiffs: writePreview.fieldDiffs } : {}),
+      });
     }
     if (chunk.type === "tool-output-available" || chunk.type === "tool-output-error") {
       const startedAt = toolInputStartedAt.get(chunk.toolCallId);

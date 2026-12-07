@@ -40,6 +40,12 @@ import {
   listTasksForAgent,
   type AgentBusinessDb,
 } from "../businessP1P2";
+import {
+  consumeWriteDiffPreview,
+  previewTaskWrite,
+  previewUpdateApplicationProfileWrite,
+  rememberWriteDiffPreview,
+} from "../writeDiffPreview.server";
 
 type RawInput = Record<string, unknown>;
 type WriteExecutor = (args: { userId: string; rawInput: RawInput; pageJobId?: string | null; db?: AgentBusinessDb }) => Promise<unknown>;
@@ -59,12 +65,45 @@ function writeTool<Schema extends z.ZodType>(args: {
   return tool({
     description: AGENT_TOOL_DESCRIPTIONS[args.name],
     inputSchema: args.inputSchema,
-    needsApproval: () => true,
+    needsApproval: async (raw, approval) => {
+      const input = (raw ?? {}) as RawInput;
+      const preview = args.name === "task_write"
+        ? await previewTaskWrite({ userId: args.userId, rawInput: input })
+        : args.name === "update_application_profile"
+          ? await previewUpdateApplicationProfileWrite({ userId: args.userId, rawInput: input })
+          : null;
+      if (!preview) return true;
+      rememberWriteDiffPreview(approval.toolCallId, input, preview);
+      return !preview.noChanges;
+    },
     execute: async (raw, { toolCallId }) => {
-      const run = (db?: AgentBusinessDb) => args.execute({ userId: args.userId, rawInput: (raw ?? {}) as RawInput, pageJobId: args.pageJobId, db });
+      const input = (raw ?? {}) as RawInput;
+      const cached = consumeWriteDiffPreview(toolCallId, input);
+      const writePreview = cached ?? (args.name === "task_write"
+        ? await previewTaskWrite({ userId: args.userId, rawInput: input })
+        : args.name === "update_application_profile"
+          ? await previewUpdateApplicationProfileWrite({ userId: args.userId, rawInput: input })
+          : null);
+      if (writePreview?.noChanges) {
+        return {
+          status: "ok",
+          action: input.action,
+          section: input.section,
+          saved: true,
+          updated: true,
+          noChanges: true,
+          changedFields: [],
+          fieldDiffs: [],
+        };
+      }
+      const effectiveInput = writePreview?.input ?? input;
+      const run = (db?: AgentBusinessDb) => args.execute({ userId: args.userId, rawInput: effectiveInput, pageJobId: args.pageJobId, db });
+      const withDiffs = (result: unknown) => writePreview && result && typeof result === "object" && !Array.isArray(result)
+        ? { ...(result as Record<string, unknown>), fieldDiffs: writePreview.fieldDiffs }
+        : result;
       if (args.request) {
         const invokeCheckpoint = () =>
-          checkpointConversationTool(args.request!, { toolName: args.name, toolCallId, input: raw }, async tx => run(tx));
+          checkpointConversationTool(args.request!, { toolName: args.name, toolCallId, input: effectiveInput }, async tx => run(tx));
         const result = args.name === "resume_variant_write"
           ? await runWithResumeArtifactCleanupAfterCommit(invokeCheckpoint)
           : await invokeCheckpoint();
@@ -73,9 +112,9 @@ function writeTool<Schema extends z.ZodType>(args: {
           const { syncSchedulerState } = await import("@/lib/scheduler");
           await syncSchedulerState().catch(() => undefined);
         }
-        return result;
+        return withDiffs(result);
       }
-      return run(prisma as AgentBusinessDb);
+      return withDiffs(await run(prisma as AgentBusinessDb));
     },
   });
 }
