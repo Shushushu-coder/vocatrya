@@ -68,12 +68,12 @@ describe("AiAssignmentsCard — all purposes editable now that consumers exist",
     vi.mocked(listBusinessAiAssignments).mockResolvedValue({ success: true, data: [] });
   });
 
-  it("renders every purpose as an editable row on the default surface", async () => {
+  it("renders every visible purpose as an editable row on the default surface", async () => {
     render(<AiAssignmentsCard />);
     await waitFor(() =>
       expect(screen.getAllByRole("combobox").length).toBeGreaterThan(0),
     );
-    expect(screen.getAllByRole("combobox")).toHaveLength(9);
+    expect(screen.getAllByRole("combobox")).toHaveLength(5);
     expect(
       screen.queryByTestId("ai-assign-unavailable-CAREER_REFLECTION"),
     ).not.toBeInTheDocument();
@@ -107,7 +107,7 @@ describe("AiAssignmentsCard — all purposes editable now that consumers exist",
     ).toBeInTheDocument();
     expect(within(matchRow).getByRole("combobox")).toBeInTheDocument();
     expect(within(matchRow).getByRole("textbox")).toBeInTheDocument();
-    expect(screen.getAllByRole("combobox")).toHaveLength(9);
+    expect(screen.getAllByRole("combobox")).toHaveLength(5);
     expect(screen.getByTestId(REFLECTION_ROW_TESTID)).toBeInTheDocument();
   });
 
@@ -133,7 +133,7 @@ describe("AiAssignmentsCard — all purposes editable now that consumers exist",
     expect(setBusinessAiAssignment).not.toHaveBeenCalled();
   });
 
-  it("shows only editable purpose rows once assignments finish loading", async () => {
+  it("shows only the converged editable purpose rows once assignments finish loading", async () => {
     let resolve!: (value: { success: boolean; data: [] }) => void;
     vi.mocked(listBusinessAiAssignments).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     render(<CareerSurfacesProvider freshNativeFull={true}><AiAssignmentsCard /></CareerSurfacesProvider>);
@@ -145,7 +145,7 @@ describe("AiAssignmentsCard — all purposes editable now that consumers exist",
     ).not.toBeInTheDocument();
     expect(screen.getByTestId(MATCH_ROW_TESTID)).toBeInTheDocument();
     expect(screen.getByTestId(REFLECTION_ROW_TESTID)).toBeInTheDocument();
-    expect(screen.getAllByRole("combobox")).toHaveLength(9);
+    expect(screen.getAllByRole("combobox")).toHaveLength(5);
   });
 });
 

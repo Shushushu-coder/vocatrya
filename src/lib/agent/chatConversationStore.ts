@@ -222,7 +222,7 @@ export async function createChatConversationRecord(input: {
       id: conversationId,
       executionPath: input.executionPath ?? APP_PATH,
       chatMode,
-      activeRole: input.activeRole ?? input.agentRole ?? (chatMode === "UNIFIED" ? "pilot" : null),
+      activeRole: input.activeRole ?? input.agentRole ?? null,
       userId: input.userId,
       title,
       context: serializeConversationContext(input.context),

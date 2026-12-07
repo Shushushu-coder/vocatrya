@@ -45,35 +45,37 @@ describe("AgentChatEmptyState", () => {
     context = { version: 1, items: [] };
   });
 
-  it("renders the 72px idle presence as a composer focus entry", async () => {
-    const { container } = render(<AgentChatEmptyState />);
-    const mark = container.querySelector<SVGSVGElement>("svg[data-vocatrya-mark]");
+  it("renders the 72px idle Voca presence as a composer focus entry", async () => {
+    render(<AgentChatEmptyState />);
+    const avatar = screen.getByTestId("agent-avatar-voca");
     const button = screen.getByRole("button", { name: "Focus the composer" });
-    expect(button).toContainElement(mark);
-    expect(mark).toHaveAttribute("width", "72");
-    expect(mark).toHaveAttribute("data-state", "idle");
-    expect(mark).toHaveAttribute("data-animated", "true");
-    expect(mark).toHaveAttribute("aria-hidden", "true");
-    expect(mark).toHaveAttribute("focusable", "false");
+    expect(button).toContainElement(avatar);
+    expect(avatar).toHaveAttribute("data-avatar-motion", "idle");
+    expect(avatar).toHaveAttribute("data-avatar-color", "emerald");
+    expect(avatar).toHaveAttribute("data-avatar-shape", "gumdrop");
+    expect(avatar.querySelector("svg")).toHaveAttribute("width", "72");
     await userEvent.click(button);
     expect(focusComposer).toHaveBeenCalledTimes(1);
-    expect(motionControls.twist).toHaveBeenCalledTimes(1);
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it("shows the concise Vocatrya heading and role roster without verbose intro text", () => {
+  it("shows the concise Voca heading without the retired role roster or verbose intro text", () => {
     render(<AgentChatEmptyState />);
     expect(
-      screen.getByText("Start a job-search conversation with Vocatrya"),
+      screen.getByText("Start a job-search conversation with Voca"),
     ).toBeInTheDocument();
+    expect(screen.getByText("Voca")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-empty-self")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-roster-legend")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-avatar-pilot")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-avatar-insight")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-avatar-reflect")).not.toBeInTheDocument();
     expect(screen.getByTestId("agent-empty-state").textContent).not.toMatch(
       /notion/i,
     );
   });
 
-  it("shows four role suggestions that only fill the composer", async () => {
+  it("shows four cross-capability suggestions that only fill the composer", async () => {
     render(<AgentChatEmptyState />);
     // Logo entry + 3 inline-skill quick entries + 4 suggestions.
     expect(screen.getAllByRole("button")).toHaveLength(8);
@@ -87,7 +89,7 @@ describe("AgentChatEmptyState", () => {
   it.each([
     ["insight", "Check my match for this job"],
     ["reflect", "Talk through how that interview went"],
-  ] as const)("offers %s its own first suggestion", (role, label) => {
+  ] as const)("keeps the %s-originated capability suggestion", (role, label) => {
     activeRole = role;
     render(<AgentChatEmptyState />);
     expect(screen.getByText(label)).toBeInTheDocument();

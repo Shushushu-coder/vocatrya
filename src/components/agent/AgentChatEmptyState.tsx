@@ -2,9 +2,7 @@
 
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
-import { AGENT_ROLE_KEYS, copyFor } from "@/lib/agent/roleCopy";
-import { AGENT_ROLES } from "@/lib/agent/agentRoles";
-import { AgentRoleAvatar } from "@/components/agent/AgentRoleAvatar";
+import { copyFor } from "@/lib/agent/roleCopy";
 import { suggestionsForRole } from "@/lib/agent/roleSuggestions";
 import { useI18n } from "@/i18n";
 import { EmptyStateAgentPresence } from "./EmptyStateAgentPresence";
@@ -20,8 +18,8 @@ export function AgentChatEmptyState() {
   const job = items.find((item) => item.kind === "job");
   const resume = items.find((item) => item.kind === "resume");
 
-  // Four static starter prompts covering Pilot/Insight/Reflect capabilities.
-  // Clicking only fills the composer (D8): no /api/ai/chat request or model call.
+  // Four static starter prompts spanning Voca's unified prepare/act/review
+  // capabilities. Clicking only fills the composer (D8): no /api/ai/chat request or model call.
   const suggestions = [
     suggestionsForRole("pilot", { freshNativeFull })[0],
     suggestionsForRole("insight", { freshNativeFull })[0],
@@ -42,15 +40,9 @@ export function AgentChatEmptyState() {
             ? resume.labelSnapshot
             : t("agent.emptyStart")}
       </p>
-      <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
-        {AGENT_ROLES.map((role) => (
-          <span key={role} className="inline-flex items-center gap-1.5">
-            <AgentRoleAvatar role={role} size={20} motion="idle" />
-            <span className="font-medium text-foreground">
-              {copy(AGENT_ROLE_KEYS.name[role])}
-            </span>
-          </span>
-        ))}
+      <div className="flex flex-col items-center gap-1 text-xs text-muted-foreground">
+        <span className="text-sm font-semibold text-foreground">{t("agent.vocaName")}</span>
+        <span>{t("agent.emptyVocaTagline")}</span>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
         {[

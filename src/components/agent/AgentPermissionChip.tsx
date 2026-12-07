@@ -13,7 +13,7 @@ import { permissionLabels, permissionOptionLabel, PermissionHelp } from "@/compo
 import { isPermissionMode, type PermissionMode } from "@/lib/agent/preferences";
 export function AgentPermissionChip({ compact = false }: { compact?: boolean }) {
   const { t, locale } = useI18n();
-  const { activeRole, conversationId, context, approvalPending, draftPermissionMode, setDraftPermissionMode } = useAgentChat();
+  const { conversationId, context, approvalPending, draftPermissionMode, setDraftPermissionMode } = useAgentChat();
   const labels = permissionLabels[locale === "en" ? "en" : "zh-CN"];
   const effectiveMode = conversationId ? (context?.permissionMode ?? "ask") : draftPermissionMode;
   useEffect(() => {
@@ -30,11 +30,11 @@ export function AgentPermissionChip({ compact = false }: { compact?: boolean }) 
     let cancelled = false;
     setLoading(true);
     setData(null);
-    void getAgentToolPermissions({ conversationId, agentRole: activeRole, ...(!conversationId && draftPermissionMode ? { permissionMode: draftPermissionMode } : {}) }).then(result => {
+    void getAgentToolPermissions({ conversationId, ...(!conversationId && draftPermissionMode ? { permissionMode: draftPermissionMode } : {}) }).then(result => {
       if (!cancelled && result.success && result.data) setData(result.data);
     }).catch(() => undefined).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, conversationId, activeRole, draftPermissionMode]);
+  }, [open, conversationId, draftPermissionMode]);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

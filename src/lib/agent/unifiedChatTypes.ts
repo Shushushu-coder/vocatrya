@@ -13,7 +13,10 @@ export type UnifiedStepStatus =
   | "BLOCKED_APPROVAL";
 
 export type UnifiedMessageMetadata = {
+  /** Historical three-role attribution. New global-assistant messages omit it. */
   agentRole?: AgentRole;
+  /** VOCA-S3 global-assistant attribution marker. */
+  assistantIdentity?: "voca";
   turnId?: string;
   stepIndex?: number;
   stepCount?: number;

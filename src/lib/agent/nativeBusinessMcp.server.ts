@@ -329,6 +329,7 @@ export interface NativeBusinessTicketRecord {
   unlockedToolGroups: ToolGroupId[];
   permissionMode: PermissionMode;
   agentRole: string | null;
+  voca?: boolean;
   turnKey: string;
   freshNativeFull: boolean;
   canonicalJobs: boolean;
@@ -379,6 +380,7 @@ export function mintNativeBusinessTicket(input: {
   unlockedToolGroups?: readonly ToolGroupId[];
   permissionMode?: PermissionMode;
   agentRole?: string | null;
+  voca?: boolean;
   turnKey?: string;
   freshNativeFull?: boolean;
   canonicalJobs?: boolean;
@@ -412,6 +414,7 @@ export function mintNativeBusinessTicket(input: {
   const unlockedToolGroups = normalizeToolGroupIds(input.unlockedToolGroups);
   const surfaceInput = {
     agentRole,
+    voca: input.voca === true,
     freshNativeFull,
     notionTools: NOTION_ALL_TOOL_NAMES,
     feishuTools: FEISHU_ALL_TOOL_NAMES,
@@ -455,6 +458,7 @@ export function mintNativeBusinessTicket(input: {
     unlockedToolGroups: [...unlockedToolGroups],
     permissionMode,
     agentRole,
+    voca: input.voca === true,
     turnKey: input.turnKey ?? input.requestId,
     freshNativeFull,
     canonicalJobs,
@@ -993,6 +997,7 @@ async function executeNativeLoadToolGroup(input: {
 
   const visibleAfter = nativeBusinessAllowedTools({
     agentRole: input.liveRole,
+    voca: input.record.voca,
     freshNativeFull: input.record.freshNativeFull,
     notionTools,
     feishuTools,
@@ -1090,6 +1095,7 @@ async function executeNativeLoadSkill(input: {
 
   const visibleAfter = nativeBusinessAllowedTools({
     agentRole: input.liveRole,
+    voca: input.record.voca,
     freshNativeFull: input.record.freshNativeFull,
     notionTools,
     feishuTools,
@@ -1177,6 +1183,7 @@ export async function executeNativeBusinessToolCall(input: {
   }
   const roleAllowed = visibleAgentToolNames({
     agentRole: liveRole,
+    voca: record.voca,
     freshNativeFull: record.freshNativeFull,
     notionTools: NOTION_ALL_TOOL_NAMES,
     feishuTools: FEISHU_ALL_TOOL_NAMES,

@@ -541,7 +541,7 @@
     "journeyEntryAddTask": "Add a to-do",
     "journeyEntryReflection": "Interview debriefs",
     "journeyEntryInterview": "Interview practice",
-    "journeyAskAgent": "Ask Vocatrya",
+    "journeyAskAgent": "Ask Voca",
     "journeyRc": {
       "intro": "Try organizing your search as Prepare → Act → Review — enter any stage at any time, in any order. 😄",
       "prepareDesc": "Organize your experience, prepare resumes, and practice interviews ahead of time.",
@@ -1784,10 +1784,10 @@
     "revoke": "Revoke",
     "appearanceDescription": "Customize the look and feel of the application.",
     "selectThemeDescription": "Select the theme for the app.",
-    "companionAppearanceTitle": "Journey Boards & Companion Style",
-    "companionAppearanceDescription": "Customize the palette and shape for each journey stage and its AI companion. Changes sync across homepage boards and chat avatars.",
+    "companionAppearanceTitle": "Assistant Appearance",
+    "companionAppearanceDescription": "Customize the shape and primary color of Voca. Avatar color themes style historical role signatures and homepage journey stages.",
     "companionAppearanceReset": "Reset defaults",
-    "companionPresetsLabel": "Quick palettes",
+    "companionPresetsLabel": "Avatar color themes",
     "companionPresetClassic": "Classic",
     "companionPresetAurora": "Aurora",
     "companionPresetSunlit": "Sunlit",
@@ -1795,9 +1795,6 @@
     "companionPresetStudio": "Studio",
     "companionColorLabel": "Color",
     "companionShapeLabel": "Shape",
-    "companionSlotInsight": "Prepare · Career Advisor",
-    "companionSlotPilot": "Act · Action Pilot",
-    "companionSlotReflect": "Review · Reflection Coach",
     "companionColorCobalt": "Cobalt",
     "companionColorEmerald": "Emerald",
     "companionColorViolet": "Violet",
@@ -1914,16 +1911,10 @@
     "aiAssignTitle": "Model Configuration",
     "aiAssignDescription": "Bind connected accounts and models across Base Configuration, AI Roles, and Specialized Features. Unconfigured roles and Smart Router inherit the Default Model; broken explicit bindings report an explicit error instead of silently switching accounts.",
     "aiAssignPurposeGlobalDefault": "Default Model",
-    "aiAssignPurposeAgentRouter": "Smart Router",
-    "aiAssignPurposeAgentPilot": "Execution Assistant",
-    "aiAssignPurposeAgentInsight": "Career Advisor",
-    "aiAssignPurposeAgentReflect": "Reflection Coach",
     "aiAssignGroupBase": "Base Configuration",
-    "aiAssignGroupRoles": "AI Roles",
-    "aiAssignGroupRolesHint": "Roles may share one connection or pin distinct models; unset roles inherit the Default Model.",
     "aiAssignGroupSpecialized": "Specialized Features",
-    "aiAssignDefaultDesc": "Used by all roles and Smart Router when not individually configured.",
-    "aiAssignDefaultTip": "Recommended: a balanced primary model.",
+    "aiAssignDefaultDesc": "Drives the global Voca assistant; specialized features may fall back to it unless separately configured.",
+    "aiAssignDefaultTip": "If unset, Voca read-only inherits the legacy Pilot assignment, then the legacy Career Dialogue assignment.",
     "aiAssignRouterDesc": "Routes requests behind the scenes without replying directly; also reused for lightweight M2.1 background memory curation on Managed/BYOK chats (independent login accounts never cross-call this slot).",
     "aiAssignRouterTip": "Recommended: a fast, low-cost lightweight model; leave empty to use Default Model.",
     "aiAssignRolePilotDesc": "Everyday help, action breakdown, to-dos, and job record actions (cold-start default).",
@@ -1935,7 +1926,7 @@
     "aiAssignInheritsDefault": "Not individually set — inherits Default Model: {target}",
     "aiAssignInheritsLegacyDialogue": "Using legacy Career Dialogue config (read-only compat): {target}",
     "aiAssignInheritsDefaultUnset": "Not individually set — inherits Default Model (not configured yet).",
-    "aiAssignLegacyDialogueNotice": "Legacy Career Dialogue config detected ({target}). It stays active as read-only compatibility until you save a Default Model or role config — never overwritten silently.",
+    "aiAssignLegacyDialogueNotice": "Legacy Career Dialogue assignment detected ({target}). Voca currently inherits it read-only; saving a Default Model takes precedence without silently rewriting the old row.",
     "aiAssignPurposeResume": "Resume Parsing",
     "aiAssignPurposeMatchAnalysis": "Match Analysis",
     "aiAssignPurposeCareerReflection": "Career Reflection",
@@ -2290,7 +2281,9 @@
     "archivedBadge": "Archived",
     "archiveReadOnlyNotice": "This content is archived and read-only.",
     "archiveJobReadOnlyNotice": "This job is archived — view only. Restore it in Settings → Data & Support → Archived Data.",
-    "archiveLegacyNotice": "This instance uses the legacy job store, which has no reversible archive. Canonical job archive becomes available after the A+B migration is enabled."
+    "archiveLegacyNotice": "This instance uses the legacy job store, which has no reversible archive. Canonical job archive becomes available after the A+B migration is enabled.",
+    "companionSlotVoca": "Voca assistant",
+    "aiAssignLegacyPilotNotice": "Legacy Pilot assignment detected ({target}). Voca currently inherits it read-only; saving a Default Model takes precedence without silently rewriting the old row."
   },
   "developer": {
     "title": "Developer Options",
@@ -2673,7 +2666,7 @@
     "retry": "Retry",
     "goToAiSettings": "Open AI settings",
     "conversationStartedStopped": "Started a new conversation and stopped the reply.",
-    "emptyStart": "Start a job-search conversation with Vocatrya",
+    "emptyStart": "Start a job-search conversation with Voca",
     "resumeEvidence": {
       "entry": "Dig into one experience",
       "dialogTitle": "Dig into one experience",
@@ -2969,7 +2962,9 @@
         "RUN_ANALYSIS": "Analyzing",
         "COMMIT_RESULT": "Saving result"
       }
-    }
+    },
+    "vocaName": "Voca",
+    "emptyVocaTagline": "One assistant for preparation, action, and reflection."
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",
@@ -4425,11 +4420,7 @@
     "copy": "Copy answer",
     "copied": "Copied",
     "copyFailed": "Copy failed. Please try again.",
-    "regenerate": "Regenerate answer",
-    "reanswer": "Answer from another angle",
-    "reanswerPilot": "Organize & act (Action Pilot)",
-    "reanswerInsight": "Analyze & evaluate (Career Advisor)",
-    "reanswerReflect": "Reflect & advise (Reflection Coach)"
+    "regenerate": "Regenerate answer"
   },
   "runtimeUpdate": {
     "currentVersion": "Current",

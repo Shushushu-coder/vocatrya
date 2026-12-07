@@ -83,7 +83,6 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "list_resume_variants",
     "get_job_search_metrics",
     "list_automations",
-    "suggest_role",
   ],
   pilot: [
     "list_jobs",
@@ -129,7 +128,6 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "get_job_search_metrics",
     "list_automations",
     "automation_write",
-    "suggest_role",
   ],
   reflect: [
     "list_jobs",
@@ -154,6 +152,5 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
     "list_resume_variants",
     "get_job_search_metrics",
     "list_automations",
-    "suggest_role",
   ],
 };

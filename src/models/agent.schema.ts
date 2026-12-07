@@ -76,7 +76,6 @@ export const AgentChatRequestSchema = z.discriminatedUnion("operation", [
   // D05/D08: retry one failed step in place without re-running Step 1.
   z.object({ ...chatRequestBase, operation: z.literal("retry_step"), turnId: z.string().min(1), stepIndex: z.number().int().min(0).max(1), attachments: z.array(wireMediaAttachment).max(4).optional() }).strict(),
   // D01/D05/D08: re-answer from another role's perspective (Layer 0 explicit entry), preserving existing writes & approvals.
-  z.object({ ...chatRequestBase, operation: z.literal("reanswer"), targetMessageId: z.string().min(1), role: z.enum(["pilot", "insight", "reflect"]), attachments: z.array(wireMediaAttachment).max(4).optional() }).strict(),
 ]);
 
 export type AgentChatRequest = z.infer<typeof AgentChatRequestSchema>;

@@ -144,6 +144,7 @@ function AgentChatComposer() {
     isOpen,
     messages,
     context,
+    skillMountRequest,
   } = useAgentChat();
   const controller = usePromptInputController();
   const { t, formatNumber } = useI18n();
@@ -158,6 +159,11 @@ function AgentChatComposer() {
       ? metadataSkillActivation.skillId
       : context?.activeSkillId ?? null;
   const activeSkill = declarativeSkillById(activeSkillId);
+  useEffect(() => {
+    if (!skillMountRequest) return;
+    const skill = declarativeSkillById(skillMountRequest.skillId);
+    if (skill) setPendingSkillActivation(skill.id);
+  }, [skillMountRequest]);
   const slashFilter = text.startsWith("/") && !/\s/.test(text) ? text.slice(1) : null;
   const slashMatches = slashFilter === null
     ? []

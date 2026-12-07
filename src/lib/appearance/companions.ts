@@ -33,10 +33,15 @@ export interface CompanionRoleStyle {
   shape: CompanionShapeId;
 }
 
-export type CompanionAppearanceSettings = Record<AgentRole, CompanionRoleStyle>;
+export type CompanionAppearanceRole = AgentRole | "voca";
+
+export type CompanionAppearanceSettings = Record<
+  CompanionAppearanceRole,
+  CompanionRoleStyle
+>;
 
 export type CompanionAppearancePatch = Partial<
-  Record<AgentRole, Partial<CompanionRoleStyle>>
+  Record<CompanionAppearanceRole, Partial<CompanionRoleStyle>>
 >;
 
 export type JourneyStageKey = "prepare" | "act" | "review";
@@ -93,6 +98,9 @@ export interface CompanionColorPreset {
  * - review  / reflect (复盘教练): violet + blossom
  */
 export const DEFAULT_COMPANION_APPEARANCE: CompanionAppearanceSettings = {
+  // Voca inherits the original Pilot look: it is the continuity surface for
+  // the retired execution assistant rather than a fourth visual species.
+  voca: { color: "emerald", shape: "gumdrop" },
   insight: { color: "cobalt", shape: "squircle" },
   pilot: { color: "emerald", shape: "gumdrop" },
   reflect: { color: "violet", shape: "blossom" },
@@ -363,7 +371,7 @@ export const COMPANION_COLOR_PRESETS: readonly CompanionColorPreset[] = [
 
 const COLOR_SET = new Set<string>(COMPANION_COLOR_IDS);
 const SHAPE_SET = new Set<string>(COMPANION_SHAPE_IDS);
-const ROLE_KEYS = new Set<string>(["insight", "pilot", "reflect"]);
+const ROLE_KEYS = new Set<string>(["voca", "insight", "pilot", "reflect"]);
 
 export function isCompanionColorId(value: unknown): value is CompanionColorId {
   return typeof value === "string" && COLOR_SET.has(value);
@@ -385,17 +393,23 @@ export function normalizeCompanionAppearance(
   raw: unknown,
 ): CompanionAppearanceSettings {
   const input = isPlainRecord(raw) ? raw : {};
-  const resolveRole = (role: AgentRole): CompanionRoleStyle => {
+  const resolveRole = (
+    role: CompanionAppearanceRole,
+    fallback = DEFAULT_COMPANION_APPEARANCE[role],
+  ): CompanionRoleStyle => {
     const entry = isPlainRecord(input[role]) ? input[role] : {};
-    const fallback = DEFAULT_COMPANION_APPEARANCE[role];
     return {
       color: isCompanionColorId(entry.color) ? entry.color : fallback.color,
       shape: isCompanionShapeId(entry.shape) ? entry.shape : fallback.shape,
     };
   };
+  const pilot = resolveRole("pilot");
   return {
+    // VOCA-S3 compatibility: appearance objects saved before the voca key
+    // existed inherit their original pilot customization unchanged.
+    voca: resolveRole("voca", pilot),
     insight: resolveRole("insight"),
-    pilot: resolveRole("pilot"),
+    pilot,
     reflect: resolveRole("reflect"),
   };
 }
@@ -403,7 +417,7 @@ export function normalizeCompanionAppearance(
 export function isDefaultCompanionAppearance(
   appearance: CompanionAppearanceSettings,
 ): boolean {
-  return (["insight", "pilot", "reflect"] as const).every(
+  return (["voca", "insight", "pilot", "reflect"] as const).every(
     (role) =>
       appearance[role].color === DEFAULT_COMPANION_APPEARANCE[role].color &&
       appearance[role].shape === DEFAULT_COMPANION_APPEARANCE[role].shape,
@@ -428,7 +442,7 @@ export function validateCompanionAppearancePatch(
     }
     const entry = raw[roleKey];
     if (entry === undefined) {
-      out[roleKey as AgentRole] = undefined;
+      out[roleKey as CompanionAppearanceRole] = undefined;
       continue;
     }
     if (!isPlainRecord(entry)) {
@@ -468,7 +482,7 @@ export function validateCompanionAppearancePatch(
         roleOut.shape = val;
       }
     }
-    out[roleKey as AgentRole] = roleOut;
+    out[roleKey as CompanionAppearanceRole] = roleOut;
   }
   return { ok: true, value: out };
 }

@@ -14,7 +14,6 @@ import prisma from "@/lib/db";
 import { LOCALE_COOKIE_NAME, normalizeLocale } from "@/i18n";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { AIBusinessError } from "@/lib/ai/connections";
-import { executeAIConnectionText } from "@/lib/ai/execution";
 import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import { log } from "@/lib/telemetry";
 import {
@@ -68,6 +67,7 @@ import {
 import {
   APP_PATH,
   executeNativeTurn,
+  LEGACY_NATIVE_ROLE_KEY,
   NATIVE_PATH,
 } from "./nativeSession.server";
 import { resolveTurnExecutionPlan } from "./turnExecutionPlan";
@@ -98,18 +98,13 @@ import {
   type UnifiedMessageMetadata,
 } from "./unifiedChatTypes";
 import {
-  buildLayer1RouterPrompt,
   buildStepHandoffPayload,
-  evaluateLayer0Route,
   formatStepHandoffInstruction,
-  LAYER1_ROUTER_SCHEMA,
-  parseLayer1RouteDecision,
-  type RoutePlan,
 } from "./unifiedRouter";
 import {
   precheckUnifiedPlanSteps,
-  resolveUnifiedRouterConfig,
   type ResolvedUnifiedStepTarget,
+  type UnifiedStepRole,
 } from "./unifiedModelResolver.server";
 
 function lastUserTextOf(messages: UIMessage[]): string {
@@ -209,7 +204,7 @@ function hasPendingTodoDraft(messages: UIMessage[]): boolean {
 function buildNativeCrossRoleSyncPrefix(input: {
   messages: UIMessage[];
   lastSyncedMessageId: string | null;
-  currentRole: AgentRole;
+  currentRole: AgentRole | null;
   fallbackRole: AgentRole | null;
   handoffBlock?: string;
   businessAnchorLine?: string;
@@ -296,11 +291,9 @@ export async function unifiedChatResponse(input: {
     resolvedModel?: string | null;
   };
   request: ConversationRequest;
-  operation: "send" | "regenerate" | "approval" | "retry_step" | "reanswer";
-  forcedRole?: AgentRole | null;
+  operation: "send" | "regenerate" | "approval" | "retry_step";
   retryTurnId?: string;
   retryStepIndex?: number;
-  reanswerTargetMessageId?: string;
   permissionMode: PermissionMode;
   personalInstructions: string;
   pastedText?: string;
@@ -345,7 +338,6 @@ export async function unifiedChatResponse(input: {
   const currentActiveRole =
     normalizeAgentRole(conversation.activeRole) ??
     normalizeAgentRole(conversation.agentRole);
-  const hasHistory = messages.some((m) => m.role === "assistant");
   const userText = lastUserTextOf(messages);
   // 1A: Unified conversations default Codex ACCOUNT_LOGIN roles to
   // NATIVE_CODEX_V1 unless explicitly opted into diagnostic app orchestration
@@ -368,10 +360,10 @@ export async function unifiedChatResponse(input: {
   let existingRetryTurn: {
     id: string;
     step1MessageId: string | null;
-    step1Role: AgentRole;
+    step1Role: UnifiedStepRole;
     step1Objective: string;
     retryStepId: string;
-    retryRole: AgentRole;
+    retryRole: UnifiedStepRole;
     retryObjective: string;
     handoffJson: string | null;
   } | null = null;
@@ -420,32 +412,35 @@ export async function unifiedChatResponse(input: {
     existingRetryTurn = {
       id: turnRow.id,
       step1MessageId: step0?.messageId ?? null,
-      step1Role: normalizeAgentRole(step0?.role) ?? "pilot",
+      step1Role: step0?.role === "voca" || step0?.role === "general" ? step0.role : normalizeAgentRole(step0?.role) ?? "pilot",
       step1Objective: step0?.objective ?? "",
       retryStepId: targetStep.id,
-      retryRole: normalizeAgentRole(targetStep.role) ?? "pilot",
+      retryRole: targetStep.role === "voca" || targetStep.role === "general" ? targetStep.role as UnifiedStepRole : normalizeAgentRole(targetStep.role) ?? "pilot",
       retryObjective: targetStep.objective ?? userText,
       handoffJson: targetStep.handoffJson ?? null,
     };
   }
 
-  // --- Layer 0 deterministic fast-path check ---
-  const approvalRole =
-    operation === "approval"
-      ? readMessageAgentRole(messages.at(-1), currentActiveRole)
-      : null;
+  // VOCA-S3: routing is retired. A unified row is one global Voca step;
+  // a legacy role-bound row keeps exactly its persisted role surface, with
+  // NULL using the pre-multi-agent general surface rather than widening.
+  const stepRole: UnifiedStepRole =
+    conversation.chatMode === "UNIFIED"
+      ? existingRetryTurn && existingRetryTurn.retryRole !== "voca"
+        ? existingRetryTurn.retryRole
+        : "voca"
+      : currentActiveRole ?? "general";
+  const stepObjective = existingRetryTurn?.retryObjective ?? userText;
+  const routeLayer = conversation.chatMode === "UNIFIED" ? "voca" : "legacy";
+  const routeReason =
+    operation === "retry_step"
+      ? "retry_step"
+      : stepRole === "voca"
+        ? "global_voca"
+        : stepRole === "general"
+          ? "legacy_general"
+          : "legacy_role_bound";
 
-  const layer0 = evaluateLayer0Route({
-    operation,
-    userText,
-    activeRole: currentActiveRole,
-    hasHistory,
-    forcedRole: existingRetryTurn?.retryRole ?? input.forcedRole ?? null,
-    approvalRole,
-    hasActiveTask: Boolean(taskSession),
-  });
-
-  // Pre-resolve Router config BEFORE opening the stream if Layer 1 will run (D07 fail-fast).
   const turnCorrelationContext = {
     conversationId,
     requestId: request.requestId,
@@ -453,27 +448,19 @@ export async function unifiedChatResponse(input: {
     executionPath: "APP_ORCHESTRATED",
   };
   const alreadyMappedErrors = new Set<string>();
-  let routerTarget: Awaited<ReturnType<typeof resolveUnifiedRouterConfig>> | null = null;
-  if (!layer0.hit) {
-    try {
-      routerTarget = await resolveUnifiedRouterConfig(userId);
-    } catch (error) {
-      return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
-    }
-  }
 
-  // If Layer 0 hit, pre-check all planned steps BEFORE opening the stream (D07 fail-fast).
-  let precheckedLayer0Steps: ResolvedUnifiedStepTarget[] | null = null;
-  if (layer0.hit) {
-    try {
-      precheckedLayer0Steps = await precheckUnifiedPlanSteps(
-        userId,
-        layer0.plan.steps,
-        { conversationId, explicitSelection, forceAppOrchestrated },
-      );
-    } catch (error) {
-      return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
-    }
+  // Fail fast before opening the stream. The resolver still pins explicit
+  // composer selections; otherwise Voca resolves GLOBAL_DEFAULT first, then a
+  // legacy AGENT_PILOT row, then legacy CAREER_DIALOGUE (read-only fallback).
+  let precheckedSteps: ResolvedUnifiedStepTarget[];
+  try {
+    precheckedSteps = await precheckUnifiedPlanSteps(
+      userId,
+      [{ role: stepRole, objective: stepObjective }],
+      { conversationId, explicitSelection, forceAppOrchestrated },
+    );
+  } catch (error) {
+    return NextResponse.json(agentErrorEnvelope(error, turnCorrelationContext), { status: 503 });
   }
 
   const executionAbort = new AbortController();
@@ -485,7 +472,7 @@ export async function unifiedChatResponse(input: {
   ]);
 
   let turnFailed = false;
-  let lastCompletedRole: AgentRole | null = null;
+  let lastCompletedRole: UnifiedStepRole | null = null;
   let lastManagedStep: ResolvedUnifiedStepTarget | null = null;
   let createdTurnId: string | null = existingRetryTurn?.id ?? null;
   const producedMessages: UIMessage[] = [];
@@ -516,72 +503,8 @@ export async function unifiedChatResponse(input: {
           },
         });
 
-      // --- Step A: Determine Route Plan (Layer 0 or Layer 1) ---
-      let plan: RoutePlan;
-      let lockedSteps: ResolvedUnifiedStepTarget[];
-
-      if (layer0.hit && precheckedLayer0Steps) {
-        plan = layer0.plan;
-        lockedSteps = precheckedLayer0Steps;
-      } else {
-        // D05: while Layer 1 classifies, emit neutral routing status without pre-attaching any role avatar.
-        emitStatus({ phase: "routing" });
-        const routerPrompt = buildLayer1RouterPrompt({
-          activeRole: currentActiveRole,
-          hasHistory,
-          messages,
-          userText,
-          hasPendingTodoDraft: hasPendingTodoDraft(messages),
-        });
-        let routerRaw = "";
-        try {
-          const routerRes = await executeAIConnectionText({
-            userId,
-            connectionId: routerTarget!.connectionId,
-            model: routerTarget!.model,
-            prompt: routerPrompt,
-            structuredOutput: {
-              schema: LAYER1_ROUTER_SCHEMA as unknown as Record<string, unknown>,
-              schemaName: "vocatrya_unified_router",
-            },
-            disableReasoning: true,
-            maxOutputTokens: 160,
-            timeoutMs: 25_000,
-            signal: turnSignal,
-            ...(routerTarget!.managedAiProvenance
-              ? {
-                  managedAiProvenance: routerTarget!.managedAiProvenance,
-                  managedResource: {
-                    business: "CAREER_DIALOGUE",
-                    resourceKey: `router:${userId}`,
-                  },
-                  operationId: `router:${conversationId}:${request.requestId}`,
-                  attemptIndex: 0,
-                }
-              : {}),
-          });
-          routerRaw = routerRes.text ?? "";
-        } catch (error) {
-          // D07: explicit broken router fails honestly instead of silently spending another connection.
-          if (error instanceof AIBusinessError) {
-            throw error;
-          }
-          routerRaw = "";
-        }
-
-        plan = parseLayer1RouteDecision(routerRaw, {
-          activeRole: currentActiveRole,
-          hasHistory,
-          userText,
-        });
-
-        // D07 Turn-entry fail-fast: pre-check & lock ALL planned steps before calling Step 1.
-        lockedSteps = await precheckUnifiedPlanSteps(
-          userId,
-          plan.steps,
-          { conversationId, explicitSelection, forceAppOrchestrated },
-        );
-      }
+      // --- Step A: one pre-locked step (VOCA-S3; no Layer 0/1 routing) ---
+      const lockedSteps = precheckedSteps;
 
       // --- Step B: Persist ChatTurn + ChatTurnStep rows ---
       const userMessageId =
@@ -615,8 +538,8 @@ export async function unifiedChatResponse(input: {
             requestId: request.requestId,
             userMessageId,
             operation,
-            routeLayer: plan.layer,
-            routeReason: plan.reason,
+            routeLayer,
+            routeReason,
             plannedStepCount: lockedSteps.length,
             status: "RUNNING",
             steps: {
@@ -660,6 +583,11 @@ export async function unifiedChatResponse(input: {
         }
 
         const step = lockedSteps[i];
+        const stepIsVoca = step.role === "voca";
+        const stepAgentRole: AgentRole | null =
+          step.role === "voca" || step.role === "general" ? null : step.role;
+        const nativeRoleKey =
+          step.role === "general" ? LEGACY_NATIVE_ROLE_KEY : step.role;
         const stepId = stepRowIds[i];
         const isStep2 = i === 1 || (existingRetryTurn !== null && input.retryStepIndex === 1);
         const stepMessageId =
@@ -688,7 +616,7 @@ export async function unifiedChatResponse(input: {
               ? workingMessages.find((m) => m.id === existingRetryTurn.step1MessageId)
               : producedMessages[0];
             handoffPayload = buildStepHandoffPayload({
-              step1Role: existingRetryTurn ? existingRetryTurn.step1Role : lockedSteps[0].role,
+              step1Role: (existingRetryTurn ? existingRetryTurn.step1Role : lockedSteps[0].role) as AgentRole,
               step1Objective: existingRetryTurn ? existingRetryTurn.step1Objective : lockedSteps[0].objective,
               step2Objective: step.objective,
               step1Message,
@@ -711,12 +639,16 @@ export async function unifiedChatResponse(input: {
           turnId: createdTurnId!,
           stepIndex: existingRetryTurn ? input.retryStepIndex! : i,
           stepCount: existingRetryTurn ? 2 : lockedSteps.length,
-          role: step.role,
-          nextRole: lockedSteps[i + 1]?.role,
+          ...(stepAgentRole ? { role: stepAgentRole } : {}),
+          ...(lockedSteps[i + 1] && lockedSteps[i + 1].role !== "voca" && lockedSteps[i + 1].role !== "general" ? { nextRole: lockedSteps[i + 1].role as AgentRole } : {}),
         });
 
         const stepMetadata: UnifiedMessageMetadata = {
-          agentRole: step.role,
+          ...(stepIsVoca
+            ? { assistantIdentity: "voca" as const }
+            : stepAgentRole
+              ? { agentRole: stepAgentRole }
+              : {}),
           turnId: createdTurnId!,
           stepIndex: existingRetryTurn ? input.retryStepIndex! : i,
           stepCount: existingRetryTurn ? 2 : lockedSteps.length,
@@ -725,9 +657,6 @@ export async function unifiedChatResponse(input: {
           executionPath: step.executionPath,
           configSource: step.configSource,
           stepStatus: "COMPLETED",
-          ...(input.reanswerTargetMessageId
-            ? { reanswerOfMessageId: input.reanswerTargetMessageId }
-            : {}),
         };
 
         turnCorrelationContext.executionPath = step.executionPath;
@@ -754,7 +683,8 @@ export async function unifiedChatResponse(input: {
           executionPath: step.executionPath,
           freshNativeFull,
           canonicalJobs,
-          agentRole: step.role,
+          agentRole: stepAgentRole,
+          voca: stepIsVoca,
           permissionMode,
           notionTools,
           feishuTools,
@@ -772,7 +702,7 @@ export async function unifiedChatResponse(input: {
             const nativeMemory = await nativeMemoryBlockForConversation(userId, conversationId);
             const binding = await prisma.nativeConversationBinding.findUnique({
               where: {
-                conversationId_roleKey: { conversationId, roleKey: step.role },
+                conversationId_roleKey: { conversationId, roleKey: nativeRoleKey },
               },
               select: { lastSyncedMessageId: true },
             });
@@ -788,7 +718,7 @@ export async function unifiedChatResponse(input: {
             const syncPrefix = buildNativeCrossRoleSyncPrefix({
               messages: workingMessages,
               lastSyncedMessageId: binding?.lastSyncedMessageId ?? null,
-              currentRole: step.role,
+              currentRole: stepAgentRole,
               fallbackRole: currentActiveRole,
               handoffBlock: handoffInstruction || undefined,
               businessAnchorLine: anchors?.renderedBlock || undefined,
@@ -804,7 +734,8 @@ export async function unifiedChatResponse(input: {
             const instructions =
               buildAgentChatSystemPrompt(locale, {
                 freshNativeFull,
-                agentRole: step.role,
+                agentRole: stepAgentRole,
+                voca: stepIsVoca,
                 notionTools,
                 feishuTools,
                 taskExtraTools: taskSession?.extraTools,
@@ -849,7 +780,8 @@ export async function unifiedChatResponse(input: {
               unlockableBusinessTools: executionPlan.unlockableToolNames,
               unlockedToolGroups: executionPlan.unlockedToolGroups,
               permissionMode,
-              agentRole: step.role,
+              agentRole: stepAgentRole,
+              voca: stepIsVoca,
               turnKey,
               freshNativeFull,
               canonicalJobs,
@@ -858,7 +790,7 @@ export async function unifiedChatResponse(input: {
               taskExtraTools: executionPlan.taskExtraTools,
               pastConversationsSearchEnabled: executionPlan.memoryFlags.pastConversationsSearchEnabled,
               longTermMemoryEnabled: executionPlan.memoryFlags.longTermMemoryEnabled,
-              roleKey: step.role,
+              roleKey: nativeRoleKey,
               unified: true,
               stepId,
               forceTodayPlanSuggestOnly: isStep2,
@@ -951,7 +883,7 @@ export async function unifiedChatResponse(input: {
                 ...(nativeCreatedProposal && lockedSteps[i + 1]
                   ? {
                       stepStatus: "BLOCKED_APPROVAL",
-                      skippedNextRole: lockedSteps[i + 1].role,
+                      skippedNextRole: lockedSteps[i + 1].role as AgentRole,
                       skippedNextObjective: lockedSteps[i + 1].objective,
                     }
                   : {}),
@@ -976,8 +908,8 @@ export async function unifiedChatResponse(input: {
                   turnId: createdTurnId!,
                   stepIndex: i,
                   stepCount: lockedSteps.length,
-                  role: step.role,
-                  nextRole: lockedSteps[i + 1].role,
+                  ...(stepAgentRole ? { role: stepAgentRole } : {}),
+                  ...(lockedSteps[i + 1] ? { nextRole: lockedSteps[i + 1].role as AgentRole } : {}),
                 });
               }
               writer.write({ type: "finish" });
@@ -996,7 +928,8 @@ export async function unifiedChatResponse(input: {
             const systemPrompt =
               buildAgentChatSystemPrompt(locale, {
                 freshNativeFull,
-                agentRole: step.role,
+                agentRole: stepAgentRole,
+                voca: stepIsVoca,
                 notionTools,
                 feishuTools,
                 taskExtraTools: taskSession?.extraTools,
@@ -1004,11 +937,8 @@ export async function unifiedChatResponse(input: {
               }) +
               personalInstructionsBlock(personalInstructions) +
               permissionInstructions(permissionMode) +
-              buildResumeEvidencePromptAddendum({ messages: workingMessages, agentRole: step.role }) +
-              handoffInstruction +
-              (plan.truncatedExtraGoals && i === lockedSteps.length - 1
-                ? "\n\nNote: The user asked for more than 2 cross-role goals; briefly mention that any remaining goals can be continued in the next turn."
-                : "");
+              buildResumeEvidencePromptAddendum({ messages: workingMessages, agentRole: stepAgentRole }) +
+              handoffInstruction;
 
             const managedTurn = step.managedAiProvenance
               ? {
@@ -1104,7 +1034,8 @@ export async function unifiedChatResponse(input: {
               freshNativeFull,
               canonicalJobs,
               request,
-              agentRole: step.role,
+              agentRole: stepAgentRole,
+              voca: stepIsVoca,
               notionTools,
               feishuTools,
               permissionMode,
@@ -1189,7 +1120,7 @@ export async function unifiedChatResponse(input: {
                       ...stepMetadata,
                       ...(readMessageMetadata(latestStepMsg) ?? {}),
                       stepStatus: pausedBlocking ? "BLOCKED_APPROVAL" : "COMPLETED",
-                      skippedNextRole: lockedSteps[i + 1].role,
+                      skippedNextRole: lockedSteps[i + 1].role as AgentRole,
                       skippedNextObjective: lockedSteps[i + 1].objective,
                     },
                   }
@@ -1212,8 +1143,8 @@ export async function unifiedChatResponse(input: {
                   turnId: createdTurnId!,
                   stepIndex: i,
                   stepCount: lockedSteps.length,
-                  role: step.role,
-                  nextRole: lockedSteps[i + 1].role,
+                  ...(stepAgentRole ? { role: stepAgentRole } : {}),
+                  ...(lockedSteps[i + 1] ? { nextRole: lockedSteps[i + 1].role as AgentRole } : {}),
                 });
               }
               lastCompletedRole = step.role;
@@ -1262,7 +1193,7 @@ export async function unifiedChatResponse(input: {
               turnId: createdTurnId!,
               stepIndex: i,
               stepCount: lockedSteps.length,
-              role: step.role,
+              ...(stepAgentRole ? { role: stepAgentRole } : {}),
               errorCode: errCode,
               message: stepMapped,
             });
@@ -1322,7 +1253,12 @@ export async function unifiedChatResponse(input: {
         return;
       }
 
-      const finalRole = lastCompletedRole ?? currentActiveRole ?? "pilot";
+      const finalRole =
+        stepRole === "voca" || stepRole === "general"
+          ? null
+          : (lastCompletedRole && lastCompletedRole !== "voca" && lastCompletedRole !== "general"
+              ? lastCompletedRole
+              : currentActiveRole);
       // For multi-step turns (or Step 2 runtime failure preserving Step 1, or approval stop),
       // persist each step as its own UIMessage with immutable role metadata instead of AI SDK's
       // single merged response message.

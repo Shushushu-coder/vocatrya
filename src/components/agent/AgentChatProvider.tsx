@@ -152,7 +152,7 @@ type ActiveExecution = {
   conversationId: string;
   requestId: string;
   existingWrites: Set<string>;
-  operation?: "send" | "regenerate" | "approval" | "reanswer" | "retry_step";
+  operation?: "send" | "regenerate" | "approval" | "retry_step";
   /** The user message a rejected "send" would re-issue. */
   message?: UIMessage;
   /** The tail message a rejected "regenerate" re-targets. */
@@ -161,14 +161,12 @@ type ActiveExecution = {
   retried?: boolean;
 };
 
-type SpecialOp =
-  | { operation: "reanswer"; targetMessageId: string; role: AgentRole }
-  | { operation: "retry_step"; turnId: string; stepIndex: number };
+type SpecialOp = { operation: "retry_step"; turnId: string; stepIndex: number };
 
 type FailedStepState = {
   turnId: string;
   stepIndex: number;
-  role: AgentRole;
+  role: AgentRole | null;
   message?: string;
 };
 
@@ -408,12 +406,7 @@ function useAgentChatValue(
   );
   const [unifiedStatus, setUnifiedStatus] =
     useState<AgentUnifiedStatusData | null>(null);
-  const [failedStep, setFailedStep] = useState<{
-    turnId: string;
-    stepIndex: number;
-    role: AgentRole;
-    message?: string;
-  } | null>(null);
+  const [failedStep, setFailedStep] = useState<FailedStepState | null>(null);
   // Multi-agent slots (D1): the mount role comes from the loaded
   // conversation or the last-active preference; a draft slot restores its
   // stored context/model/draft. hasStoredContext tells the mount effect the
@@ -474,6 +467,10 @@ function useAgentChatValue(
   const [contextPickerNonce, setContextPickerNonce] = useState(0);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
   const [activeSkillDialogId, setActiveSkillDialogId] = useState<string | null>(null);
+  const [skillMountRequest, setSkillMountRequest] = useState<{
+    skillId: string;
+    nonce: number;
+  } | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
 
   const conversationIdRef = useRef<string | null>(initial?.id ?? null);
@@ -1020,13 +1017,7 @@ function useAgentChatValue(
               rt.completedExecutionId = null;
               rt.durableApproval = false;
               syncStreamingIds();
-              const specialAttachments = lookupTurnMedia(
-                id,
-                messages,
-                specialOp.operation === "reanswer"
-                  ? specialOp.targetMessageId
-                  : undefined,
-              );
+              const specialAttachments = lookupTurnMedia(id, messages, undefined);
               return {
                 headers: { "x-vocatrya-unified-chat": "1" },
                 body: {
@@ -1331,13 +1322,12 @@ function useAgentChatValue(
             if (
               data.phase === "step_failed" &&
               data.turnId &&
-              typeof data.stepIndex === "number" &&
-              data.role
+              typeof data.stepIndex === "number"
             ) {
               const nextFailed: FailedStepState = {
                 turnId: data.turnId,
                 stepIndex: data.stepIndex,
-                role: data.role,
+                role: data.role ?? null,
                 message: data.message,
               };
               rt.failedStep = nextFailed;
@@ -1782,10 +1772,16 @@ function useAgentChatValue(
   );
 
   const open = useCallback(
-    (_options?: { role?: AgentRole }) => {
+    (options?: { role?: AgentRole; skill?: string }) => {
       collapseSidebar();
       requestOpen(AGENT_CHAT_PANEL_ID);
       setIsOpen(true);
+      if (options?.skill) {
+        setSkillMountRequest((previous) => ({
+          skillId: options.skill!,
+          nonce: (previous?.nonce ?? 0) + 1,
+        }));
+      }
       void runPreflight();
     },
     [collapseSidebar, requestOpen, runPreflight],
@@ -1931,7 +1927,7 @@ function useAgentChatValue(
         explicit: explicitRef.current,
         firstUserText,
         chatMode: "UNIFIED",
-        agentRole: role,
+        agentRole: null,
         ...(forceAppOrchestratedRef.current ? { forceAppOrchestrated: true } : {}),
       });
       // A role or conversation selection supersedes this first send. The
@@ -2248,7 +2244,8 @@ function useAgentChatValue(
           context: [],
           explicit: resolved,
           permissionMode: draftPermissionMode,
-          agentRole: activeRoleRef.current,
+          chatMode: "UNIFIED",
+          agentRole: null,
         });
         if (selectionEpochRef.current !== epoch || expired) return;
         if (!result.success || !result.data) {
@@ -2533,32 +2530,6 @@ function useAgentChatValue(
   }, [chat.messages, nativeSession]);
 
   const clearQueued = useCallback(() => setQueued(undefined), []);
-
-  const reanswer = useCallback(
-    (targetMessageId: string, role: AgentRole) => {
-      const rt = activeRuntimeRef.current!;
-      if (
-        rt.recoveryBlocked ||
-        streamingRef.current ||
-        approvalPending ||
-        !conversationIdRef.current
-      ) {
-        return;
-      }
-      rt.conflict = false;
-      setActionError(null);
-      rt.failedStep = null;
-      setFailedStep(null);
-      rt.needsDurableSync = true;
-      rt.pendingSpecialOp = {
-        operation: "reanswer",
-        targetMessageId,
-        role,
-      };
-      void rt.chat.sendMessage();
-    },
-    [approvalPending],
-  );
 
   const retryStep = useCallback(
     (turnId: string, stepIndex: number) => {
@@ -3027,7 +2998,6 @@ function useAgentChatValue(
     transferToRole,
     stop,
     regenerate,
-    reanswer,
     retryStep,
     unifiedStatus,
     failedStep,
@@ -3073,6 +3043,7 @@ function useAgentChatValue(
     requestModelPicker,
     modelPickerNonce,
     activeSkillDialogId,
+    skillMountRequest,
     openSkill,
     closeSkillDialog,
     identity,

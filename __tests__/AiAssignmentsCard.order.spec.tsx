@@ -61,17 +61,13 @@ beforeEach(() => {
   window.localStorage.removeItem(APP_CONSTANTS.AI_ASSIGNMENT_ORDER_STORAGE_KEY);
 });
 
-it("renders Base (Default + Router), AI Roles (Pilot/Insight/Reflect), and reorderable Specialized features in order", async () => {
+it("renders the default model and reorderable specialized features in order", async () => {
   render(<AiAssignmentsCard />);
   await waitFor(() =>
     expect(screen.getByTestId("ai-assign-row-RESUME")).toBeInTheDocument(),
   );
   expect(rowOrder()).toEqual([
     "ai-assign-row-GLOBAL_DEFAULT",
-    "ai-assign-row-AGENT_ROUTER",
-    "ai-assign-row-AGENT_PILOT",
-    "ai-assign-row-AGENT_INSIGHT",
-    "ai-assign-row-AGENT_REFLECT",
     "ai-assign-row-RESUME",
     "ai-assign-row-MATCH_ANALYSIS",
     "ai-assign-row-CAREER_REFLECTION",
@@ -81,21 +77,17 @@ it("renders Base (Default + Router), AI Roles (Pilot/Insight/Reflect), and reord
   expect(screen.queryByTestId("ai-assign-row-CAREER_DIALOGUE")).not.toBeInTheDocument();
 });
 
-it("applies a stored specialized order while Base and AI Roles stay pinned first", async () => {
+it("applies a stored specialized order while the default model stays pinned first", async () => {
   window.localStorage.setItem(
     APP_CONSTANTS.AI_ASSIGNMENT_ORDER_STORAGE_KEY,
     JSON.stringify(["CAREER_REFLECTION", "MATCH_ANALYSIS", "RESUME"]),
   );
   render(<AiAssignmentsCard />);
   await waitFor(() =>
-    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(9),
+    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(5),
   );
   expect(rowOrder()).toEqual([
     "ai-assign-row-GLOBAL_DEFAULT",
-    "ai-assign-row-AGENT_ROUTER",
-    "ai-assign-row-AGENT_PILOT",
-    "ai-assign-row-AGENT_INSIGHT",
-    "ai-assign-row-AGENT_REFLECT",
     "ai-assign-row-CAREER_REFLECTION",
     "ai-assign-row-MATCH_ANALYSIS",
     "ai-assign-row-RESUME",
@@ -110,14 +102,10 @@ it("drops unknown entries and appends specialized purposes missing from a stale 
   );
   render(<AiAssignmentsCard />);
   await waitFor(() =>
-    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(9),
+    expect(screen.getAllByTestId(/^ai-assign-row-/)).toHaveLength(5),
   );
   expect(rowOrder()).toEqual([
     "ai-assign-row-GLOBAL_DEFAULT",
-    "ai-assign-row-AGENT_ROUTER",
-    "ai-assign-row-AGENT_PILOT",
-    "ai-assign-row-AGENT_INSIGHT",
-    "ai-assign-row-AGENT_REFLECT",
     "ai-assign-row-CAREER_REFLECTION",
     "ai-assign-row-RESUME",
     "ai-assign-row-MATCH_ANALYSIS",
@@ -125,7 +113,7 @@ it("drops unknown entries and appends specialized purposes missing from a stale 
   ]);
 });
 
-it("exposes drag handles on specialized rows only — Base and AI Role rows are fixed", async () => {
+it("exposes drag handles on specialized rows only — the default model row is fixed", async () => {
   render(<AiAssignmentsCard />);
   await waitFor(() =>
     expect(screen.getByTestId("ai-assign-row-RESUME")).toBeInTheDocument(),
@@ -135,13 +123,7 @@ it("exposes drag handles on specialized rows only — Base and AI Role rows are 
       screen.getByTestId(`ai-assign-drag-${purpose}`),
     ).toBeInTheDocument();
   }
-  for (const fixed of [
-    "GLOBAL_DEFAULT",
-    "AGENT_ROUTER",
-    "AGENT_PILOT",
-    "AGENT_INSIGHT",
-    "AGENT_REFLECT",
-  ]) {
+  for (const fixed of ["GLOBAL_DEFAULT"]) {
     expect(
       screen.queryByTestId(`ai-assign-drag-${fixed}`),
     ).not.toBeInTheDocument();

@@ -16,11 +16,12 @@ import {
 } from "@/lib/userSettings/patch";
 
 describe("companion appearance model and persistence patch", () => {
-  it("aligns defaults with the homepage journey palette (Blue / Green / Purple)", () => {
+  it("aligns defaults with the Voca and journey palette", () => {
     expect(DEFAULT_COMPANION_APPEARANCE).toEqual({
       insight: { color: "cobalt", shape: "squircle" },
       pilot: { color: "emerald", shape: "gumdrop" },
       reflect: { color: "violet", shape: "blossom" },
+      voca: { color: "emerald", shape: "gumdrop" },
     });
     expect(isDefaultCompanionAppearance(DEFAULT_COMPANION_APPEARANCE)).toBe(
       true,
@@ -48,7 +49,7 @@ describe("companion appearance model and persistence patch", () => {
     }
   });
 
-  it("persists display.companions via atomic patch without clobbering display.theme", () => {
+  it("persists display.companions via atomic patch without clobbering display.theme, with legacy voca inheriting pilot", () => {
     const existing = {
       display: { theme: "dark" },
     };
@@ -73,6 +74,7 @@ describe("companion appearance model and persistence patch", () => {
       insight: { color: "coral", shape: "hexagon" },
       pilot: { color: "amber", shape: "shield" },
       reflect: { color: "teal", shape: "cloud" },
+      voca: { color: "amber", shape: "shield" },
     });
     expect(isDefaultCompanionAppearance(normalized)).toBe(false);
   });

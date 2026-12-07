@@ -9,12 +9,7 @@ import type { UIMessage } from "ai";
 import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
 import { AGENT_ROLE_TOOL_ALLOWLIST } from "@/lib/agent/agentRoles";
 import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
-import {
-  buildLayer1RouterPrompt,
-  evaluateLayer0Route,
-  parseLayer1RouteDecision,
-  buildStepHandoffPayload,
-} from "@/lib/agent/unifiedRouter";
+import { buildStepHandoffPayload } from "@/lib/agent/unifiedRouter";
 import {
   hasPendingApproval,
   isTodayPlanSuggestApprovalPart,
@@ -76,125 +71,13 @@ beforeEach(async () => {
   await resetDisposableDb(prisma);
 });
 
-describe("Unified Multi-Agent D01 — Layer 0 & Layer 1 Router", () => {
-  it("hits Layer 0 with 0 LLM for explicit reanswer, retry_step, approval, and active task", () => {
-    const reanswer = evaluateLayer0Route({
-      operation: "reanswer",
-      userText: "帮我看看简历",
-      activeRole: "pilot",
-      hasHistory: true,
-      forcedRole: "reflect",
-      hasActiveTask: false,
-    });
-    expect(reanswer.hit).toBe(true);
-    if (reanswer.hit) {
-      expect(reanswer.plan.steps).toHaveLength(1);
-      expect(reanswer.plan.steps[0].role).toBe("reflect");
-    }
-
-    const approval = evaluateLayer0Route({
-      operation: "approval",
-      userText: "",
-      activeRole: "insight",
-      hasHistory: true,
-      approvalRole: "pilot",
-      hasActiveTask: false,
-    });
-    expect(approval.hit).toBe(true);
-    if (approval.hit) {
-      expect(approval.plan.steps[0].role).toBe("pilot");
-    }
-
-    const task = evaluateLayer0Route({
-      operation: "send",
-      userText: "继续推进",
-      activeRole: "insight",
-      hasHistory: true,
-      hasActiveTask: true,
-    });
-    expect(task.hit).toBe(true);
-    if (task.hit) {
-      expect(task.plan.steps[0].role).toBe("pilot");
-    }
-  });
-
-  it("hits Layer 0 on pure continuation but misses on cross-role action phrases", () => {
-    const cont = evaluateLayer0Route({
-      operation: "send",
-      userText: "嗯，那第二个呢？",
-      activeRole: "insight",
-      hasHistory: true,
-      hasActiveTask: false,
-    });
-    expect(cont.hit).toBe(true);
-    if (cont.hit) expect(cont.plan.steps[0].role).toBe("insight");
-
-    const crossRole = evaluateLayer0Route({
-      operation: "send",
-      userText: "顺便帮我加进今天待办",
-      activeRole: "insight",
-      hasHistory: true,
-      hasActiveTask: false,
-    });
-    expect(crossRole.hit).toBe(false);
-
-    const firstTurn = evaluateLayer0Route({
-      operation: "send",
-      userText: "嗯",
-      activeRole: null,
-      hasHistory: false,
-      hasActiveTask: false,
-    });
-    expect(firstTurn.hit).toBe(false);
-  });
-
-  it("parses Layer 1 JSON, collapses duplicate roles, clamps >2 steps, and falls back on malformed JSON", () => {
-    const collapsed = parseLayer1RouteDecision(
-      JSON.stringify({
-        steps: [
-          { role: "insight", objective: "分析匹配度" },
-          { role: "insight", objective: "补充建议" },
-        ],
-      }),
-      { activeRole: "pilot", hasHistory: true, userText: "分析" },
-    );
-    expect(collapsed.steps).toHaveLength(1);
-    expect(collapsed.steps[0].role).toBe("insight");
-
-    const clamped = parseLayer1RouteDecision(
-      JSON.stringify({
-        steps: [
-          { role: "insight", objective: "匹配分析" },
-          { role: "pilot", objective: "加入待办" },
-          { role: "reflect", objective: "复盘总结" },
-        ],
-      }),
-      { activeRole: "pilot", hasHistory: true, userText: "三件事" },
-    );
-    expect(clamped.steps).toHaveLength(2);
-    expect(clamped.truncatedExtraGoals).toBe(true);
-
-    const fallback = parseLayer1RouteDecision("not valid json {{{", {
-      activeRole: "reflect",
-      hasHistory: true,
-      userText: "聊聊",
-    });
-    expect(fallback.steps).toHaveLength(1);
-    expect(fallback.steps[0].role).toBe("reflect");
-  });
-
-  it("guides cold-start Layer 1 routing to match reflect for structured expression and reflection frameworks before falling back to pilot", () => {
-    const prompt = buildLayer1RouterPrompt({
-      activeRole: null,
-      hasHistory: false,
-      messages: [],
-      userText: "我说话想要一些结构感，STAR、STAR-R、What-So What-Now What、PREP 具体怎么应用？",
-    });
-    expect(prompt).toContain("structured expression & communication coaching");
-    expect(prompt).toContain("STAR, STAR-R, PREP");
-    expect(prompt).toContain("reflection frameworks");
-    expect(prompt).toContain("pick the best-fit role");
-    expect(prompt).toContain("fall back to pilot only if truly neutral/ambiguous");
+describe("VOCA-S3 — retired role router", () => {
+  it("keeps only deterministic legacy handoff serialization in unifiedRouter", async () => {
+    const router = await import("@/lib/agent/unifiedRouter");
+    expect("evaluateLayer0Route" in router).toBe(false);
+    expect("buildLayer1RouterPrompt" in router).toBe(false);
+    expect("parseLayer1RouteDecision" in router).toBe(false);
+    expect(typeof router.buildStepHandoffPayload).toBe("function");
   });
 });
 
@@ -215,7 +98,7 @@ describe("Unified Multi-Agent D02 — Hard Tool Scoping & Unified Omit suggest_r
     expect(AGENT_ROLE_TOOL_ALLOWLIST.pilot).not.toContain("review_resume");
   });
 
-  it("omits suggest_role when unified is true while preserving legacy role behavior", () => {
+  it("omits suggest_role from unified and legacy active role surfaces", () => {
     const unifiedPilot = effectiveAgentToolNames({
       agentRole: "pilot",
       unified: true,
@@ -225,7 +108,7 @@ describe("Unified Multi-Agent D02 — Hard Tool Scoping & Unified Omit suggest_r
       unified: false,
     });
     expect(unifiedPilot).not.toContain("suggest_role");
-    expect(legacyPilot).toContain("suggest_role");
+    expect(legacyPilot).not.toContain("suggest_role");
   });
 });
 
@@ -403,6 +286,7 @@ describe("Unified Multi-Agent D07/D08-Q3 — Model Assignments & M2.1 Router Slo
     const resolved = await resolveBusinessAIConfig(
       { userId, purpose: "AGENT_PILOT" },
       prisma,
+      { vocaPilotFallback: true },
     );
     expect(resolved.status).toBe("RESOLVED");
     if (resolved.status === "RESOLVED") {
@@ -415,6 +299,71 @@ describe("Unified Multi-Agent D07/D08-Q3 — Model Assignments & M2.1 Router Slo
       where: { userId_purpose: { userId, purpose: "AGENT_PILOT" } },
     });
     expect(written).toBeNull();
+  });
+
+  it("resolves Voca with GLOBAL_DEFAULT before the read-only retired Pilot assignment", async () => {
+    const userId = await seedAccount(prisma, `voca-order-${randomUUID()}@x.com`);
+    const makeConn = (displayName: string) => prisma.aIConnection.create({
+      data: {
+        userId,
+        displayName,
+        provider: "OPENAI",
+        backendKind: "LOCAL_BYOK",
+        authType: "API_KEY",
+        credentialRef: randomUUID(),
+        status: "CONNECTED",
+      },
+    });
+    const pilotConn = await makeConn("Legacy Pilot");
+    const defaultConn = await makeConn("Default");
+    await prisma.aIBusinessAssignment.createMany({
+      data: [
+        { userId, purpose: "AGENT_PILOT", connectionId: pilotConn.id, model: "pilot-model" },
+        { userId, purpose: "GLOBAL_DEFAULT", connectionId: defaultConn.id, model: "default-model" },
+      ],
+    });
+
+    const resolved = await resolveBusinessAIConfig(
+      { userId, purpose: "AGENT_PILOT" },
+      prisma,
+      { vocaPilotFallback: true },
+    );
+    expect(resolved.status).toBe("RESOLVED");
+    if (resolved.status === "RESOLVED") {
+      expect(resolved.connectionId).toBe(defaultConn.id);
+      expect(resolved.model).toBe("default-model");
+      expect(resolved.source).toBe("GLOBAL_DEFAULT");
+    }
+  });
+
+  it("inherits the retired Pilot assignment read-only when Voca has no GLOBAL_DEFAULT", async () => {
+    const userId = await seedAccount(prisma, `voca-pilot-${randomUUID()}@x.com`);
+    const conn = await prisma.aIConnection.create({
+      data: {
+        userId,
+        displayName: "Legacy Pilot",
+        provider: "OPENAI",
+        backendKind: "LOCAL_BYOK",
+        authType: "API_KEY",
+        credentialRef: randomUUID(),
+        status: "CONNECTED",
+      },
+    });
+    await prisma.aIBusinessAssignment.create({
+      data: { userId, purpose: "AGENT_PILOT", connectionId: conn.id, model: "pilot-model" },
+    });
+
+    const resolved = await resolveBusinessAIConfig(
+      { userId, purpose: "AGENT_PILOT" },
+      prisma,
+      { vocaPilotFallback: true },
+    );
+    expect(resolved.status).toBe("RESOLVED");
+    if (resolved.status === "RESOLVED") {
+      expect(resolved.connectionId).toBe(conn.id);
+      expect(resolved.model).toBe("pilot-model");
+      expect(resolved.source).toBe("BUSINESS_ASSIGNMENT");
+    }
   });
 
   it("enforces D07 M2.1 isolation: uses AGENT_ROUTER for BYOK/MANAGED and never crosses accounts on ACCOUNT_LOGIN seats", async () => {

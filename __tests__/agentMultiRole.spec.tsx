@@ -43,7 +43,7 @@ describe("per-role tool allowlists", () => {
         feishuTools: FEISHU_NAMES,
       });
       expect(Object.keys(tools).sort()).toEqual(
-        [...AGENT_ROLE_TOOL_ALLOWLIST[role], "load_tool_group"].sort(),
+        [...AGENT_ROLE_TOOL_ALLOWLIST[role], "load_tool_group", "load_skill"].sort(),
       );
     },
   );
@@ -58,7 +58,7 @@ describe("per-role tool allowlists", () => {
     });
     expect(tools.match_job.needsApproval).toBe(true);
     expect(Object.keys(tools).sort()).toEqual(
-      [...AGENT_ROLE_TOOL_ALLOWLIST.insight, "load_tool_group"].sort(),
+      [...AGENT_ROLE_TOOL_ALLOWLIST.insight, "load_tool_group", "load_skill"].sort(),
     );
   });
 
@@ -76,7 +76,7 @@ describe("per-role tool allowlists", () => {
       expect(Object.keys(tools)).toContain("generate_cover_letter");
       expect(Object.keys(tools)).toContain("user_memory");
       expect(Object.keys(tools)).not.toContain("query_workspace_sql");
-      expect(Object.keys(tools)).toHaveLength(24);
+      expect(Object.keys(tools)).toHaveLength(25);
     }
     const memoryOffTools = buildAgentTools({ ...toolCtx, agentRole: "pilot", longTermMemoryEnabled: false });
     expect(memoryOffTools.user_memory).toBeUndefined();

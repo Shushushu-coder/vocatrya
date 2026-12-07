@@ -891,6 +891,7 @@ export async function getAgentToolPermissions(input: { conversationId?: string |
     const row = input.conversationId ? await getOwnedChatConversation(user.id, input.conversationId) : null;
     if (input.conversationId && !row) throw new ChatConversationNotFoundError();
     const role = normalizeAgentRole(row ? row.agentRole : input.agentRole);
+    const voca = row ? row.chatMode === "UNIFIED" : true;
     const runtime = await resolveCareerRuntimeMode(prisma);
     const freshNativeFull = isFreshNativeFullSurface(runtime);
     const notionTools = await resolveNotionAgentToolNames(user.id).catch(() => []);
@@ -909,8 +910,8 @@ export async function getAgentToolPermissions(input: { conversationId?: string |
       role,
       permissionMode,
       tools: (row?.executionPath === "NATIVE_CODEX_V1"
-        ? nativeBusinessAllowedTools({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled })
-        : effectiveAgentToolNames({ agentRole: role, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled, longTermMemoryEnabled: memoryEnabled })
+        ? nativeBusinessAllowedTools({ agentRole: role, voca, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled })
+        : effectiveAgentToolNames({ agentRole: role, voca, unified: voca, freshNativeFull, notionTools, feishuTools, taskExtraTools, pastConversationsSearchEnabled: searchEnabled, longTermMemoryEnabled: memoryEnabled })
       ).map(name => ({ name, approval: agentToolApproval(name, freshNativeFull, permissionMode) })),
     } };
   } catch (error) {

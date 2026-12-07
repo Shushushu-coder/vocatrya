@@ -62,6 +62,11 @@ import {
   readMessageMetadata,
 } from "@/lib/agent/unifiedChatTypes";
 import {
+  declarativeSkillById,
+  isInlineSkillId,
+  readActiveSkillMetadata,
+} from "@/lib/agent/skills/registry";
+import {
   isAgentFilePart,
   isAgentImagePart,
   isAgentMediaPart,
@@ -264,7 +269,6 @@ export function AgentChatMessages() {
     toolStreams,
     status,
     regenerate,
-    reanswer,
     retryStep,
     nativeSession,
     addToolApprovalResponse,
@@ -272,7 +276,6 @@ export function AgentChatMessages() {
     approvalPending,
     conversationId,
     contextUsage,
-    activeRole,
     unifiedStatus,
     failedStep,
   } = useAgentChat();
@@ -288,6 +291,24 @@ export function AgentChatMessages() {
     () => deriveResumeEvidenceSession(messages),
     [messages],
   );
+  const skillAtAssistantMessage = useMemo(() => {
+    const result = new Map<string, string | null>();
+    let currentSkillId: string | null = null;
+    for (const message of messages) {
+      const activation = readActiveSkillMetadata(message.metadata);
+      if (activation) currentSkillId = activation.skillId;
+      for (const part of message.parts ?? []) {
+        const candidate = part as { type?: unknown; output?: unknown };
+        if (candidate.type !== "tool-load_skill") continue;
+        const output = candidate.output;
+        if (!output || typeof output !== "object" || Array.isArray(output)) continue;
+        const skillId = (output as { skillId?: unknown }).skillId;
+        if (isInlineSkillId(skillId)) currentSkillId = skillId;
+      }
+      if (message.role === "assistant") result.set(message.id, currentSkillId);
+    }
+    return result;
+  }, [messages]);
 
   const dismiss = () => setDismissed(true);
 
@@ -379,15 +400,23 @@ export function AgentChatMessages() {
           const msgMeta =
             message.role === "assistant" ? readMessageMetadata(message) : null;
           const msgRole =
+            message.role === "assistant" ? readMessageAgentRole(message) : null;
+          const isVocaMessage = message.role === "assistant" && !msgRole;
+          const roleDisplayName =
             message.role === "assistant"
-              ? readMessageAgentRole(message, activeRole)
+              ? msgRole
+                ? copy(AGENT_ROLE_KEYS.name[msgRole])
+                : t("agent.vocaName")
               : null;
-          const roleDisplayName = msgRole
-            ? copy(AGENT_ROLE_KEYS.name[msgRole])
-            : null;
           const roleBadge = msgRole
             ? copy(AGENT_ROLE_KEYS.badge[msgRole])
             : null;
+          const skillId = skillAtAssistantMessage.get(message.id) ?? null;
+          const skill = declarativeSkillById(skillId);
+          const skillDisplayName =
+            isVocaMessage && skill
+              ? t(`extensions.skills.items.${skill.i18nKey}.name`)
+              : null;
           const isActiveTailMessage =
             message.id === lastMessageId &&
             message.role === "assistant" &&
@@ -419,7 +448,7 @@ export function AgentChatMessages() {
                 message.role === "user" && "items-end",
               )}
             >
-              {message.role === "assistant" && msgRole && roleDisplayName ? (
+              {message.role === "assistant" && roleDisplayName ? (
                 <div
                   data-testid="agent-message-attribution"
                   className="flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -436,6 +465,14 @@ export function AgentChatMessages() {
                   {roleBadge ? (
                     <span className="rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
                       {roleBadge}
+                    </span>
+                  ) : null}
+                  {skillDisplayName ? (
+                    <span
+                      data-testid="agent-active-skill-tag"
+                      className="rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground"
+                    >
+                      · {skillDisplayName}
                     </span>
                   ) : null}
                 </div>
@@ -567,7 +604,6 @@ export function AgentChatMessages() {
               {copyText && (
                 <AgentAnswerActions
                   text={copyText}
-                  currentRole={msgRole}
                   onRegenerate={
                     !nativeSession && message.role === "assistant" &&
                     message.id === lastMessageId &&
@@ -576,14 +612,6 @@ export function AgentChatMessages() {
                     Boolean(conversationId) &&
                     !tailHasWriteReceipt
                       ? () => regenerate(message.id)
-                      : undefined
-                  }
-                  onReanswer={
-                    message.role === "assistant" &&
-                    status === "ready" &&
-                    !approvalPending &&
-                    Boolean(conversationId)
-                      ? (role) => reanswer(message.id, role)
                       : undefined
                   }
                 />
@@ -601,7 +629,9 @@ export function AgentChatMessages() {
             <div className="min-w-0 flex-1">
               <p className="font-medium">
                 {t("agent.unifiedStepFailed", {
-                  role: copy(AGENT_ROLE_KEYS.name[failedStep.role]),
+                  role: failedStep.role
+                    ? copy(AGENT_ROLE_KEYS.name[failedStep.role])
+                    : t("agent.vocaName"),
                 })}
               </p>
               {failedStep.message ? (

@@ -76,6 +76,7 @@ export type NativeAgentTurnInput = {
   freshNativeFull?: boolean;
   canonicalJobs?: boolean;
   agentRole?: string | null;
+  voca?: boolean;
   notionTools?: readonly string[];
   feishuTools?: readonly string[];
   agentTaskId?: string | null;
