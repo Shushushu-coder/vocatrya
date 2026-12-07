@@ -21,9 +21,11 @@ interface NavLinkProps {
   // A nested route owned by a sibling nav entry (resume variants lives under
   // /dashboard/profile) would otherwise double-highlight the parent link.
   activeExcludePrefix?: string;
+  trailing?: React.ReactNode;
+  iconBadge?: React.ReactNode;
 }
 
-function NavLink({ label, Icon, route, pathname, expanded, className, activeExcludePrefix }: NavLinkProps) {
+function NavLink({ label, Icon, route, pathname, expanded, className, activeExcludePrefix, trailing, iconBadge }: NavLinkProps) {
   // "/dashboard" is a prefix of every other route, so it only matches exactly.
   const isActive =
     pathname === route ||
@@ -54,17 +56,19 @@ function NavLink({ label, Icon, route, pathname, expanded, className, activeExcl
       )}
       {/* Fixed-width lead box (= collapsed rail width) so the icon sits at the
           same spot in both states and never moves during the slide. */}
-      <span className="flex h-full w-14 shrink-0 items-center justify-center">
+      <span className="relative flex h-full w-14 shrink-0 items-center justify-center">
         <Icon className="h-6 w-6 shrink-0" strokeWidth={1.5} />
+        {!expanded && iconBadge}
       </span>
       <span
         className={cn(
-          "truncate text-sm transition-opacity duration-200",
+          "min-w-0 flex-1 truncate text-sm transition-opacity duration-200",
           expanded ? "opacity-100 delay-100" : "opacity-0"
         )}
       >
         {label}
       </span>
+      {expanded && trailing ? <span className="mr-2 shrink-0">{trailing}</span> : null}
     </Link>
   );
 

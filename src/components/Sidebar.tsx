@@ -14,6 +14,7 @@ import { useI18n } from "@/i18n";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
 import { isFreshFullHiddenNavRoute } from "@/lib/career/freshSurfacePolicy";
 import { getSidebarNavLabel } from "./Header";
+import { PatrolCountBadge, usePatrolUnreadCount } from "./patrol/PatrolNavBadge";
 
 function SidebarFooter({
   user,
@@ -56,6 +57,7 @@ function Sidebar({ user, signOutAction }: SidebarProps) {
   const { expanded, width, isResizing, toggle, startResize, resizeByKey } =
     useSidebar();
   const { freshNativeFull, resumeV1Enabled } = useCareerSurfaces();
+  const patrolUnreadCount = usePatrolUnreadCount();
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -122,6 +124,8 @@ function Sidebar({ user, signOutAction }: SidebarProps) {
                 expanded={expanded}
                 className={item.desktopHidden ? "desktop-hidden" : undefined}
                 activeExcludePrefix={item.activeExcludePrefix}
+                trailing={item.route === "/dashboard/patrol" ? <PatrolCountBadge count={patrolUnreadCount} /> : undefined}
+                iconBadge={item.route === "/dashboard/patrol" ? <PatrolCountBadge count={patrolUnreadCount} collapsed /> : undefined}
               />
             );
           })}

@@ -26,6 +26,7 @@ import { getCurrentUser } from "@/utils/user.utils";
 import { ErrorNoticeHost } from "@/components/common/ErrorNoticeHost";
 import StaleSessionSignOut from "@/components/StaleSessionSignOut";
 import ReminderScheduler from "@/components/reminders/ReminderScheduler";
+import PatrolAutoCheckTrigger from "@/components/patrol/PatrolAutoCheckTrigger";
 import { auth, signOut } from "@/auth";
 
 export default async function RootLayout({
@@ -112,6 +113,7 @@ export default async function RootLayout({
                     reminders every 60s, on mount, and on visibility restore;
                     raises HTML5 Notifications itself. Renders nothing. */}
                   <ReminderScheduler />
+                  <PatrolAutoCheckTrigger />
                   {/* Container, not viewport, queries: the docked chat panel
                     shrinks this box without changing the viewport width. */}
                   <main className="@container/main flex-1 p-4 sm:px-4 sm:py-0">

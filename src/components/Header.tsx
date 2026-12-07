@@ -20,6 +20,7 @@ import { useI18n } from "@/i18n";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
 import { isFreshFullHiddenNavRoute } from "@/lib/career/freshSurfacePolicy";
 import { cn } from "@/lib/utils";
+import { PatrolCountBadge, usePatrolUnreadCount } from "./patrol/PatrolNavBadge";
 
 export function getSidebarNavLabel(
   route: string,
@@ -29,6 +30,7 @@ export function getSidebarNavLabel(
   if (route === "/dashboard") return t("nav.dashboard");
   if (route.startsWith("/dashboard/analytics")) return t("nav.analytics");
   if (route.startsWith("/dashboard/myjobs")) return t("nav.jobs");
+  if (route.startsWith("/dashboard/patrol")) return t("nav.patrol");
   if (route.startsWith("/dashboard/automations")) return t("nav.automations");
   if (route.startsWith("/dashboard/tasks")) return t("nav.tasks");
   if (route.startsWith("/dashboard/questions")) return t("nav.questions");
@@ -47,6 +49,7 @@ export function getSidebarNavLabel(
 function Header() {
   const { t } = useI18n();
   const { freshNativeFull, resumeV1Enabled } = useCareerSurfaces();
+  const patrolUnreadCount = usePatrolUnreadCount();
 
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b bg-background px-4 sm:static sm:h-auto sm:border-0 sm:bg-transparent sm:px-6">
@@ -90,7 +93,8 @@ function Header() {
                     )}
                   >
                     <item.icon className="h-5 w-5" />
-                    {label}
+                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    {item.route === "/dashboard/patrol" ? <PatrolCountBadge count={patrolUnreadCount} /> : null}
                   </Link>
                 </SheetClose>
               );

@@ -98,6 +98,8 @@ describe("isFreshFullHiddenNavRoute", () => {
       "/dashboard",
       "/dashboard/myjobs",
       "/dashboard/myjobs/job-1",
+      "/dashboard/patrol",
+      "/dashboard/patrol/source-1",
       "/dashboard/tasks",
       "/dashboard/questions",
       "/dashboard/interview",
