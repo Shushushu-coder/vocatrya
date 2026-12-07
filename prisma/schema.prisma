@@ -3069,6 +3069,13 @@ model EmailConnection {
   connectedAt         DateTime?
   lastSyncAt          DateTime?
   lastError           String?
+  // JSON array of provider-validated folder/label keys. INBOX-only by default;
+  // SPAM/TRASH are excluded unless the user explicitly selects them.
+  folderSelectionJson String   @default("[\"INBOX\"]")
+  // S4 controlled auto refresh: user opt-in only, runtime scheduler state.
+  // No credential material is stored in these fields.
+  autoRefreshEnabled  Boolean  @default(false)
+  nextAutoRefreshAt   DateTime?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
@@ -3084,10 +3091,11 @@ model EmailConnection {
 /// EXT-EMAIL opaque provider sync cursor (Graph deltaLink / Gmail historyId /
 /// IMAP uidvalidity+lastUid). Local derived sync state, meaningless after a
 /// backup restore because the credential is reset — EXCLUDED from backup.
-/// v1 syncs INBOX only: one row per connection (connectionId unique).
+/// S4 keeps one independent cursor per selected folder/label so multi-folder
+/// scans never share or overwrite provider continuation state.
 model EmailSyncState {
   id                    String    @id @default(uuid())
-  connectionId          String    @unique
+  connectionId          String
   userId                String
   cursorJson            String?
   folderKey             String    @default("INBOX")
@@ -3102,6 +3110,7 @@ model EmailSyncState {
 
   connection EmailConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
 
+  @@unique([connectionId, folderKey])
   @@index([userId])
 }
 

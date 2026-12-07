@@ -18,6 +18,13 @@ export async function register() {
       "@/lib/agent/conversationSearchIndex.server"
     );
     startConversationSearchIndexBackfill();
+    // EXT-EMAIL S4: user-opt-in automatic refresh while this app process is
+    // running. The scheduler itself is in-process and performs no work for
+    // connections whose durable per-account switch remains off.
+    const { startEmailAutoRefreshScheduler } = await import(
+      "@/lib/extensions/email/autoRefresh"
+    );
+    startEmailAutoRefreshScheduler();
   }
 }
 

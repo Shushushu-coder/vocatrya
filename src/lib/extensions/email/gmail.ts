@@ -29,6 +29,7 @@ import {
   EMAIL_ERROR,
   EMAIL_SYNC_POLICY,
   EmailError,
+  type EmailFolderDescriptor,
   type NormalizedMailItem,
 } from "./types";
 
@@ -272,6 +273,43 @@ export async function fetchGmailProfile(
   return { emailAddress: emailRaw.trim().toLowerCase(), historyId };
 }
 
+/**
+ * List user-selectable labels with a GET-only call. System labels are limited
+ * to INBOX/SPAM/TRASH; user labels are controlled by their provider IDs.
+ */
+export async function listGmailLabels(
+  accessToken: string,
+  fetchFn: FetchLike = gmailApiFetch,
+): Promise<EmailFolderDescriptor[]> {
+  const url = apiUrl("/gmail/v1/users/me/labels");
+  const body = await gmailGet(url.toString(), accessToken, fetchFn);
+  const labels = Array.isArray(body.labels) ? body.labels : [];
+  const descriptors: EmailFolderDescriptor[] = [];
+  for (const entry of labels) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const id = stringValue(record.id);
+    const name = stringValue(record.name) ?? id;
+    const type = stringValue(record.type);
+    if (!id || !name) continue;
+    const systemAllowed = id === "INBOX" || id === "SPAM" || id === "TRASH";
+    if (type === "system" && !systemAllowed) continue;
+    if (type !== "system" && type !== "user") continue;
+    descriptors.push({
+      key: id,
+      displayName: name,
+      selectable: true,
+      isSystem: type === "system",
+      isSpam: id === "SPAM",
+      isTrash: id === "TRASH",
+    });
+  }
+  descriptors.sort((a, b) =>
+    a.key === "INBOX" ? -1 : b.key === "INBOX" ? 1 : a.displayName.localeCompare(b.displayName),
+  );
+  return descriptors;
+}
+
 function decodeBase64Url(data: string): string {
   const normalized = data.replace(/-/g, "+").replace(/_/g, "/");
   // MIME bodies in modern Gmail traffic are overwhelmingly UTF-8; undecodable
@@ -359,6 +397,7 @@ export function parseGmailFromHeader(raw: string | null): {
 /** Normalize one format=full message; returns null for malformed/bodyless mail. */
 export function normalizeGmailMessage(
   raw: Record<string, unknown>,
+  folderKey = "INBOX",
 ): NormalizedMailItem | null {
   const id = stringValue(raw.id);
   const internalDateRaw = stringValue(raw.internalDate);
@@ -391,7 +430,7 @@ export function normalizeGmailMessage(
 
   return {
     providerMessageId: id,
-    folderKey: "INBOX",
+    folderKey,
     subject,
     fromAddress: from.address,
     fromDisplayName: from.displayName,
@@ -428,11 +467,12 @@ type RoundOutcome = {
   cursor: GmailCursor;
   truncated: boolean;
   invalidMessages: number;
+  processedRefs: number;
 };
 
 function normalizeIds(
   refs: unknown,
-  inboxOnly: boolean,
+  requiredLabel: string | null,
 ): string[] {
   if (!Array.isArray(refs)) return [];
   const ids: string[] = [];
@@ -441,9 +481,9 @@ function normalizeIds(
     const record = ref as Record<string, unknown>;
     const id = stringValue(record.id);
     if (!id) continue;
-    if (inboxOnly) {
+    if (requiredLabel) {
       const labels = Array.isArray(record.labelIds) ? record.labelIds : [];
-      if (!labels.includes("INBOX")) continue;
+      if (!labels.includes(requiredLabel)) continue;
     }
     ids.push(id);
   }
@@ -453,6 +493,7 @@ function normalizeIds(
 async function fetchAndNormalize(input: {
   ids: string[];
   accessToken: string;
+  folderKey: string;
   fetchFn: FetchLike;
 }): Promise<{ items: NormalizedMailItem[]; invalid: number }> {
   const items: NormalizedMailItem[] = [];
@@ -476,7 +517,7 @@ async function fetchAndNormalize(input: {
     }
     if (!raw) return { kind: "skipped" as const };
     try {
-      const item = normalizeGmailMessage(raw);
+      const item = normalizeGmailMessage(raw, input.folderKey);
       return item
         ? { kind: "item" as const, item }
         : { kind: "invalid" as const };
@@ -496,6 +537,7 @@ async function fetchAndNormalize(input: {
 async function fetchFullListRound(input: {
   accessToken: string;
   cursor: Extract<GmailCursor, { kind: "fullList" }> | null;
+  folderKey: string;
   fetchFn: FetchLike;
   maxRefs: number;
 }): Promise<RoundOutcome> {
@@ -521,12 +563,12 @@ async function fetchFullListRound(input: {
 
   while (true) {
     const url = apiUrl("/gmail/v1/users/me/messages");
-    url.searchParams.set("labelIds", "INBOX");
+    url.searchParams.set("labelIds", input.folderKey);
     url.searchParams.set("maxResults", String(GMAIL_PAGE_SIZE));
     url.searchParams.set("q", `after:${windowEpochSeconds}`);
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const body = await gmailGet(url.toString(), input.accessToken, input.fetchFn);
-    const ids = normalizeIds(body.messages, false);
+    const ids = normalizeIds(body.messages, null);
     if (processedRefs + ids.length > input.maxRefs) {
       // Stop BEFORE this unprocessed page; the request token for it is still
       // in pageToken, so the next round resumes exactly here.
@@ -535,12 +577,14 @@ async function fetchFullListRound(input: {
         cursor: { kind: "fullList", anchorHistoryId, pageToken },
         truncated: true,
         invalidMessages,
+        processedRefs,
       };
     }
     processedRefs += ids.length;
     const round = await fetchAndNormalize({
       ids,
       accessToken: input.accessToken,
+      folderKey: input.folderKey,
       fetchFn: input.fetchFn,
     });
     items.push(...round.items);
@@ -553,6 +597,7 @@ async function fetchFullListRound(input: {
         cursor: { kind: "history", startHistoryId: anchorHistoryId },
         truncated: false,
         invalidMessages,
+        processedRefs,
       };
     }
     pageToken = next;
@@ -563,6 +608,7 @@ async function fetchFullListRound(input: {
 async function fetchHistoryRound(input: {
   accessToken: string;
   cursor: Extract<GmailCursor, { kind: "history" | "historyList" }>;
+  folderKey: string;
   fetchFn: FetchLike;
   maxRefs: number;
 }): Promise<RoundOutcome> {
@@ -580,7 +626,7 @@ async function fetchHistoryRound(input: {
     url.searchParams.set("startHistoryId", startHistoryId);
     url.searchParams.append("historyTypes", "messageAdded");
     url.searchParams.append("historyTypes", "labelAdded");
-    url.searchParams.set("labelId", "INBOX");
+    url.searchParams.set("labelId", input.folderKey);
     url.searchParams.set("maxResults", String(GMAIL_PAGE_SIZE));
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const body = await gmailGet(url.toString(), input.accessToken, input.fetchFn);
@@ -606,7 +652,7 @@ async function fetchHistoryRound(input: {
               ? (wrapper as Record<string, unknown>).message
               : null;
           if (!message || typeof message !== "object") continue;
-          for (const id of normalizeIds([message], true)) {
+          for (const id of normalizeIds([message], input.folderKey)) {
             if (!seen.has(id)) {
               seen.add(id);
               ids.push(id);
@@ -633,12 +679,14 @@ async function fetchHistoryRound(input: {
         cursor: { kind: "historyList", startHistoryId, pageToken },
         truncated: true,
         invalidMessages,
+        processedRefs,
       };
     }
     processedRefs += ids.length;
     const round = await fetchAndNormalize({
       ids,
       accessToken: input.accessToken,
+      folderKey: input.folderKey,
       fetchFn: input.fetchFn,
     });
     items.push(...round.items);
@@ -651,6 +699,7 @@ async function fetchHistoryRound(input: {
         cursor: { kind: "history", startHistoryId: latestHistoryId },
         truncated: false,
         invalidMessages,
+        processedRefs,
       };
     }
     pageToken = next;
@@ -660,6 +709,7 @@ async function fetchHistoryRound(input: {
 async function fetchRound(input: {
   accessToken: string;
   cursor: GmailCursor | null;
+  folderKey: string;
   fetchFn: FetchLike;
   maxRefs: number;
 }): Promise<RoundOutcome> {
@@ -667,6 +717,7 @@ async function fetchRound(input: {
     return fetchFullListRound({
       accessToken: input.accessToken,
       cursor: input.cursor,
+      folderKey: input.folderKey,
       fetchFn: input.fetchFn,
       maxRefs: input.maxRefs,
     });
@@ -674,6 +725,7 @@ async function fetchRound(input: {
   return fetchHistoryRound({
     accessToken: input.accessToken,
     cursor: input.cursor,
+    folderKey: input.folderKey,
     fetchFn: input.fetchFn,
     maxRefs: input.maxRefs,
   });
@@ -687,6 +739,7 @@ async function fetchRound(input: {
 export async function fetchGmailMessages(input: {
   accessToken: string;
   cursor: GmailCursor | null;
+  folderKey?: string;
   fetchFn?: FetchLike;
   maxRefs?: number;
 }): Promise<GmailFetchResult> {
@@ -696,6 +749,7 @@ export async function fetchGmailMessages(input: {
     const result = await fetchRound({
       accessToken: input.accessToken,
       cursor: input.cursor,
+      folderKey: input.folderKey ?? "INBOX",
       fetchFn,
       maxRefs,
     });
@@ -709,6 +763,7 @@ export async function fetchGmailMessages(input: {
       const rebuilt = await fetchRound({
         accessToken: input.accessToken,
         cursor: null,
+        folderKey: input.folderKey ?? "INBOX",
         fetchFn,
         maxRefs,
       });

@@ -9,7 +9,11 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
-import { fetchGmailProfile } from "./gmail";
+import {
+  fetchGmailProfile,
+  listGmailLabels,
+  resolveGmailAccessTokenDetailed,
+} from "./gmail";
 import {
   closeGmailCallbackListener,
   ensureGmailCallbackListener,
@@ -29,8 +33,12 @@ import {
   isGmailConfigured,
   revokeGoogleToken,
 } from "./gmailOAuth";
-import { verifyNeteaseCredentials } from "./neteaseImap";
-import { fetchOutlookProfile } from "./outlook";
+import { listNeteaseFolders, verifyNeteaseCredentials } from "./neteaseImap";
+import {
+  fetchOutlookProfile,
+  listOutlookFolders,
+  resolveOutlookAccessTokenDetailed,
+} from "./outlook";
 import {
   closeOutlookCallbackListener,
   ensureOutlookCallbackListener,
@@ -58,7 +66,15 @@ import {
   type OAuthPendingFlow,
 } from "./store";
 import { syncEmailConnection, type EmailSyncSummary } from "./sync";
-import { EMAIL_ERROR, EmailError, isEmailError } from "./types";
+import {
+  EMAIL_ERROR,
+  EmailError,
+  canonicalizeEmailFolderSelection,
+  emailAutoRefreshDelayMs,
+  isEmailError,
+  parseEmailFolderSelection,
+  type EmailFolderDescriptor,
+} from "./types";
 
 type Db = Pick<
   PrismaClient,
@@ -80,6 +96,11 @@ export type EmailConnectionState = {
   lastVerifiedAt: string | null;
   lastError: string | null;
   connectedAt: string | null;
+  // Optional for compatibility with pre-S4 serialized/test snapshots; the
+  // server state builder below always emits them.
+  folderSelection?: string[];
+  autoRefreshEnabled?: boolean;
+  nextAutoRefreshAt?: string | null;
 };
 
 export type EmailExtensionState = {
@@ -102,6 +123,9 @@ function toState(row: {
   lastVerifiedAt: Date | null;
   lastError: string | null;
   connectedAt: Date | null;
+  folderSelectionJson?: string | null;
+  autoRefreshEnabled?: boolean;
+  nextAutoRefreshAt?: Date | null;
 }): EmailConnectionState {
   return {
     id: row.id,
@@ -117,6 +141,9 @@ function toState(row: {
     lastVerifiedAt: row.lastVerifiedAt?.toISOString() ?? null,
     lastError: row.lastError,
     connectedAt: row.connectedAt?.toISOString() ?? null,
+    folderSelection: parseEmailFolderSelection(row.folderSelectionJson),
+    autoRefreshEnabled: row.autoRefreshEnabled === true,
+    nextAutoRefreshAt: row.nextAutoRefreshAt?.toISOString() ?? null,
   };
 }
 
@@ -279,6 +306,8 @@ function outlookRedirectUri(port: number): string {
  */
 export async function startOutlookConnect(input: {
   userId: string;
+  /** Existing row for reconnect/reauth; omitted means add a new account. */
+  connectionId?: string | null;
   db?: Db;
 }): Promise<{ authorizationUrl: string }> {
   const db = input.db ?? prisma;
@@ -300,13 +329,17 @@ export async function startOutlookConnect(input: {
   const sealed = await sealOAuthPendingFlow(flow);
   const stateHash = hashOutlookPendingState(state);
 
-  // S2 keeps the UI to one Outlook row per user even though the schema already
-  // supports multiple accounts. Reconnect/reauth reuses that row so stale
-  // pending callbacks cannot create parallel account rows.
-  const existing = await db.emailConnection.findFirst({
-    where: { userId: input.userId, provider: "OUTLOOK" },
-    orderBy: { createdAt: "asc" },
-  });
+  // S4 opens multi-account. An explicit connectionId reconnects that exact
+  // row; omitting it always creates a fresh pending row so one mailbox can
+  // never overwrite another account's credential or cursor.
+  const existing = input.connectionId
+    ? await db.emailConnection.findFirst({
+        where: { id: input.connectionId, userId: input.userId, provider: "OUTLOOK" },
+      })
+    : null;
+  if (input.connectionId && !existing) {
+    throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  }
   const pendingData = {
     pendingCipher: sealed.pendingCipher,
     pendingIv: sealed.pendingIv,
@@ -470,6 +503,21 @@ export async function handleOutlookOAuthCallback(input: {
         scope: tokens.scope,
         clientId: pending.clientId,
       });
+      const duplicate = await db.emailConnection.findFirst({
+        where: {
+          userId: row.userId,
+          provider: "OUTLOOK",
+          accountEmail: profile.accountEmail,
+          id: { not: row.id },
+        },
+        select: { id: true },
+      });
+      if (duplicate) {
+        // The mailbox already has an isolated row. The duplicate add-account
+        // pending row is discarded rather than overwriting that row's token.
+        await db.emailConnection.deleteMany({ where: { id: row.id } });
+        return { connected: true };
+      }
       const now = new Date();
       // A different Microsoft account on the reused row invalidates the old
       // account's cursor and scan cache. Clean it before the CAS commit so a
@@ -516,12 +564,21 @@ export async function handleOutlookOAuthCallback(input: {
     }
   } finally {
     // A stale callback must not close the listener of a newer pending flow.
-    const current = await db.emailConnection.findFirst({
-      where: { id: row.id },
-      select: { pendingStateHash: true },
-    });
-    if (!current?.pendingStateHash) closeOutlookCallbackListener();
+    await closeOAuthListenerIfNoPending(db, "OUTLOOK");
   }
+}
+
+async function closeOAuthListenerIfNoPending(
+  db: Db,
+  provider: "OUTLOOK" | "GMAIL",
+): Promise<void> {
+  const rows = await db.emailConnection.findMany({
+    where: { provider },
+    select: { pendingStateHash: true },
+  });
+  if (rows.some((row) => row.pendingStateHash)) return;
+  if (provider === "OUTLOOK") closeOutlookCallbackListener();
+  else closeGmailCallbackListener();
 }
 
 function gmailRedirectUri(port: number): string {
@@ -535,6 +592,8 @@ function gmailRedirectUri(port: number): string {
  */
 export async function startGmailConnect(input: {
   userId: string;
+  /** Existing row for reconnect/reauth; omitted means add a new account. */
+  connectionId?: string | null;
   db?: Db;
 }): Promise<{ authorizationUrl: string }> {
   const db = input.db ?? prisma;
@@ -556,12 +615,16 @@ export async function startGmailConnect(input: {
   const sealed = await sealOAuthPendingFlow(flow);
   const stateHash = hashGmailPendingState(state);
 
-  // Mirrors the Outlook slice: one Gmail row per user in the v1 UI even
-  // though the schema already supports multiple accounts.
-  const existing = await db.emailConnection.findFirst({
-    where: { userId: input.userId, provider: "GMAIL" },
-    orderBy: { createdAt: "asc" },
-  });
+  // Mirrors the Outlook slice: explicit reconnect targets one owned row;
+  // otherwise each Add-account flow receives an independent pending row.
+  const existing = input.connectionId
+    ? await db.emailConnection.findFirst({
+        where: { id: input.connectionId, userId: input.userId, provider: "GMAIL" },
+      })
+    : null;
+  if (input.connectionId && !existing) {
+    throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  }
   const pendingData = {
     pendingCipher: sealed.pendingCipher,
     pendingIv: sealed.pendingIv,
@@ -734,6 +797,19 @@ export async function handleGmailOAuthCallback(input: {
         scope: tokens.scope,
         clientId: pending.clientId,
       });
+      const duplicate = await db.emailConnection.findFirst({
+        where: {
+          userId: row.userId,
+          provider: "GMAIL",
+          accountEmail: profile.emailAddress,
+          id: { not: row.id },
+        },
+        select: { id: true },
+      });
+      if (duplicate) {
+        await db.emailConnection.deleteMany({ where: { id: row.id } });
+        return { connected: true };
+      }
       const now = new Date();
       // A different Google account on the reused row invalidates the old
       // account's cursor and scan cache. Clean it before the CAS commit so a
@@ -781,11 +857,7 @@ export async function handleGmailOAuthCallback(input: {
     }
   } finally {
     // A stale callback must not close the listener of a newer pending flow.
-    const current = await db.emailConnection.findFirst({
-      where: { id: row.id },
-      select: { pendingStateHash: true },
-    });
-    if (!current?.pendingStateHash) closeGmailCallbackListener();
+    await closeOAuthListenerIfNoPending(db, "GMAIL");
   }
 }
 
@@ -856,9 +928,9 @@ export async function disconnectEmailConnection(input: {
   await db.emailSyncState.deleteMany({
     where: { connectionId: input.connectionId },
   });
-  if (owned.provider === "OUTLOOK") closeOutlookCallbackListener();
+  if (owned.provider === "OUTLOOK") await closeOAuthListenerIfNoPending(db, "OUTLOOK");
   if (owned.provider === "GMAIL") {
-    closeGmailCallbackListener();
+    await closeOAuthListenerIfNoPending(db, "GMAIL");
     if (googleRevokeToken) {
       await revokeGoogleToken(googleRevokeToken);
     }
@@ -879,4 +951,113 @@ export async function triggerEmailSync(input: {
   });
   const state = await getEmailExtensionState(input.userId, db);
   return { summary, state };
+}
+
+async function folderListForConnection(input: {
+  connection: EmailConnectionRow;
+  db: Db;
+}): Promise<EmailFolderDescriptor[]> {
+  const connection = input.connection;
+  if (connection.status !== "CONNECTED") {
+    throw new EmailError(EMAIL_ERROR.NOT_CONNECTED);
+  }
+  try {
+    if (connection.provider === "OUTLOOK") {
+      const resolved = await resolveOutlookAccessTokenDetailed({ connection, db: input.db });
+      return await listOutlookFolders(resolved.accessToken);
+    }
+    if (connection.provider === "GMAIL") {
+      const resolved = await resolveGmailAccessTokenDetailed({ connection, db: input.db });
+      return await listGmailLabels(resolved.accessToken);
+    }
+    if (connection.provider === "NETEASE") {
+      const bundle = await loadCredential(connection);
+      if (!bundle || bundle.kind !== "NETEASE_AUTH_CODE") {
+        throw new EmailError(EMAIL_ERROR.SECRET_UNREADABLE);
+      }
+      return await listNeteaseFolders(bundle, connection.accountEmail);
+    }
+  } catch (error) {
+    if (isEmailError(error)) throw error;
+    throw new EmailError(EMAIL_ERROR.FOLDER_LIST_FAILED);
+  }
+  throw new EmailError(EMAIL_ERROR.PROVIDER_NOT_IMPLEMENTED);
+}
+
+/** List selectable folders/labels using provider-native read-only metadata APIs. */
+export async function listEmailConnectionFolders(input: {
+  userId: string;
+  connectionId: string;
+  db?: Db;
+}): Promise<EmailFolderDescriptor[]> {
+  const db = input.db ?? prisma;
+  const connection = await db.emailConnection.findFirst({
+    where: { id: input.connectionId, userId: input.userId },
+  });
+  if (!connection) throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  return folderListForConnection({ connection, db });
+}
+
+/**
+ * Persist a provider-validated selection. Validation is intentionally live:
+ * arbitrary IMAP paths or Gmail/Outlook IDs can never be written from client
+ * input alone. Removed folders keep historical scan rows for dedupe but their
+ * independent sync cursors are deleted immediately.
+ */
+export async function updateEmailFolderSelection(input: {
+  userId: string;
+  connectionId: string;
+  folderKeys: string[];
+  db?: Db;
+}): Promise<EmailExtensionState> {
+  const db = input.db ?? prisma;
+  const connection = await db.emailConnection.findFirst({
+    where: { id: input.connectionId, userId: input.userId },
+  });
+  if (!connection) throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  const available = await folderListForConnection({ connection, db });
+  const selected = canonicalizeEmailFolderSelection({
+    folderKeys: input.folderKeys,
+    available,
+  });
+  const updated = await db.emailConnection.updateMany({
+    where: { id: connection.id, userId: input.userId },
+    data: {
+      folderSelectionJson: JSON.stringify(selected),
+      revision: { increment: 1 },
+    },
+  });
+  if (updated.count !== 1) throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  await db.emailSyncState.deleteMany({
+    where: {
+      connectionId: connection.id,
+      folderKey: { notIn: selected },
+    },
+  });
+  return getEmailExtensionState(input.userId, db);
+}
+
+/** Controlled auto-refresh opt-in. Disabling clears the persisted due time. */
+export async function updateEmailAutoRefresh(input: {
+  userId: string;
+  connectionId: string;
+  enabled: boolean;
+  db?: Db;
+}): Promise<EmailExtensionState> {
+  const db = input.db ?? prisma;
+  if (typeof input.enabled !== "boolean") {
+    throw new EmailError(EMAIL_ERROR.AUTO_REFRESH_INVALID);
+  }
+  const updated = await db.emailConnection.updateMany({
+    where: { id: input.connectionId, userId: input.userId },
+    data: {
+      autoRefreshEnabled: input.enabled,
+      nextAutoRefreshAt: input.enabled
+        ? new Date(Date.now() + emailAutoRefreshDelayMs())
+        : null,
+      revision: { increment: 1 },
+    },
+  });
+  if (updated.count !== 1) throw new EmailError(EMAIL_ERROR.CONNECTION_NOT_FOUND);
+  return getEmailExtensionState(input.userId, db);
 }

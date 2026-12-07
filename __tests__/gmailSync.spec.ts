@@ -217,7 +217,7 @@ describe("Gmail sync integration", () => {
     expect(proposals[0].matchJson ?? "").not.toContain("unique-body-marker");
 
     const state = await prisma.emailSyncState.findUnique({
-      where: { connectionId: connection.id },
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey: "INBOX" } },
     });
     expect(JSON.parse(state?.cursorJson ?? "null")).toEqual({
       kind: "history",
@@ -326,7 +326,7 @@ describe("Gmail sync integration", () => {
     expect(extractMock).toHaveBeenCalledTimes(1);
     expect(await prisma.emailIntakeProposal.count()).toBe(1);
     const state = await prisma.emailSyncState.findUnique({
-      where: { connectionId: connection.id },
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey: "INBOX" } },
     });
     expect(JSON.parse(state?.cursorJson ?? "null")).toEqual({
       kind: "history",
@@ -523,9 +523,55 @@ describe("Gmail sync integration", () => {
     expect(reloaded?.encryptedCredential).toBe(connection.encryptedCredential);
     expect(reloaded?.lastError).toBeNull();
     const syncState = await prisma.emailSyncState.findUnique({
-      where: { connectionId: connection.id },
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey: "INBOX" } },
     });
     expect(syncState?.failureCount ?? 0).toBe(0);
     expect(syncState?.lastError ?? null).toBeNull();
+  });
+
+  it("syncs an explicitly selected Gmail label with its own cursor and folder metadata", async () => {
+    const userId = await seedAccount(prisma, `gmail-label-${randomUUID()}@x.com`);
+    const connection = await createConnection(userId);
+    await prisma.emailConnection.update({
+      where: { id: connection.id },
+      data: { folderSelectionJson: JSON.stringify(["Label_7"]), autoRefreshEnabled: true },
+    });
+    const calls = installApiFetch((url) => {
+      if (url.startsWith(PROFILE_URL)) {
+        return Response.json({ emailAddress: "seeker@gmail.com", historyId: "8000" });
+      }
+      if (url.startsWith(`${LIST_URL}?`)) {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get("labelIds")).toBe("Label_7");
+        return listResponse(["gm-label-1"]);
+      }
+      if (url.includes("/messages/gm-label-1")) {
+        const message = gmailMessage("gm-label-1");
+        message.labelIds = ["Label_7"];
+        return Response.json(message);
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    const summary = await syncEmailConnection({
+      userId,
+      connectionId: connection.id,
+      db: prisma,
+    });
+
+    expect(summary).toMatchObject({ fetched: 1, proposalsCreated: 1, errors: 0 });
+    expect(calls.length).toBeGreaterThan(0);
+    const scan = await prisma.emailMessageScan.findFirstOrThrow({
+      where: { connectionId: connection.id, providerMessageId: "gm-label-1" },
+    });
+    expect(scan.folderKey).toBe("Label_7");
+    const state = await prisma.emailSyncState.findUniqueOrThrow({
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey: "Label_7" } },
+    });
+    expect(JSON.parse(state.cursorJson ?? "null")).toEqual({ kind: "history", startHistoryId: "8000" });
+    expect(await prisma.emailSyncState.count({ where: { connectionId: connection.id } })).toBe(1);
+    const reloaded = await prisma.emailConnection.findUniqueOrThrow({ where: { id: connection.id } });
+    expect(reloaded.nextAutoRefreshAt).not.toBeNull();
+    expect(reloaded.nextAutoRefreshAt!.getTime()).toBeGreaterThan(Date.now() + 25 * 60_000);
   });
 });

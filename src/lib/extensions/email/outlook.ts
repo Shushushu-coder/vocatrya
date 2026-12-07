@@ -23,6 +23,7 @@ import {
   EMAIL_ERROR,
   EMAIL_SYNC_POLICY,
   EmailError,
+  type EmailFolderDescriptor,
   type NormalizedMailItem,
 } from "./types";
 
@@ -85,9 +86,26 @@ function graphUrl(path: string): URL {
   return new URL(`${GRAPH_ORIGIN}${path}`);
 }
 
-/** Initial 30-day window, with provider-side field trimming. */
-export function initialOutlookDeltaUrl(now = new Date()): string {
-  const url = graphUrl("/v1.0/me/mailFolders/inbox/messages/delta");
+const OUTLOOK_WELL_KNOWN_FOLDERS: Record<string, string> = {
+  INBOX: "inbox",
+  JUNKEMAIL: "junkemail",
+  DELETEDITEMS: "deleteditems",
+  ARCHIVE: "archive",
+};
+
+function outlookFolderPathSegment(folderKey: string): string {
+  const wellKnown = OUTLOOK_WELL_KNOWN_FOLDERS[folderKey.toUpperCase()];
+  return wellKnown ?? encodeURIComponent(folderKey);
+}
+
+/** Initial 30-day window for one validated folder, with provider-side field trimming. */
+export function initialOutlookDeltaUrl(
+  now = new Date(),
+  folderKey = "INBOX",
+): string {
+  const url = graphUrl(
+    `/v1.0/me/mailFolders/${outlookFolderPathSegment(folderKey)}/messages/delta`,
+  );
   const windowStart = new Date(
     now.getTime() - EMAIL_SYNC_POLICY.INITIAL_WINDOW_DAYS * 86_400_000,
   );
@@ -212,6 +230,7 @@ function stringValue(value: unknown): string | null {
 /** Normalize one Graph message; throws only for malformed message shape. */
 export function normalizeOutlookMessage(
   raw: Record<string, unknown>,
+  folderKey = "INBOX",
 ): NormalizedMailItem | null {
   const id = stringValue(raw.id);
   const receivedRaw = stringValue(raw.receivedDateTime);
@@ -245,7 +264,7 @@ export function normalizeOutlookMessage(
 
   return {
     providerMessageId: id,
-    folderKey: "INBOX",
+    folderKey,
     subject,
     fromAddress,
     fromDisplayName,
@@ -262,17 +281,19 @@ type DeltaPageOutcome = {
   cursor: OutlookCursor;
   truncated: boolean;
   invalidMessages: number;
+  processedRefs: number;
 };
 
 async function fetchDeltaPages(input: {
   accessToken: string;
   cursor: OutlookCursor | null;
+  folderKey: string;
   fetchFn: FetchLike;
   maxRefs: number;
 }): Promise<DeltaPageOutcome> {
   let url = input.cursor
     ? validateGraphDeltaLink(input.cursor.url)
-    : initialOutlookDeltaUrl();
+    : initialOutlookDeltaUrl(new Date(), input.folderKey);
   if (!url) throw new EmailError(EMAIL_ERROR.SYNC_CURSOR_EXPIRED);
 
   const items: NormalizedMailItem[] = [];
@@ -298,7 +319,7 @@ async function fetchDeltaPages(input: {
       const record = entry as Record<string, unknown>;
       if (record["@removed"] || record.isDeleted === true) continue;
       try {
-        const normalized = normalizeOutlookMessage(record);
+        const normalized = normalizeOutlookMessage(record, input.folderKey);
         if (normalized) {
           items.push(normalized);
         } else {
@@ -323,6 +344,7 @@ async function fetchDeltaPages(input: {
         cursor: { kind: "deltaLink", url: validDelta },
         truncated: false,
         invalidMessages,
+        processedRefs,
       };
     }
 
@@ -338,6 +360,7 @@ async function fetchDeltaPages(input: {
         cursor: { kind: "nextLink", url: validNext },
         truncated: true,
         invalidMessages,
+        processedRefs,
       };
     }
     url = validNext;
@@ -352,6 +375,7 @@ async function fetchDeltaPages(input: {
 export async function fetchOutlookMessages(input: {
   accessToken: string;
   cursor: OutlookCursor | null;
+  folderKey?: string;
   fetchFn?: FetchLike;
   maxRefs?: number;
 }): Promise<OutlookFetchResult> {
@@ -361,6 +385,7 @@ export async function fetchOutlookMessages(input: {
     const result = await fetchDeltaPages({
       accessToken: input.accessToken,
       cursor: input.cursor,
+      folderKey: input.folderKey ?? "INBOX",
       fetchFn,
       maxRefs,
     });
@@ -374,6 +399,7 @@ export async function fetchOutlookMessages(input: {
       const rebuilt = await fetchDeltaPages({
         accessToken: input.accessToken,
         cursor: null,
+        folderKey: input.folderKey ?? "INBOX",
         fetchFn,
         maxRefs,
       });
@@ -381,6 +407,99 @@ export async function fetchOutlookMessages(input: {
     }
     throw error;
   }
+}
+
+function validateGraphFolderCollectionLink(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (
+      url.origin !== GRAPH_ORIGIN ||
+      url.username ||
+      url.password ||
+      !url.pathname.toLowerCase().startsWith("/v1.0/me/mailfolders")
+    ) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function outlookFolderFlags(displayName: string): { isSpam: boolean; isTrash: boolean } {
+  const lower = displayName.toLowerCase();
+  return {
+    isSpam: /junk|spam|垃圾邮件/.test(lower),
+    isTrash: /deleted|trash|已删除|回收站/.test(lower),
+  };
+}
+
+/** List provider-controlled mail folders with GET-only calls (depth/cnt bounded). */
+export async function listOutlookFolders(
+  accessToken: string,
+  fetchFn: FetchLike = outlookGraphFetch,
+): Promise<EmailFolderDescriptor[]> {
+  const descriptors: EmailFolderDescriptor[] = [
+    {
+      key: "INBOX",
+      displayName: "Inbox",
+      selectable: true,
+      isSystem: true,
+      isSpam: false,
+      isTrash: false,
+    },
+  ];
+  const seen = new Set(["INBOX"]);
+  let count = 0;
+
+  const readPage = async (url: string) => {
+    const body = await graphGet(url, accessToken, fetchFn);
+    const value = Array.isArray(body.value) ? body.value : [];
+    const next = stringValue(body["@odata.nextLink"]);
+    return { value, next: next ? validateGraphFolderCollectionLink(next) : null };
+  };
+  const folderUrl = (path: string) => {
+    const url = graphUrl(path);
+    url.searchParams.set("$select", "id,displayName,parentFolderId");
+    url.searchParams.set("$top", "50");
+    return url.toString();
+  };
+
+  const visit = async (path: string, depth: number): Promise<void> => {
+    if (depth > 3 || count >= 100) return;
+    let url: string | null = folderUrl(path);
+    while (url && count < 100) {
+      const page = await readPage(url);
+      for (const entry of page.value) {
+        if (!entry || typeof entry !== "object" || count >= 100) continue;
+        const record = entry as Record<string, unknown>;
+        const id = stringValue(record.id);
+        const displayName = stringValue(record.displayName);
+        if (!id || !displayName || seen.has(id)) continue;
+        // The synthetic INBOX alias above is the stable selection key for the
+        // legacy default. Skip the provider's duplicate representation of it.
+        if (displayName.toLowerCase() === "inbox") continue;
+        seen.add(id);
+        count++;
+        const flags = outlookFolderFlags(displayName);
+        descriptors.push({
+          key: id,
+          displayName,
+          selectable: true,
+          isSystem: depth === 0,
+          ...flags,
+        });
+        await visit(
+          `/v1.0/me/mailFolders/${encodeURIComponent(id)}/childFolders`,
+          depth + 1,
+        );
+      }
+      url = page.next;
+    }
+  };
+
+  await visit("/v1.0/me/mailFolders", 0);
+  return descriptors;
 }
 
 /** Verify identity and mailbox access with a minimal /me read. */

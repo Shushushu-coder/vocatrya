@@ -15,16 +15,23 @@ import {
   startGmailConnect,
   startOutlookConnect,
   triggerEmailSync,
+  listEmailConnectionFolders,
+  updateEmailAutoRefresh,
+  updateEmailFolderSelection,
   type EmailExtensionState,
 } from "@/lib/extensions/email/service";
 import {
   confirmEmailIntakeProposal,
   dismissEmailIntakeProposal,
+  dismissEmailIntakeProposals,
   type ConfirmEmailIntakeInput,
   type ConfirmEmailIntakeResult,
 } from "@/lib/extensions/email/confirm";
 import { isEmailError } from "@/lib/extensions/email/types";
 import type { EmailSyncSummary } from "@/lib/extensions/email/sync";
+import type { EmailFolderDescriptor } from "@/lib/extensions/email/types";
+import type { EmailDiagnosticsExport } from "@/lib/extensions/email/diagnostics";
+import { exportEmailDiagnostics } from "@/lib/extensions/email/diagnostics";
 
 type ActionResult<T> =
   | { success: true; data: T }
@@ -73,12 +80,20 @@ export async function connectNeteaseAction(input: {
  * is returned; PKCE verifier/state remain sealed server-side in the pending
  * connection row.
  */
-export async function startOutlookConnectAction(): Promise<
+export async function startOutlookConnectAction(input?: {
+  connectionId?: string | null;
+}): Promise<
   ActionResult<{ authorizationUrl: string }>
 > {
   try {
     const user = await requireUser();
-    return { success: true, data: await startOutlookConnect({ userId: user.id }) };
+    return {
+      success: true,
+      data: await startOutlookConnect({
+        userId: user.id,
+        connectionId: input?.connectionId ?? null,
+      }),
+    };
   } catch (error) {
     return fail(error, "Failed to start Microsoft sign-in");
   }
@@ -89,12 +104,20 @@ export async function startOutlookConnectAction(): Promise<
  * URL is returned; PKCE verifier/state remain sealed server-side in the
  * pending connection row.
  */
-export async function startGmailConnectAction(): Promise<
+export async function startGmailConnectAction(input?: {
+  connectionId?: string | null;
+}): Promise<
   ActionResult<{ authorizationUrl: string }>
 > {
   try {
     const user = await requireUser();
-    return { success: true, data: await startGmailConnect({ userId: user.id }) };
+    return {
+      success: true,
+      data: await startGmailConnect({
+        userId: user.id,
+        connectionId: input?.connectionId ?? null,
+      }),
+    };
   } catch (error) {
     return fail(error, "Failed to start Google sign-in");
   }
@@ -169,5 +192,94 @@ export async function dismissEmailIntakeProposalAction(input: {
     };
   } catch (error) {
     return fail(error, "Failed to dismiss the proposal");
+  }
+}
+
+export async function listEmailConnectionFoldersAction(input: {
+  connectionId: string;
+}): Promise<ActionResult<EmailFolderDescriptor[]>> {
+  try {
+    const user = await requireUser();
+    return {
+      success: true,
+      data: await listEmailConnectionFolders({
+        userId: user.id,
+        connectionId: input.connectionId,
+      }),
+    };
+  } catch (error) {
+    return fail(error, "Failed to list mailbox folders");
+  }
+}
+
+export async function updateEmailFolderSelectionAction(input: {
+  connectionId: string;
+  folderKeys: string[];
+}): Promise<ActionResult<EmailExtensionState>> {
+  try {
+    const user = await requireUser();
+    return {
+      success: true,
+      data: await updateEmailFolderSelection({
+        userId: user.id,
+        connectionId: input.connectionId,
+        folderKeys: input.folderKeys,
+      }),
+    };
+  } catch (error) {
+    return fail(error, "Failed to save folder selection");
+  }
+}
+
+export async function updateEmailAutoRefreshAction(input: {
+  connectionId: string;
+  enabled: boolean;
+}): Promise<ActionResult<EmailExtensionState>> {
+  try {
+    const user = await requireUser();
+    return {
+      success: true,
+      data: await updateEmailAutoRefresh({
+        userId: user.id,
+        connectionId: input.connectionId,
+        enabled: input.enabled,
+      }),
+    };
+  } catch (error) {
+    return fail(error, "Failed to update automatic refresh");
+  }
+}
+
+export async function exportEmailDiagnosticsAction(input?: {
+  connectionId?: string | null;
+}): Promise<ActionResult<EmailDiagnosticsExport>> {
+  try {
+    const user = await requireUser();
+    return {
+      success: true,
+      data: await exportEmailDiagnostics({
+        userId: user.id,
+        connectionId: input?.connectionId ?? null,
+      }),
+    };
+  } catch (error) {
+    return fail(error, "Failed to export email diagnostics");
+  }
+}
+
+export async function dismissEmailIntakeProposalsAction(input: {
+  proposalIds: string[];
+}): Promise<ActionResult<{ dismissedCount: number }>> {
+  try {
+    const user = await requireUser();
+    return {
+      success: true,
+      data: await dismissEmailIntakeProposals({
+        userId: user.id,
+        proposalIds: input.proposalIds,
+      }),
+    };
+  } catch (error) {
+    return fail(error, "Failed to dismiss proposals");
   }
 }

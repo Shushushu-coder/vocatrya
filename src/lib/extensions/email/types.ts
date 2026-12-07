@@ -79,6 +79,9 @@ export const EMAIL_ERROR = {
   OAUTH_STATE_MISMATCH: "EMAIL_OAUTH_STATE_MISMATCH",
   OAUTH_FLOW_EXPIRED: "EMAIL_OAUTH_FLOW_EXPIRED",
   OAUTH_SCOPE_MISSING: "EMAIL_OAUTH_SCOPE_MISSING",
+  FOLDER_LIST_FAILED: "EMAIL_FOLDER_LIST_FAILED",
+  FOLDER_SELECTION_INVALID: "EMAIL_FOLDER_SELECTION_INVALID",
+  AUTO_REFRESH_INVALID: "EMAIL_AUTO_REFRESH_INVALID",
 } as const;
 export type EmailErrorCode = (typeof EMAIL_ERROR)[keyof typeof EMAIL_ERROR];
 
@@ -103,6 +106,96 @@ export const EMAIL_SYNC_POLICY = {
   MAX_MESSAGES_PER_ROUND: 500,
   MAX_BODY_CHARS_FOR_MODEL: 8000,
 } as const;
+
+/** S4 controlled folder/label selection guardrails. */
+export const EMAIL_FOLDER_POLICY = {
+  DEFAULT_FOLDER: "INBOX",
+  MAX_SELECTED_FOLDERS: 10,
+  MAX_FOLDER_KEY_CHARS: 512,
+} as const;
+
+/** User-visible, provider-validated folder/label option. */
+export type EmailFolderDescriptor = {
+  /** Opaque provider-scoped sync key; never a credential or URL. */
+  key: string;
+  displayName: string;
+  selectable: boolean;
+  isSystem: boolean;
+  isSpam: boolean;
+  isTrash: boolean;
+};
+
+/** S4 automatic refresh policy: opt-in only, in-process while the app runs. */
+export const EMAIL_AUTO_REFRESH_POLICY = {
+  MIN_DELAY_MS: 30 * 60_000,
+  MAX_DELAY_MS: 60 * 60_000,
+  TICK_MS: 60_000,
+} as const;
+
+export function parseEmailFolderSelection(raw: string | null | undefined): string[] {
+  if (!raw) return [EMAIL_FOLDER_POLICY.DEFAULT_FOLDER];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [EMAIL_FOLDER_POLICY.DEFAULT_FOLDER];
+    const values = parsed.filter(
+      (value): value is string =>
+        typeof value === "string" &&
+        value.trim() !== "" &&
+        value.length <= EMAIL_FOLDER_POLICY.MAX_FOLDER_KEY_CHARS,
+    );
+    const unique = [...new Set(values)];
+    return unique.length > 0 ? unique : [EMAIL_FOLDER_POLICY.DEFAULT_FOLDER];
+  } catch {
+    return [EMAIL_FOLDER_POLICY.DEFAULT_FOLDER];
+  }
+}
+
+export function canonicalizeEmailFolderSelection(input: {
+  folderKeys: string[];
+  available: EmailFolderDescriptor[];
+}): string[] {
+  if (!Array.isArray(input.folderKeys)) {
+    throw new EmailError(EMAIL_ERROR.FOLDER_SELECTION_INVALID);
+  }
+  const available = new Map(
+    input.available
+      .filter((folder) => folder.selectable)
+      .map((folder) => [folder.key, folder] as const),
+  );
+  const unique: string[] = [];
+  for (const raw of input.folderKeys) {
+    if (typeof raw !== "string") {
+      throw new EmailError(EMAIL_ERROR.FOLDER_SELECTION_INVALID);
+    }
+    const key = raw.trim();
+    if (
+      key === "" ||
+      key.length > EMAIL_FOLDER_POLICY.MAX_FOLDER_KEY_CHARS ||
+      !available.has(key)
+    ) {
+      // Fail closed rather than silently dropping a client-supplied path:
+      // folder selection is controlled and provider-validated, never arbitrary.
+      throw new EmailError(EMAIL_ERROR.FOLDER_SELECTION_INVALID);
+    }
+    if (!unique.includes(key)) unique.push(key);
+  }
+  if (
+    unique.length === 0 ||
+    unique.length > EMAIL_FOLDER_POLICY.MAX_SELECTED_FOLDERS
+  ) {
+    throw new EmailError(EMAIL_ERROR.FOLDER_SELECTION_INVALID);
+  }
+  return unique;
+}
+
+/** Random full-jitter delay inside the frozen 30–60 minute window. */
+export function emailAutoRefreshDelayMs(random = Math.random): number {
+  const span =
+    EMAIL_AUTO_REFRESH_POLICY.MAX_DELAY_MS - EMAIL_AUTO_REFRESH_POLICY.MIN_DELAY_MS;
+  return (
+    EMAIL_AUTO_REFRESH_POLICY.MIN_DELAY_MS + Math.floor(random() * (span + 1))
+  );
+}
 
 /**
  * Provider-neutral normalized mail item. This is the ONLY representation the
