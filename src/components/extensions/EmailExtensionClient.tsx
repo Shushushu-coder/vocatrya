@@ -1,17 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ExternalLink, Loader2, RefreshCw, Unplug } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ChevronDown, ExternalLink, Loader2, RefreshCw, Unplug } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n";
-import { emailCopy, type EmailCopyKey } from "@/lib/extensions/email/copy";
+import { emailCopy } from "@/lib/extensions/email/copy";
 import type { EmailExtensionState } from "@/lib/extensions/email/service";
 import type { ProposalListItem } from "@/lib/extensions/email/proposal";
+import { EMAIL_ERROR } from "@/lib/extensions/email/types";
 import {
   confirmEmailIntakeProposalAction,
   connectNeteaseAction,
@@ -25,7 +26,7 @@ import {
 
 type Copy = Record<string, string>;
 
-function errorKey(code: string | undefined, t: Copy, provider?: string): string {
+function errorKey(code: string | null | undefined, t: Copy, provider?: string): string {
   if (!code) return t["error.generic"];
   // Provider-specific overrides (error.gmail.* / error.outlook.*) win over the
   // shared copy so e.g. a reauth hint names the right provider.
@@ -43,7 +44,11 @@ export function EmailExtensionClient() {
   const [state, setState] = useState<EmailExtensionState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [scanFeedback, setScanFeedback] = useState<{ message: string; error: boolean; inline: boolean } | null>(null);
+  const [addMailboxOpen, setAddMailboxOpen] = useState<boolean | null>(null);
+  const [neteaseError, setNeteaseError] = useState<string | null>(null);
+  const [verifiedNeteaseId, setVerifiedNeteaseId] = useState<string | null>(null);
+  const verificationFeedbackRef = useRef<HTMLDivElement>(null);
   const [outlookAuthUrl, setOutlookAuthUrl] = useState<string | null>(null);
   const [gmailAuthUrl, setGmailAuthUrl] = useState<string | null>(null);
   const [email, setEmail] = useState("");
@@ -84,15 +89,32 @@ export function EmailExtensionClient() {
     };
   }, [refresh, oauthConnecting]);
 
+  useEffect(() => {
+    if (verifiedNeteaseId) verificationFeedbackRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [verifiedNeteaseId]);
+
   const connect = async () => {
     setBusy("connect");
     setActionError(null);
+    setScanFeedback(null);
+    setNeteaseError(null);
+    setVerifiedNeteaseId(null);
+    setAddMailboxOpen(true);
+    const accountEmail = email.trim().toLowerCase();
     try {
-      const result = await connectNeteaseAction({ accountEmail: email, authCode });
+      const result = await connectNeteaseAction({ accountEmail, authCode });
       if (result.success) {
         setState(result.data);
         setAuthCode("");
-      } else setActionError(errorKey(result.code, t));
+        const verified = result.data.connections.find((connection) =>
+          connection.provider === "NETEASE" && connection.accountEmail === accountEmail && connection.status === "CONNECTED",
+        );
+        setVerifiedNeteaseId(verified?.id ?? null);
+      } else {
+        setNeteaseError(result.code ?? "unknown");
+      }
+    } catch {
+      setNeteaseError("unknown");
     } finally {
       setBusy(null);
     }
@@ -101,7 +123,7 @@ export function EmailExtensionClient() {
   const connectOutlook = async () => {
     setBusy("outlook-connect");
     setActionError(null);
-    setSyncNotice(null);
+    setScanFeedback(null);
     try {
       const result = await startOutlookConnectAction();
       if (!result.success) {
@@ -111,6 +133,7 @@ export function EmailExtensionClient() {
       // Keep a clickable fallback: browsers may block a popup opened after
       // the async server-action round trip.
       setOutlookAuthUrl(result.data.authorizationUrl);
+      setAddMailboxOpen(true);
       await refresh();
       window.open(result.data.authorizationUrl, "_blank", "noopener,noreferrer");
     } finally {
@@ -121,7 +144,7 @@ export function EmailExtensionClient() {
   const connectGmail = async () => {
     setBusy("gmail-connect");
     setActionError(null);
-    setSyncNotice(null);
+    setScanFeedback(null);
     try {
       const result = await startGmailConnectAction();
       if (!result.success) {
@@ -129,6 +152,7 @@ export function EmailExtensionClient() {
         return;
       }
       setGmailAuthUrl(result.data.authorizationUrl);
+      setAddMailboxOpen(true);
       await refresh();
       window.open(result.data.authorizationUrl, "_blank", "noopener,noreferrer");
     } finally {
@@ -143,6 +167,10 @@ export function EmailExtensionClient() {
       const result = await disconnectEmailConnectionAction({ connectionId });
       if (result.success) {
         setState(result.data);
+        if (connectionId === verifiedNeteaseId) {
+          setVerifiedNeteaseId(null);
+          setScanFeedback(null);
+        }
         if (provider === "OUTLOOK") setOutlookAuthUrl(null);
         if (provider === "GMAIL") setGmailAuthUrl(null);
       } else setActionError(errorKey(result.code, t, provider));
@@ -151,19 +179,25 @@ export function EmailExtensionClient() {
     }
   };
 
-  const sync = async (connectionId: string, provider: string) => {
+  const sync = async (connectionId: string, provider: string, inline = false) => {
     setBusy(`sync:${connectionId}`);
     setActionError(null);
-    setSyncNotice(null);
+    setScanFeedback(null);
     try {
       const result = await syncEmailConnectionAction({ connectionId });
       if (result.success) {
         setState(result.data.state);
         const s = result.data.summary;
-        setSyncNotice(
-          `${t["sync.summary"]}: ${s.fetched} ${t["sync.fetched"]}, ${s.proposalsCreated} ${t["sync.proposals"]}, ${s.skippedNoise} ${t["sync.skipped"]}, ${s.errors} ${t["sync.errors"]}${s.aiUnavailable ? " — " + t["sync.aiUnavailable"] : ""}`,
-        );
-      } else setActionError(errorKey(result.code, t, provider));
+        setScanFeedback({
+          message: `${t["sync.summary"]}: ${s.fetched} ${t["sync.fetched"]}, ${s.proposalsCreated} ${t["sync.proposals"]}, ${s.skippedNoise} ${t["sync.skipped"]}, ${s.errors} ${t["sync.errors"]}${s.aiUnavailable ? " — " + t["sync.aiUnavailable"] : ""}`,
+          error: false,
+          inline,
+        });
+      } else {
+        setScanFeedback({ message: errorKey(result.code, t, provider), error: true, inline });
+      }
+    } catch {
+      setScanFeedback({ message: t["error.generic"], error: true, inline });
     } finally {
       setBusy(null);
     }
@@ -202,6 +236,15 @@ export function EmailExtensionClient() {
   const proposals = state?.pendingProposals ?? [];
   const outlookConfigured = state?.capabilities.outlook === true;
   const gmailConfigured = state?.capabilities.gmail === true;
+  const showAddMailbox = addMailboxOpen ?? (state !== null && (connections.length === 0 || oauthConnecting));
+  const verifiedNetease = connections.find((connection) => connection.id === verifiedNeteaseId);
+  const emailError = neteaseError === EMAIL_ERROR.AUTH_INVALID || neteaseError === EMAIL_ERROR.UNSUPPORTED_MAILBOX;
+  const authCodeError = neteaseError === EMAIL_ERROR.AUTH_CODE_INVALID;
+  const scanMessage = scanFeedback && (
+    <p role={scanFeedback.error ? "alert" : "status"} className={scanFeedback.error ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+      {scanFeedback.message}
+    </p>
+  );
 
   return (
     <div className="space-y-6">
@@ -222,241 +265,295 @@ export function EmailExtensionClient() {
           {actionError}
         </p>
       ) : null}
-      {syncNotice ? (
-        <p className="rounded-md border px-3 py-2 text-sm text-muted-foreground">{syncNotice}</p>
-      ) : null}
+      {scanFeedback?.inline === false ? scanMessage : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t["connect.title"]}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-sm text-muted-foreground">{t["connect.subtitle"]}</p>
-          <div className="space-y-1.5">
-            <Label htmlFor="email-address">{t["connect.email"]}</Label>
-            <Input
-              id="email-address"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder={t["connect.emailPlaceholder"]}
-              autoComplete="off"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label htmlFor="email-auth-code">{t["connect.authCode"]}</Label>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                <a
-                  href="https://mail.163.com/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-primary hover:underline"
-                >
-                  {t["connect.open163"]}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-                <a
-                  href="https://mail.126.com/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-primary hover:underline"
-                >
-                  {t["connect.open126"]}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-                <a
-                  href="https://www.yeah.net/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-primary hover:underline"
-                >
-                  {t["connect.openYeah"]}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-                <a
-                  href="https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
-                >
-                  {t["connect.authCodeHelp"]}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              </div>
-            </div>
-            <Input
-              id="email-auth-code"
-              type="password"
-              value={authCode}
-              onChange={(event) => setAuthCode(event.target.value)}
-              placeholder={t["connect.authCodePlaceholder"]}
-              autoComplete="off"
-            />
-            <p className="text-xs text-muted-foreground">{t["connect.authCodeGuide"]}</p>
-          </div>
+      {connections.length > 0 && (
+        <section aria-labelledby="email-connections-heading" className="space-y-3">
+          <h2 id="email-connections-heading" className="text-base font-semibold">{t["connections.title"]}</h2>
+          {connections.map((connection) => (
+            <Card key={connection.id}>
+              <CardHeader className="flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-base">
+                  {connection.accountEmail.startsWith("pending:")
+                    ? connection.provider === "GMAIL"
+                      ? t["gmail.pendingAccount"]
+                      : t["outlook.pendingAccount"]
+                    : connection.accountEmail}
+                </CardTitle>
+                <Badge variant={connection.status === "CONNECTED" ? "default" : "secondary"}>
+                  {t[`status.${connection.status === "REAUTH_REQUIRED" ? "reauth_required" : connection.status.toLowerCase()}`] ??
+                    connection.status}
+                </Badge>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="text-sm text-muted-foreground">
+                  {t["status.lastSync"]}:{" "}
+                  {connection.lastSyncAt ? formatDateTime(connection.lastSyncAt) : "—"}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {t["status.lastVerified"]}:{" "}
+                  {connection.lastVerifiedAt ? formatDateTime(connection.lastVerifiedAt) : "—"}
+                </div>
+                {connection.lastError ? (
+                  <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    {errorKey(connection.lastError, t, connection.provider)}
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap gap-2">
+                  {connection.provider === "OUTLOOK" ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void connectOutlook()}
+                      disabled={busy !== null || !outlookConfigured}
+                    >
+                      {busy === "outlook-connect" ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : null}
+                      {connection.status === "REAUTH_REQUIRED"
+                        ? t["connection.reauth"]
+                        : t["connection.reconnect"]}
+                    </Button>
+                  ) : null}
+                  {connection.provider === "GMAIL" ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void connectGmail()}
+                      disabled={busy !== null || !gmailConfigured}
+                    >
+                      {busy === "gmail-connect" ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : null}
+                      {connection.status === "REAUTH_REQUIRED"
+                        ? t["connection.reauth"]
+                        : t["connection.reconnect"]}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void sync(connection.id, connection.provider)}
+                    disabled={busy !== null || connection.status !== "CONNECTED"}
+                  >
+                    {busy === `sync:${connection.id}` ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="mr-2 h-4 w-4" />
+                    )}
+                    {busy === `sync:${connection.id}` ? t["connection.syncing"] : t["connection.sync"]}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void disconnect(connection.id, connection.provider)}
+                    disabled={busy !== null}
+                  >
+                    <Unplug className="mr-2 h-4 w-4" />
+                    {t["connection.disconnect"]}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">{t["connection.disconnectHint"]}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </section>
+      )}
+
+      <section aria-labelledby="add-mailbox-label" className="space-y-3">
+        <h2 aria-labelledby="add-mailbox-label">
           <Button
-            onClick={() => void connect()}
-            disabled={busy !== null || email.trim() === "" || authCode.trim() === ""}
+            variant="outline"
+            className="h-auto min-h-10 w-full justify-between whitespace-normal text-left text-base font-semibold"
+            aria-expanded={showAddMailbox}
+            aria-controls="add-mailbox-content"
+            onClick={() => setAddMailboxOpen(!showAddMailbox)}
+            disabled={busy === "connect"}
           >
-            {busy === "connect" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-            {t["connect.submit"]}
+            <span id="add-mailbox-label">{t["connect.addMailbox"]}</span>
+            <ChevronDown aria-hidden className={showAddMailbox ? "h-4 w-4 rotate-180" : "h-4 w-4"} />
           </Button>
-          <p className="text-xs text-muted-foreground">{t["connect.hint"]}</p>
-          <p className="text-xs text-muted-foreground">{t["connect.outlookGmail"]}</p>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t["outlook.title"]}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-sm text-muted-foreground">{t["outlook.subtitle"]}</p>
-          <div className="flex flex-wrap gap-2">
-            {outlookAuthUrl ? (
-              <Button asChild variant="outline">
-                <a href={outlookAuthUrl} target="_blank" rel="noopener noreferrer">
-                  {t["outlook.openAuthorize"]}
-                </a>
-              </Button>
-            ) : null}
-            <Button
-              onClick={() => void connectOutlook()}
-              disabled={busy !== null || !outlookConfigured}
-            >
-              {busy === "outlook-connect" ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : null}
-              {outlookConnecting ? t["outlook.connecting"] : t["outlook.connect"]}
-            </Button>
-          </div>
-          {!outlookConfigured && state ? (
-            <p className="text-xs text-muted-foreground">{t["outlook.unavailable"]}</p>
-          ) : (
-            <p className="text-xs text-muted-foreground">{t["outlook.hint"]}</p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t["gmail.title"]}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-sm text-muted-foreground">{t["gmail.subtitle"]}</p>
-          <div className="flex flex-wrap gap-2">
-            {gmailAuthUrl ? (
-              <Button asChild variant="outline">
-                <a href={gmailAuthUrl} target="_blank" rel="noopener noreferrer">
-                  {t["gmail.openAuthorize"]}
-                </a>
-              </Button>
-            ) : null}
-            <Button
-              onClick={() => void connectGmail()}
-              disabled={busy !== null || !gmailConfigured}
-            >
-              {busy === "gmail-connect" ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : null}
-              {gmailConnecting ? t["gmail.connecting"] : t["gmail.connect"]}
-            </Button>
-          </div>
-          {!gmailConfigured && state ? (
-            <p className="text-xs text-muted-foreground">{t["gmail.unavailable"]}</p>
-          ) : (
-            <p className="text-xs text-muted-foreground">{t["gmail.hint"]}</p>
-          )}
-        </CardContent>
-      </Card>
-
-      {connections.map((connection) => (
-        <Card key={connection.id}>
-          <CardHeader className="flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-base">
-              {connection.accountEmail.startsWith("pending:")
-                ? connection.provider === "GMAIL"
-                  ? t["gmail.pendingAccount"]
-                  : t["outlook.pendingAccount"]
-                : connection.accountEmail}
-            </CardTitle>
-            <Badge variant={connection.status === "CONNECTED" ? "default" : "secondary"}>
-              {t[`status.${connection.status === "REAUTH_REQUIRED" ? "reauth_required" : connection.status.toLowerCase()}`] ??
-                connection.status}
-            </Badge>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="text-sm text-muted-foreground">
-              {t["status.lastSync"]}:{" "}
-              {connection.lastSyncAt ? formatDateTime(connection.lastSyncAt) : "—"}
-            </div>
-            <div className="text-xs text-muted-foreground">
-              {t["status.lastVerified"]}:{" "}
-              {connection.lastVerifiedAt ? formatDateTime(connection.lastVerifiedAt) : "—"}
-            </div>
-            {connection.lastError ? (
-              <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {errorKey(connection.lastError, t, connection.provider)}
-              </p>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              {connection.provider === "OUTLOOK" ? (
+        </h2>
+        <div id="add-mailbox-content" hidden={!showAddMailbox} className="space-y-3">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">{t["connect.title"]}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted-foreground">{t["connect.subtitle"]}</p>
+              <div className="space-y-1.5">
+                <Label htmlFor="email-address">{t["connect.email"]}</Label>
+                <Input
+                  id="email-address"
+                  type="email"
+                  value={email}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setNeteaseError(null);
+                  }}
+                  placeholder={t["connect.emailPlaceholder"]}
+                  autoComplete="off"
+                  disabled={busy === "connect"}
+                  aria-invalid={emailError || undefined}
+                  aria-describedby={emailError ? "email-address-error" : undefined}
+                />
+                {emailError && <p id="email-address-error" role="alert" className="text-sm text-destructive">{errorKey(neteaseError, t)}</p>}
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="email-auth-code">{t["connect.authCode"]}</Label>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    <a
+                      href="https://mail.163.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      {t["connect.open163"]}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href="https://mail.126.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      {t["connect.open126"]}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href="https://www.yeah.net/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      {t["connect.openYeah"]}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href="https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      {t["connect.authCodeHelp"]}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+                <Input
+                  id="email-auth-code"
+                  type="password"
+                  value={authCode}
+                  onChange={(event) => {
+                    setAuthCode(event.target.value);
+                    if (!emailError) setNeteaseError(null);
+                  }}
+                  placeholder={t["connect.authCodePlaceholder"]}
+                  autoComplete="off"
+                  disabled={busy === "connect"}
+                  aria-invalid={authCodeError || undefined}
+                  aria-describedby={authCodeError ? "email-auth-code-error email-auth-code-guide" : "email-auth-code-guide"}
+                />
+                {authCodeError && <p id="email-auth-code-error" role="alert" className="text-sm text-destructive">{errorKey(neteaseError, t)}</p>}
+                <p id="email-auth-code-guide" className="text-xs text-muted-foreground">{t["connect.authCodeGuide"]}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <Button
-                  variant="outline"
-                  size="sm"
+                  onClick={() => void connect()}
+                  disabled={busy !== null || email.trim() === "" || authCode.trim() === ""}
+                >
+                  {busy === "connect" ? <Loader2 aria-hidden className="mr-2 h-4 w-4 animate-spin" /> : null}
+                  {t[busy === "connect" ? "connect.verifying" : "connect.submit"]}
+                </Button>
+                {verifiedNetease && (
+                  <div ref={verificationFeedbackRef} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 scroll-m-4">
+                    <p role="status" className="flex min-w-0 items-center gap-2 text-sm font-medium text-success">
+                      <CheckCircle2 aria-hidden className="h-4 w-4 shrink-0" />
+                      <span className="break-all">{t["connect.verified"].replace("{email}", () => verifiedNetease.accountEmail)}</span>
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void sync(verifiedNetease.id, verifiedNetease.provider, true)}
+                      disabled={busy !== null || verifiedNetease.status !== "CONNECTED"}
+                    >
+                      {t[busy === `sync:${verifiedNetease.id}` ? "connection.syncing" : "connection.sync"]}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              {neteaseError && !emailError && !authCodeError && <p role="alert" className="text-sm text-destructive">{errorKey(neteaseError, t)}</p>}
+              {scanFeedback?.inline ? scanMessage : null}
+              <p className="text-xs text-muted-foreground">{t["connect.hint"]}</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">{t["outlook.title"]}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted-foreground">{t["outlook.subtitle"]}</p>
+              <div className="flex flex-wrap gap-2">
+                {outlookAuthUrl ? (
+                  <Button asChild variant="outline">
+                    <a href={outlookAuthUrl} target="_blank" rel="noopener noreferrer">
+                      {t["outlook.openAuthorize"]}
+                    </a>
+                  </Button>
+                ) : null}
+                <Button
                   onClick={() => void connectOutlook()}
                   disabled={busy !== null || !outlookConfigured}
                 >
                   {busy === "outlook-connect" ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   ) : null}
-                  {connection.status === "REAUTH_REQUIRED"
-                    ? t["connection.reauth"]
-                    : t["connection.reconnect"]}
+                  {outlookConnecting ? t["outlook.connecting"] : t["outlook.connect"]}
                 </Button>
-              ) : null}
-              {connection.provider === "GMAIL" ? (
+              </div>
+              {!outlookConfigured && state ? (
+                <p className="text-xs text-muted-foreground">{t["outlook.unavailable"]}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">{t["outlook.hint"]}</p>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">{t["gmail.title"]}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted-foreground">{t["gmail.subtitle"]}</p>
+              <div className="flex flex-wrap gap-2">
+                {gmailAuthUrl ? (
+                  <Button asChild variant="outline">
+                    <a href={gmailAuthUrl} target="_blank" rel="noopener noreferrer">
+                      {t["gmail.openAuthorize"]}
+                    </a>
+                  </Button>
+                ) : null}
                 <Button
-                  variant="outline"
-                  size="sm"
                   onClick={() => void connectGmail()}
                   disabled={busy !== null || !gmailConfigured}
                 >
                   {busy === "gmail-connect" ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   ) : null}
-                  {connection.status === "REAUTH_REQUIRED"
-                    ? t["connection.reauth"]
-                    : t["connection.reconnect"]}
+                  {gmailConnecting ? t["gmail.connecting"] : t["gmail.connect"]}
                 </Button>
-              ) : null}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void sync(connection.id, connection.provider)}
-                disabled={busy !== null || connection.status !== "CONNECTED"}
-              >
-                {busy === `sync:${connection.id}` ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="mr-2 h-4 w-4" />
-                )}
-                {busy === `sync:${connection.id}` ? t["connection.syncing"] : t["connection.sync"]}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void disconnect(connection.id, connection.provider)}
-                disabled={busy !== null}
-              >
-                <Unplug className="mr-2 h-4 w-4" />
-                {t["connection.disconnect"]}
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">{t["connection.disconnectHint"]}</p>
-          </CardContent>
-        </Card>
-      ))}
+              </div>
+              {!gmailConfigured && state ? (
+                <p className="text-xs text-muted-foreground">{t["gmail.unavailable"]}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">{t["gmail.hint"]}</p>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </section>
 
       <div className="space-y-3">
         <h2 className="text-base font-semibold">{t["proposals.title"]}</h2>
