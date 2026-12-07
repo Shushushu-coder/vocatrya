@@ -62,6 +62,10 @@ it("rolls back profile, catalog, material, evidence and variant on a real midway
 it("creates canonical facts, original expressions and evidence links atomically as DRAFT, preserving existing profile", async () => {
   await db.candidateProfile.create({ data: { userId, phone: "13800000000" } });
   const request = await input();
+  for (const phone of ["138 0000-0000", "+86 (138) 0000-0000", "００８６ １３８ ００００ ００００"]) {
+    const parsed = { ...request.parsed, profile: { ...request.parsed.profile, phone } };
+    expect((await inspectResumeImport(db, userId, parsed)).conflicts, phone).toEqual([]);
+  }
   expect((await inspectResumeImport(db, userId, request.parsed)).conflicts).toEqual(["phone"]);
   const variant = await persistResumeImport(db, userId, request, env);
   const version = await new ResumeVariantService(db, userId, env).getVersion(variant.currentVersionId!);

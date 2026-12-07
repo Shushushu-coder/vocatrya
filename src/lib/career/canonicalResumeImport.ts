@@ -60,9 +60,22 @@ async function existingMaterial(db: ImportDb, userId: string, item: ResumeImport
   });
 }
 
+function comparableImportPhone(value: string) {
+  const compact = value.normalize("NFKC").replace(/[\s().\-\u2010-\u2013]/g, "");
+  // Only fold the China country code for mainland mobile numbers.
+  return compact.replace(/^(?:\+86|0086)(1[3-9]\d{9})$/, "$1");
+}
+
 export async function inspectResumeImport(db: ImportDb, userId: string, parsed: ParsedResumeImport) {
   const existing = await db.candidateProfile.findUnique({ where: { userId } });
-  const conflicts = importProfileFields.filter((field) => existing?.[field] && parsed.profile[field] && existing[field] !== parsed.profile[field]);
+  const conflicts = importProfileFields.filter((field) => {
+    const saved = existing?.[field];
+    const incoming = parsed.profile[field];
+    if (!saved || !incoming) return false;
+    return field === "phone"
+      ? comparableImportPhone(saved) !== comparableImportPhone(incoming)
+      : saved !== incoming;
+  });
   let reused = 0;
   for (const section of parsed.sections) for (const item of section.items) {
     if (await existingMaterial(db, userId, item)) reused++;
