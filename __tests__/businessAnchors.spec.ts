@@ -71,6 +71,10 @@ describe("businessAnchors.server L3 verification", () => {
         companyId: company.id,
         title: "Staff Platform Engineer",
         status: "ACTIVE",
+        locationText: "Shanghai",
+        salaryText: "45k-60k",
+        deadlineOn: "2026-12-01",
+        deadline: new Date("2026-12-01T18:00:00.000Z"),
       },
     });
     const jdv1 = await db.jobDescriptionVersion.create({
@@ -164,6 +168,10 @@ describe("businessAnchors.server L3 verification", () => {
       title: "Staff Platform Engineer",
       company: "Apex Cloud",
       status: "ACTIVE",
+      location: "Shanghai",
+      salaryRange: "45k-60k",
+      deadlineOn: "2026-12-01",
+      dueDate: "2026-12-01T18:00:00.000Z",
       jdVersionNumber: 1,
       latestJdVersionNumber: 2,
       hasDescription: true,

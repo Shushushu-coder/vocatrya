@@ -128,6 +128,14 @@ import {
 } from "@/lib/agent/businessP1P2";
 import { log } from "@/lib/telemetry";
 import { agentTurnCorrelationFields } from "@/lib/agent/errors";
+import {
+  previewInterviewWrite,
+  previewTaskWrite,
+  previewUpdateApplicationProfileWrite,
+  previewUpdateApplicationStatusWrite,
+  previewUpdateJobWrite,
+} from "@/lib/agent/writeDiffPreview.server";
+import type { AgentWriteDiffPreview } from "@/lib/agent/writeDiffs";
 
 export const NATIVE_BUSINESS_MCP_SERVER_KEY = "vocatrya_business";
 export const NATIVE_BUSINESS_MCP_TOKEN_ENV = "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN";
@@ -754,6 +762,58 @@ function approvalRequiredPayload(input: {
   };
 }
 
+async function previewNativeWriteDiff(input: {
+  toolName: string;
+  userId: string;
+  rawInput: Record<string, unknown>;
+  canonicalJobs: boolean;
+  pageJobId?: string | null;
+  db: PrismaClient;
+}): Promise<AgentWriteDiffPreview | null> {
+  if (input.toolName === "update_job") {
+    return previewUpdateJobWrite({
+      userId: input.userId,
+      pageJobId: input.pageJobId,
+      rawInput: input.rawInput,
+      canonicalJobs: input.canonicalJobs,
+      db: input.db,
+    });
+  }
+  if (input.toolName === "update_application_status") {
+    return previewUpdateApplicationStatusWrite({
+      userId: input.userId,
+      pageJobId: input.pageJobId,
+      rawInput: input.rawInput,
+      canonicalJobs: input.canonicalJobs,
+      db: input.db,
+    });
+  }
+  if (input.toolName === "interview_write") {
+    return previewInterviewWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+  }
+  if (input.toolName === "task_write") {
+    return previewTaskWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+  }
+  if (input.toolName === "update_application_profile") {
+    return previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+  }
+  return null;
+}
+
+function noChangesPayload(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
+  return {
+    status: "ok",
+    tool: toolName,
+    action: input.action,
+    section: input.section,
+    saved: true,
+    updated: true,
+    noChanges: true,
+    changedFields: [],
+    fieldDiffs: [],
+  };
+}
+
 /**
  * Executes one tools/call after validating ticket → allowlist → ownership →
  * live role/capability → dynamic approval gate.
@@ -904,15 +964,28 @@ export async function executeNativeBusinessToolCall(input: {
     if (approvalPolicy !== "always") {
       return { ok: false, error: "write approval policy unavailable" };
     }
+    const writePreview = await previewNativeWriteDiff({
+      toolName: name,
+      userId: record.userId,
+      rawInput: validated.data,
+      canonicalJobs: record.canonicalJobs,
+      pageJobId: record.pageJobId,
+      db,
+    });
+    if (writePreview?.noChanges) return okJson(noChangesPayload(name, validated.data));
+    const proposalInput = writePreview?.input ?? validated.data;
     try {
       const proposal = await createNativeOperationProposal(db, {
         userId: record.userId,
         conversationId: record.conversationId,
         turnKey: record.turnKey,
         toolName: name,
-        validatedInput: validated.data,
-        inputHash: localProposalInputHash(validated.data),
-        material: { pageJobId: record.pageJobId },
+        validatedInput: proposalInput,
+        inputHash: localProposalInputHash(proposalInput),
+        material: {
+          pageJobId: record.pageJobId,
+          ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
+        },
         agentRole: record.agentRole,
       });
       record.mintedProposalIds.add(proposal.id);
@@ -922,7 +995,7 @@ export async function executeNativeBusinessToolCall(input: {
           proposalId: proposal.id,
           approvalId: proposal.approvalId,
           expiresAt: proposal.expiresAt,
-          summary: localProposalSummaryOf(name, validated.data),
+          summary: localProposalSummaryOf(name, proposalInput),
         }),
       );
     } catch (error) {
@@ -1009,18 +1082,29 @@ export async function executeNativeBusinessToolCall(input: {
     }
     const needsApproval = approvalPolicy === "always" || approvalPolicy === "conditional";
     if (needsApproval) {
+      const writePreview = await previewNativeWriteDiff({
+        toolName: name,
+        userId: record.userId,
+        rawInput: validated.data,
+        canonicalJobs: record.canonicalJobs,
+        pageJobId: record.pageJobId,
+        db,
+      });
+      if (writePreview?.noChanges) return okJson(noChangesPayload(name, validated.data));
+      const proposalInput = writePreview?.input ?? validated.data;
       try {
         const proposal = await createNativeOperationProposal(db, {
           userId: record.userId,
           conversationId: record.conversationId,
           turnKey: record.turnKey,
           toolName: name,
-          validatedInput: validated.data,
-          inputHash: localProposalInputHash(validated.data),
+          validatedInput: proposalInput,
+          inputHash: localProposalInputHash(proposalInput),
           material: {
             canonicalJobs: record.canonicalJobs,
             freshNativeFull: record.freshNativeFull,
             pageJobId: record.pageJobId,
+            ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
           },
           agentRole: record.agentRole,
         });
@@ -1031,7 +1115,7 @@ export async function executeNativeBusinessToolCall(input: {
             proposalId: proposal.id,
             approvalId: proposal.approvalId,
             expiresAt: proposal.expiresAt,
-            summary: localProposalSummaryOf(name, validated.data),
+            summary: localProposalSummaryOf(name, proposalInput),
           }),
         );
       } catch (error) {
@@ -1245,15 +1329,21 @@ export async function executeNativeBusinessToolCall(input: {
     }
     const needsApproval = approvalPolicy === "always" || approvalPolicy === "conditional";
     if (needsApproval) {
+      const writePreview = await previewInterviewWrite({ userId: record.userId, rawInput: validated.data, db });
+      if (writePreview.noChanges) return okJson(noChangesPayload("interview_write", validated.data));
+      const proposalInput = writePreview.input;
       try {
         const proposal = await createNativeOperationProposal(db, {
           userId: record.userId,
           conversationId: record.conversationId,
           turnKey: record.turnKey,
           toolName: "interview_write",
-          validatedInput: validated.data,
-          inputHash: localProposalInputHash(validated.data),
-          material: { pageJobId: record.pageJobId },
+          validatedInput: proposalInput,
+          inputHash: localProposalInputHash(proposalInput),
+          material: {
+            pageJobId: record.pageJobId,
+            ...(writePreview.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
+          },
           agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
@@ -1263,7 +1353,7 @@ export async function executeNativeBusinessToolCall(input: {
             proposalId: proposal.id,
             approvalId: proposal.approvalId,
             expiresAt: proposal.expiresAt,
-            summary: localProposalSummaryOf("interview_write", validated.data),
+            summary: localProposalSummaryOf("interview_write", proposalInput),
           }),
         );
       } catch (error) {

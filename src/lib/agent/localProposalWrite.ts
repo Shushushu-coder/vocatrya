@@ -79,6 +79,12 @@ import type {
   AgentUpdateJobResult,
 } from "@/models/agent.model";
 import { log } from "@/lib/telemetry";
+import {
+  previewTaskWrite,
+  previewUpdateApplicationProfileWrite,
+  previewUpdateApplicationStatusWrite,
+  previewUpdateJobWrite,
+} from "./writeDiffPreview.server";
 
 /**
  * Local business write tools that can cross the durable AgentOperationProposal
@@ -688,7 +694,25 @@ export async function executeUpdateJobWrite(input: {
   if (!canonical && input.rawInput && typeof input.rawInput === "object" && "deadlineOn" in input.rawInput) {
     return { updated: false, validationError: "deadlineOn is not supported in this mode." };
   }
-  const parsed = AgentUpdateJobParseSchema.safeParse(input.rawInput ?? {});
+  const rawInput = (input.rawInput ?? {}) as Record<string, unknown>;
+  const writePreview = await previewUpdateJobWrite({
+    userId: input.userId,
+    pageJobId: input.pageJobId,
+    rawInput,
+    canonicalJobs: canonical,
+    db,
+  });
+  const previewJobId = typeof rawInput.jobId === "string" && rawInput.jobId.trim() ? rawInput.jobId.trim() : input.pageJobId ?? undefined;
+  if (writePreview.noChanges) {
+    return {
+      updated: true,
+      ...(previewJobId ? { jobId: previewJobId, ...(canonical ? { jobOpportunityId: previewJobId } : {}) } : {}),
+      changedFields: [],
+      noChanges: true,
+      fieldDiffs: [],
+    };
+  }
+  const parsed = AgentUpdateJobParseSchema.safeParse(writePreview.input);
   if (!parsed.success) {
     return {
       updated: false,
@@ -721,6 +745,7 @@ export async function executeUpdateJobWrite(input: {
         ...("company" in outcome ? { company: outcome.company, title: outcome.title } : {}),
         changedFields: outcome.kind === "updated" ? outcome.changedFields : [],
         noChanges: outcome.kind === "unchanged",
+        fieldDiffs: writePreview.fieldDiffs,
         resolutions: outcome.kind === "updated" ? outcome.resolutions : [],
       };
     });
@@ -743,7 +768,26 @@ export async function executeUpdateApplicationStatusWrite(input: {
   db?: PrismaClient;
 }): Promise<AgentUpdateApplicationStatusResult> {
   const db = input.db ?? prisma;
-  const parsed = AgentUpdateApplicationStatusParseSchema.safeParse(input.rawInput ?? {});
+  const rawInput = (input.rawInput ?? {}) as Record<string, unknown>;
+  const writePreview = await previewUpdateApplicationStatusWrite({
+    userId: input.userId,
+    pageJobId: input.pageJobId,
+    rawInput,
+    canonicalJobs: input.canonicalJobs === true,
+    db,
+  });
+  const previewJobId = typeof rawInput.jobId === "string" && rawInput.jobId.trim() ? rawInput.jobId.trim() : input.pageJobId ?? undefined;
+  if (writePreview.noChanges) {
+    return {
+      updated: true,
+      ...(previewJobId ? { jobId: previewJobId } : {}),
+      noChanges: true,
+      changedFields: [],
+      replayed: true,
+      fieldDiffs: [],
+    };
+  }
+  const parsed = AgentUpdateApplicationStatusParseSchema.safeParse(writePreview.input);
   if (!parsed.success) {
     return {
       updated: false,
@@ -785,6 +829,7 @@ export async function executeUpdateApplicationStatusWrite(input: {
         stepCreated: step?.created,
         noChanges,
         replayed: noChanges,
+        fieldDiffs: writePreview.fieldDiffs,
       };
     });
   } catch (error) {
@@ -1122,7 +1167,25 @@ export async function executeP1P2WriteOperation(input: {
   pageJobId?: string | null;
   db?: PrismaClient;
 }): Promise<Record<string, unknown>> {
-  const rawInput = (input.rawInput ?? {}) as Record<string, unknown>;
+  const requestedInput = (input.rawInput ?? {}) as Record<string, unknown>;
+  const writePreview = input.toolName === "task_write"
+    ? await previewTaskWrite({ userId: input.userId, rawInput: requestedInput, db: input.db })
+    : input.toolName === "update_application_profile"
+      ? await previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: requestedInput, db: input.db })
+      : null;
+  if (writePreview?.noChanges) {
+    return {
+      status: "ok",
+      action: requestedInput.action,
+      section: requestedInput.section,
+      saved: true,
+      updated: true,
+      noChanges: true,
+      changedFields: [],
+      fieldDiffs: [],
+    };
+  }
+  const rawInput = writePreview?.input ?? requestedInput;
   const args = {
     userId: input.userId,
     rawInput,
@@ -1145,5 +1208,7 @@ export async function executeP1P2WriteOperation(input: {
                 ? await executeAutomationWrite(args)
                 : null;
   if (!result) return { status: "failed", saved: false, message: `Unsupported local write tool: ${input.toolName}` };
-  return result as Record<string, unknown>;
+  return writePreview
+    ? { ...(result as Record<string, unknown>), fieldDiffs: writePreview.fieldDiffs }
+    : result as Record<string, unknown>;
 }

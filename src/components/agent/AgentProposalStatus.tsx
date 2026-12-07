@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { isNotionAgentToolName } from "@/lib/extensions/notion/constants";
 import type { AgentOperationProposalDTO } from "@/lib/agent/operationProposalContract";
@@ -37,6 +38,23 @@ const WATCH = new Set([
   "unverified",
 ]);
 const POLL_MS = 2500;
+
+const LOCAL_EDITABLE_WRITE_TOOLS = new Set([
+  "match_job",
+  "add_job",
+  "today_plan",
+  "questions_write",
+  "interview_write",
+  "update_job",
+  "update_application_status",
+  "task_write",
+  "job_note_write",
+  "reminder_write",
+  "save_contact",
+  "update_application_profile",
+  "resume_variant_write",
+  "automation_write",
+]);
 
 function useT() {
   const { t } = useI18n();
@@ -75,9 +93,13 @@ export function AgentProposalStatus({
   renderInput?: (dto: AgentOperationProposalDTO) => ReactNode;
 }) {
   const t = useT();
+  const { t: gt } = useI18n();
   const [dto, setDto] = useState<AgentOperationProposalDTO | null>(null);
   const [failed, setFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [editingInput, setEditingInput] = useState(false);
+  const [inputDraft, setInputDraft] = useState("");
+  const [inputEditError, setInputEditError] = useState<string | null>(null);
   const [refreshEpoch, refresh] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The card follows the proposal it currently shows — after a re-proposal
@@ -189,6 +211,32 @@ export function AgentProposalStatus({
       : null;
   const settled = !WATCH.has(dto.derived);
   const renderedInput = renderInput ? renderInput(dto) : null;
+  const canEditInput = dto.derived === "pending" && LOCAL_EDITABLE_WRITE_TOOLS.has(dto.toolName);
+  const inputJson = JSON.stringify(dto.input ?? {}, null, 2);
+  const approve = () => {
+    let editedInput: Record<string, unknown> | undefined;
+    if (editingInput && inputDraft.trim() !== inputJson.trim()) {
+      try {
+        const parsed = JSON.parse(inputDraft) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setInputEditError(gt("agent.approvalInputEditInvalid"));
+          return;
+        }
+        editedInput = parsed as Record<string, unknown>;
+      } catch {
+        setInputEditError(gt("agent.approvalInputEditInvalid"));
+        return;
+      }
+    }
+    setInputEditError(null);
+    void act(
+      decideOperationProposalAction({
+        proposalId: dto.id,
+        decision: "approve",
+        ...(editedInput ? { editedInput } : {}),
+      }),
+    );
+  };
 
   return (
     <div
@@ -270,18 +318,43 @@ export function AgentProposalStatus({
         <p className="mt-1 text-muted-foreground">{t("sourceDeleted")}</p>
       )}
 
+      {dto.derived === "pending" && canEditInput && (
+        <div className="mt-2 space-y-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-1 text-xs"
+            onClick={() => {
+              const next = !editingInput;
+              setEditingInput(next);
+              if (next) setInputDraft(inputJson);
+              setInputEditError(null);
+            }}
+          >
+            {editingInput ? gt("agent.approvalInputEditHide") : gt("agent.approvalInputEdit")}
+          </Button>
+          {editingInput ? (
+            <>
+              <Textarea
+                value={inputDraft}
+                onChange={(event) => setInputDraft(event.target.value)}
+                rows={Math.min(12, Math.max(4, inputJson.split("\n").length))}
+                className="font-mono text-xs"
+                aria-label={gt("agent.approvalInputEdit")}
+              />
+              <p className="text-xs text-muted-foreground">{gt("agent.approvalInputEditHint")}</p>
+              {inputEditError ? <p className="text-xs text-destructive">{inputEditError}</p> : null}
+            </>
+          ) : null}
+        </div>
+      )}
+
       {dto.derived === "pending" && (
         <div className="mt-2 flex flex-wrap gap-2">
           <Button
             size="sm"
-            onClick={() =>
-              void act(
-                decideOperationProposalAction({
-                  proposalId: dto.id,
-                  decision: "approve",
-                }),
-              )
-            }
+            onClick={approve}
             disabled={dto.sourceArchived}
           >
             {t("approve")}

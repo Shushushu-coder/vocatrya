@@ -50,6 +50,32 @@ describe("AgentApprovalCard", () => {
     expect(screen.getByText(/Go/)).toBeInTheDocument();
   });
 
+  it("renders authoritative old-to-new field diffs for update approvals", () => {
+    render(
+      <AgentApprovalCard
+        part={part({
+          type: "tool-update_job",
+          input: { jobId: "job-1", location: "Remote", salaryRange: "" },
+          toolMetadata: {
+            vocatrya: {
+              fieldDiffs: [
+                { field: "location", before: "Shanghai", after: "Remote" },
+                { field: "salaryRange", before: "30k", after: null, cleared: true },
+              ],
+            },
+          },
+        })}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("agent-write-field-diffs")).toBeInTheDocument();
+    expect(screen.getByText("Authoritative data comparison")).toBeInTheDocument();
+    expect(screen.getByText("location")).toBeInTheDocument();
+    expect(screen.getByText("Shanghai")).toBeInTheDocument();
+    expect(screen.getAllByText("Remote").length).toBeGreaterThan(0);
+    expect(screen.getByText("(cleared)")).toBeInTheDocument();
+  });
+
   it("renders a model-supplied URL as text, never as an anchor", () => {
     const { container } = render(
       <AgentApprovalCard part={part()} onRespond={vi.fn()} />,

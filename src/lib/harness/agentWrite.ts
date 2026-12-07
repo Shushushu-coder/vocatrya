@@ -62,6 +62,11 @@ import {
 import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
 import { resolveProposalApprovalRole } from "@/lib/agent/operationProposal";
 import {
+  mergeUserEditedFields,
+  readUserEditedFields,
+  type AgentUserEditedFields,
+} from "@/lib/agent/approvalEdits";
+import {
   AGENT_PROPOSAL_OUTCOME,
   AGENT_PROPOSAL_REASON,
   AGENT_PROPOSAL_STATUS,
@@ -435,7 +440,11 @@ async function executeLocalAgentWriteTask(
   proposal: Prisma.AgentOperationProposalGetPayload<object>,
   opts: ExecuteAgentWriteOptions,
 ): Promise<void> {
-  const settle = (input: SettleInput) => settleWrite(db, claim, proposal.id, input);
+  let userEditedFields: AgentUserEditedFields | undefined;
+  const settle = (input: SettleInput) => settleWrite(db, claim, proposal.id, {
+    ...input,
+    outcome: mergeUserEditedFields(input.outcome, userEditedFields),
+  });
 
   // ---------------------------------------------------------------- VERIFY
   if (proposal.status !== AGENT_PROPOSAL_STATUS.APPROVED) {
@@ -509,6 +518,9 @@ async function executeLocalAgentWriteTask(
       return {};
     }
   })();
+  userEditedFields = readUserEditedFields(
+    (material as { awgUserEdit?: { userEditedFields?: unknown } }).awgUserEdit?.userEditedFields,
+  );
 
   let immutableInput: Record<string, unknown>;
   try {

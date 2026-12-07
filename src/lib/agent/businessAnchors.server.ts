@@ -14,6 +14,10 @@ export type VerifiedJobAnchor = {
   title: string;
   company: string | null;
   status: string | null;
+  location: string | null;
+  salaryRange: string | null;
+  deadlineOn: string | null;
+  dueDate: string | null;
   jdVersionNumber: number | null;
   latestJdVersionNumber: number | null;
   hasDescription: boolean;
@@ -57,6 +61,12 @@ function isoDate(value: Date | null | undefined): string | null {
   return Number.isNaN(time) ? null : value.toISOString().slice(0, 10);
 }
 
+function isoDateTime(value: Date | null | undefined): string | null {
+  if (!value) return null;
+  const time = value.getTime();
+  return Number.isNaN(time) ? null : value.toISOString();
+}
+
 async function verifyJobItem(
   db: Db,
   userId: string,
@@ -70,6 +80,10 @@ async function verifyJobItem(
       select: {
         title: true,
         status: true,
+        locationText: true,
+        salaryText: true,
+        deadline: true,
+        deadlineOn: true,
         updatedAt: true,
         company: { select: { label: true } },
         currentJdVersion: {
@@ -94,6 +108,10 @@ async function verifyJobItem(
       title: cleanLabel(row.title) || "Job",
       company: cleanLabel(row.company?.label) || null,
       status: cleanLabel(row.status, 32) || null,
+      location: cleanLabel(row.locationText, 64) || null,
+      salaryRange: cleanLabel(row.salaryText, 48) || null,
+      deadlineOn: cleanLabel(row.deadlineOn, 24) || null,
+      dueDate: isoDateTime(row.deadline),
       jdVersionNumber: currentNum,
       latestJdVersionNumber: latestNum,
       hasDescription: Boolean(currentJd?.rawContent?.trim()),
@@ -107,9 +125,12 @@ async function verifyJobItem(
     select: {
       description: true,
       createdAt: true,
+      dueDate: true,
+      salaryRange: true,
       JobTitle: { select: { label: true } },
       Company: { select: { label: true } },
       Status: { select: { label: true, value: true } },
+      Location: { select: { label: true } },
     },
   });
   if (!legacy || legacy.Status?.value === "archived") return null;
@@ -117,6 +138,10 @@ async function verifyJobItem(
     title: cleanLabel(legacy.JobTitle?.label) || "Job",
     company: cleanLabel(legacy.Company?.label) || null,
     status: cleanLabel(legacy.Status?.label ?? legacy.Status?.value, 32) || null,
+    location: cleanLabel(legacy.Location?.label, 64) || null,
+    salaryRange: cleanLabel(legacy.salaryRange, 48) || null,
+    deadlineOn: null,
+    dueDate: isoDateTime(legacy.dueDate),
     jdVersionNumber: null,
     latestJdVersionNumber: null,
     hasDescription: Boolean(legacy.description?.trim()),
@@ -205,10 +230,17 @@ export function renderVerifiedBusinessAnchors(input: {
             ? "已有 JD 正文"
             : "暂无 JD 正文";
       const statusPart = job.status ? (isEn ? `, status ${job.status}` : `，状态 ${job.status}`) : "";
+      const facts = [
+        job.location ? (isEn ? `location ${job.location}` : `地点 ${job.location}`) : null,
+        job.salaryRange ? (isEn ? `salary ${job.salaryRange}` : `薪资 ${job.salaryRange}`) : null,
+        job.deadlineOn ? (isEn ? `deadline ${job.deadlineOn}` : `截止日 ${job.deadlineOn}`) : null,
+        job.dueDate ? (isEn ? `due ${job.dueDate}` : `精确截止 ${job.dueDate}`) : null,
+      ].filter(Boolean).join(isEn ? ", " : "，");
+      const factPart = facts ? (isEn ? `, ${facts}` : `，${facts}`) : "";
       lines.push(
         isEn
-          ? `- Bound job: ${target}${statusPart}, ${jdState}${job.jdUpdatedAt ? `, updated ${job.jdUpdatedAt}` : ""}`
-          : `- 绑定职位：${target}${statusPart}，${jdState}${job.jdUpdatedAt ? `，更新于 ${job.jdUpdatedAt}` : ""}`,
+          ? `- Bound job: ${target}${statusPart}${factPart}, ${jdState}${job.jdUpdatedAt ? `, updated ${job.jdUpdatedAt}` : ""}`
+          : `- 绑定职位：${target}${statusPart}${factPart}，${jdState}${job.jdUpdatedAt ? `，更新于 ${job.jdUpdatedAt}` : ""}`,
       );
     }
     if (resume) {

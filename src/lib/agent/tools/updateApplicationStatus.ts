@@ -18,6 +18,11 @@ import {
 import { updateAgentLegacyApplicationStatus } from "@/lib/jobs/updateAgentApplicationStatus";
 import { CareerRuntimeError } from "@/lib/career/errors";
 import { log } from "@/lib/telemetry";
+import {
+  consumeWriteDiffPreview,
+  previewUpdateApplicationStatusWrite,
+  rememberWriteDiffPreview,
+} from "../writeDiffPreview.server";
 
 const SAVE_FAILED = "Updating the application progress failed. Try again, or edit it from the Jobs page.";
 const NO_JOB = "No job was specified, and no job is open on the current page. Call list_jobs and pass the id of the job the user means.";
@@ -47,9 +52,38 @@ export function buildUpdateApplicationStatusTool(
       ? AGENT_TOOL_DESCRIPTIONS.update_application_status_canonical
       : AGENT_TOOL_DESCRIPTIONS.update_application_status,
     inputSchema: AgentUpdateApplicationStatusSchema,
-    needsApproval: true,
+    needsApproval: async (raw, approval) => {
+      const preview = await previewUpdateApplicationStatusWrite({
+        userId,
+        pageJobId,
+        rawInput: (raw ?? {}) as Record<string, unknown>,
+        canonicalJobs: canonical,
+      });
+      rememberWriteDiffPreview(approval.toolCallId, raw ?? {}, preview);
+      return !preview.noChanges;
+    },
     execute: async (raw, exec): Promise<AgentUpdateApplicationStatusResult> => {
-      const parsed = AgentUpdateApplicationStatusParseSchema.safeParse(raw ?? {});
+      const cachedPreview = consumeWriteDiffPreview(exec.toolCallId, raw ?? {});
+      const writePreview = cachedPreview ?? await previewUpdateApplicationStatusWrite({
+        userId,
+        pageJobId,
+        rawInput: (raw ?? {}) as Record<string, unknown>,
+        canonicalJobs: canonical,
+      });
+      const rawJobId = typeof (raw as { jobId?: unknown } | undefined)?.jobId === "string" ? (raw as { jobId: string }).jobId.trim() : "";
+      if (writePreview.noChanges) {
+        const jobId = rawJobId || pageJobId;
+        return {
+          updated: true,
+          ...(jobId ? { jobId } : {}),
+          noChanges: true,
+          changedFields: [],
+          replayed: true,
+          fieldDiffs: [],
+        };
+      }
+      const effectiveRaw = writePreview.input as typeof raw;
+      const parsed = AgentUpdateApplicationStatusParseSchema.safeParse(effectiveRaw ?? {});
       if (!parsed.success) {
         return failed(
           parsed.error.issues
@@ -92,12 +126,13 @@ export function buildUpdateApplicationStatusTool(
             stepCreated: step?.created,
             noChanges,
             replayed: noChanges,
+            fieldDiffs: writePreview.fieldDiffs,
           };
         };
         if (options?.request) {
           return await checkpointConversationTool(
             options.request,
-            { toolName: "update_application_status", toolCallId: exec.toolCallId, input: raw },
+            { toolName: "update_application_status", toolCallId: exec.toolCallId, input: effectiveRaw },
             (tx) => mutate(tx),
           );
         }

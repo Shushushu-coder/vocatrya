@@ -43,6 +43,72 @@ it("legacy add_job commits company, tags, job and terminal receipt together", as
   expect((await load()).messages).toContain(output.jobId);
   expect((await load()).messages).toContain('"state":"output-available"');
 });
+it("approval admission records the structured editedInput diff on the pending part", async () => {
+  const pending = {
+    id: "assistant-pending",
+    role: "assistant",
+    parts: [{
+      type: "tool-update_job",
+      toolCallId: "edit-call",
+      state: "approval-requested",
+      approval: { id: "approval-edit" },
+      input: { jobId: "job-1", location: "Shanghai", salaryRange: "30k" },
+    }],
+  };
+  const row = await a.chatConversation.create({
+    data: { userId, messages: JSON.stringify([pending]) },
+  });
+  const admitted = await admitConversationRequest({
+    userId,
+    conversationId: row.id,
+    requestId: "approval-request",
+    expectedRevision: row.revision,
+    operation: "approval",
+    approvalId: "approval-edit",
+    decision: true,
+    editedInput: { jobId: "job-1", location: "Remote" },
+  }, a);
+  const part = admitted.messages.flatMap((message) => message.parts)[0] as any;
+  expect(part.input).toEqual({ jobId: "job-1", location: "Remote" });
+  expect(part.userEditedFields).toEqual({
+    location: { proposed: "Shanghai", committed: "Remote" },
+    salaryRange: { proposed: "30k", committed: null },
+  });
+  const persisted = JSON.parse((await a.chatConversation.findUniqueOrThrow({ where: { id: row.id } })).messages) as any[];
+  expect(persisted[0].parts[0].userEditedFields).toEqual(part.userEditedFields);
+});
+
+it("terminal tool_result carries the approval userEditedFields correction receipt", async () => {
+  const userEditedFields = {
+    location: { proposed: "Shanghai", committed: "Remote" },
+    salaryRange: { proposed: "30k", committed: null },
+  };
+  const assistant = {
+    id: "assistant",
+    role: "assistant",
+    parts: [{
+      type: "tool-update_job",
+      toolCallId: "call",
+      input: { jobId: "job-1", location: "Remote" },
+      state: "approval-responded",
+      approval: { id: "approval-1", approved: true },
+      userEditedFields,
+    }],
+  };
+  const row = await a.chatConversation.findUniqueOrThrow({ where: { id: request.conversationId } });
+  const messages = JSON.parse(row.messages) as unknown[];
+  await a.chatConversation.update({
+    where: { id: request.conversationId },
+    data: { messages: JSON.stringify([...messages, assistant]) },
+  });
+
+  const output = await write("update_job", async () => ({ updated: true, changedFields: ["location"] })) as Record<string, unknown>;
+  expect(output.userEditedFields).toEqual(userEditedFields);
+  const persisted = JSON.parse((await load()).messages) as any[];
+  const receipt = persisted.flatMap((message) => message.parts ?? []).find((part) => part.toolCallId === "call");
+  expect(receipt.output.userEditedFields).toEqual(userEditedFields);
+});
+
 it("legacy add_job rolls back company, tags and job when conversation receipt fails", async () => {
   await failReceipt();
   try {

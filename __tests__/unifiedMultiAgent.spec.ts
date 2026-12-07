@@ -513,7 +513,7 @@ describe("Unified Multi-Agent D07/D08-Q3 — Model Assignments & M2.1 Router Slo
   });
 });
 
-describe("Unified Multi-Agent D08 — Per-Role Native Bindings, Backup v15 & SQLite Migration", () => {
+describe("Unified Multi-Agent D08 — Per-Role Native Bindings, Backup v17 & SQLite Migration", () => {
   it("stores independent per-role NativeConversationBinding rows per conversation", async () => {
     const userId = await seedAccount(prisma, `nat-${randomUUID()}@x.com`);
     const conn = await prisma.aIConnection.create({

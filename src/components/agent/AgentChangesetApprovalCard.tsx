@@ -9,7 +9,11 @@ import { useI18n } from "@/i18n";
 import { agentToolLabelKey } from "@/lib/agent/toolLabels";
 import { isNotionAgentToolName } from "@/lib/extensions/notion/constants";
 import { isFeishuAgentToolName } from "@/lib/extensions/feishu/constants";
-import { AgentProposalInputBody } from "./AgentApprovalCard";
+import {
+  AgentProposalInputBody,
+  AgentWriteFieldDiffList,
+  toolPartWriteFieldDiffs,
+} from "./AgentApprovalCard";
 
 export type ApprovalDecisionInput = {
   id: string;
@@ -123,6 +127,7 @@ export function AgentChangesetApprovalCard({
                       pastedText={pastedText}
                       priorMessages={priorMessages}
                     />
+                    <AgentWriteFieldDiffList diffs={toolPartWriteFieldDiffs(part)} />
                   </div>
                 </span>
               </label>

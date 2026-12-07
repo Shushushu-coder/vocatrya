@@ -21,6 +21,11 @@ import {
   mediaPartMetadata,
 } from "./agentImages";
 import { isTodayPlanSuggestApprovalPart } from "./paste";
+import {
+  diffEditedInput,
+  mergeUserEditedFields,
+  userEditedFieldsFromPart,
+} from "./approvalEdits";
 import { hasWriteReceipt, regenerateTailHasWriteReceipt } from "./writeReceipt";
 import {
   createProposalsForResponseMessage,
@@ -486,7 +491,11 @@ export async function admitConversationRequest(input: ConversationOperation & {
             ) {
               return { error: "CONVERSATION_TURN_CONFLICT" as const };
             }
-            Object.assign(proposal.part, { input: item.editedInput });
+            const userEditedFields = diffEditedInput(proposal.part.input, item.editedInput);
+            Object.assign(proposal.part, {
+              input: item.editedInput,
+              ...(userEditedFields ? { userEditedFields } : {}),
+            });
           }
 
           // Detached writes: the proposal row takes the decision in the same
@@ -600,11 +609,12 @@ export async function checkpointConversationTool<T>(request: ConversationRequest
     if (!message) { message = { id: request.responseMessageId, role: "assistant", parts: [] }; messages.push(message); }
     const at = message.parts.findIndex(p => isToolUIPart(p) && p.toolCallId === receipt.toolCallId);
     const previous = at < 0 ? undefined : message.parts[at];
-    const part = { ...previous, type: `tool-${receipt.toolName}`, toolCallId: receipt.toolCallId, input: receipt.input, state: "output-available", output } as UIMessage["parts"][number];
+    const correctedOutput = mergeUserEditedFields(output, userEditedFieldsFromPart(previous));
+    const part = { ...previous, type: `tool-${receipt.toolName}`, toolCallId: receipt.toolCallId, input: receipt.input, state: "output-available", output: correctedOutput } as UIMessage["parts"][number];
     if (at < 0) message.parts.push(part); else message.parts[at] = part;
     const saved = await tx.chatConversation.updateMany({ where: { ...ownedWhere(request), revision: request.revision + 1 }, data: { messages: JSON.stringify(messages) } });
     if (saved.count !== 1) return fail("CONVERSATION_STALE_WRITE");
-    return { output, messages };
+    return { output: correctedOutput, messages };
   }).catch(error => {
     const failure = error instanceof ConversationRequestError ? error : (typeof error?.code === "string" && error.code.startsWith("P")) ? new ConversationRequestError("CONVERSATION_PERSISTENCE_FAILED") : error;
     if (failure instanceof ConversationRequestError) { request.failure = failure; request.abort?.(); }

@@ -17,6 +17,11 @@ import { CareerRuntimeError } from "@/lib/career/errors";
 import { log } from "@/lib/telemetry";
 import prisma from "@/lib/db";
 import type { AgentInterviewWriteResult } from "@/models/agent.model";
+import {
+  consumeWriteDiffPreview,
+  previewInterviewWrite,
+  rememberWriteDiffPreview,
+} from "../writeDiffPreview.server";
 
 const VALID_ACTIONS = new Set<string>(AGENT_INTERVIEW_WRITE_ACTIONS);
 
@@ -38,8 +43,14 @@ export function buildInterviewWriteTool(
   return tool({
     description: AGENT_TOOL_DESCRIPTIONS.interview_write,
     inputSchema: AgentInterviewWriteSchema,
-    needsApproval: (input: { action?: string }) =>
-      typeof input?.action === "string" && VALID_ACTIONS.has(input.action),
+    needsApproval: async (input: { action?: string; jobId?: string }, approval) => {
+      if (typeof input?.action !== "string" || !VALID_ACTIONS.has(input.action)) return false;
+      const resolved = { ...(input as Record<string, unknown>) };
+      if (resolved.jobId === undefined && pageJobId && input.action === "upsert_round") resolved.jobId = pageJobId;
+      const preview = await previewInterviewWrite({ userId, rawInput: resolved, db: options?.db ?? prisma });
+      rememberWriteDiffPreview(approval.toolCallId, input ?? {}, preview);
+      return !preview.noChanges;
+    },
     execute: async (raw, exec): Promise<AgentInterviewWriteResult> => {
       const parsed = AgentInterviewWriteSchema.safeParse(raw ?? {});
       if (!parsed.success) {
@@ -58,21 +69,40 @@ export function buildInterviewWriteTool(
         resolved.jobId = pageJobId;
       }
       const db = options?.db ?? prisma;
+      const cachedPreview = consumeWriteDiffPreview(exec.toolCallId, raw ?? {});
+      const writePreview = cachedPreview ?? await previewInterviewWrite({ userId, rawInput: resolved, db });
+      if (writePreview.noChanges) {
+        return {
+          status: "ok",
+          action: data.action,
+          saved: true,
+          stepId: writePreview.target?.stepId ?? "",
+          jobId: writePreview.target?.jobId ?? "",
+          noChanges: true,
+          changedFields: [],
+          fieldDiffs: [],
+        };
+      }
+      const effectiveResolved = writePreview.input;
       const timeZone = await getUserTimeZone(userId, db).catch(() => "UTC");
       try {
-        const mutate = (tx: Prisma.TransactionClient) =>
-          applyInterviewWriteInTx(
+        const mutate = async (tx: Prisma.TransactionClient) => {
+          const result = await applyInterviewWriteInTx(
             tx,
             { userId, timeZone, env: options?.env },
-            { ...resolved, action: data.action } as AgentInterviewWriteInput,
+            { ...effectiveResolved, action: data.action } as AgentInterviewWriteInput,
           );
+          return result.status === "ok"
+            ? { ...result, fieldDiffs: writePreview.fieldDiffs }
+            : result;
+        };
         if (options?.request) {
           return await checkpointConversationTool(
             options.request,
             {
               toolName: "interview_write",
               toolCallId: exec.toolCallId,
-              input: resolved,
+              input: effectiveResolved,
             },
             (tx) => mutate(tx).catch((error) => {
               if (error instanceof CareerRuntimeError) {
