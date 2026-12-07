@@ -66,7 +66,7 @@ it("cold compression alone preserves revision; sending safely decodes the origin
   const request = await admitConversationRequest({ userId, conversationId: row.id, requestId: randomUUID(), expectedRevision: 0, operation: "send", newMessage: { id: "next", role: "user", parts: [{ type: "text", text: "继续" }] } }, db);
   expect(request.messages[0]).toEqual(JSON.parse(raw)[0]);
 });
-it.each(["ask", "rules", "full"])("only persisted Full access auto-approves a durable external proposal (%s)", async mode => {
+it.each(["ask", "rules", "full"])("keeps durable external proposals blocking in every permission mode (%s)", async mode => {
   await db.notionConnection.upsert({ where: { userId }, update: {}, create: { userId, status: "CONNECTED", workspaceId: "ws", availableTools: JSON.stringify([{ name: NOTION_REMOTE.createPages }]) } });
   const row = await db.chatConversation.create({ data: { userId, messages: "[]", context: JSON.stringify({ version: 1, items: [], permissionMode: mode }), agentRole: "pilot" } });
   const request = await admitConversationRequest({ userId, conversationId: row.id, requestId: randomUUID(), expectedRevision: 0, operation: "send", newMessage: { id: "u", role: "user", parts: [{ type: "text", text: "创建笔记" }] } }, db);
@@ -75,26 +75,37 @@ it.each(["ask", "rules", "full"])("only persisted Full access auto-approves a du
   const answer = { id: "a", role: "assistant", parts: [{ type: "tool-notion_create_page", state: "approval-requested", toolCallId: callId, input: { target: "p", targetType: "page", title: "求职笔记", content: "原始内容" }, approval: { id: randomUUID() } }] } as UIMessage;
   await finishConversationRequest(request, [...request.messages, answer], db);
   const proposal = await db.agentOperationProposal.findUniqueOrThrow({ where: { toolCallId: callId } });
-  expect(proposal.status).toBe(mode === "full" ? "APPROVED" : "PROPOSED");
-  expect(Boolean(proposal.harnessTaskId)).toBe(mode === "full");
-  if (mode === "full") {
-    expect(proposal.decisionReason).toBe("FULL_ACCESS_PREAUTHORIZED");
-    expect(request.messages.at(-1)?.parts[0]).toMatchObject({ state: "output-available", output: { status: "queued", saved: false } });
-    expect(proposal.dispatchedAt).toBeNull();
-  }
+  expect(proposal.status).toBe("PROPOSED");
+  expect(proposal.harnessTaskId).toBeNull();
 });
 
 it("does not archive historical job tasks, but allows settled external writes to age out", async () => {
   await db.userSettings.update({ where: { userId }, data: { settings: JSON.stringify({ settings: { general: { agent: { ...DEFAULT_AGENT_PREFERENCES, autoArchiveDays: 30 } } } }) } });
   const historical = await db.chatConversation.create({ data: { userId, context: '{"version":1,"items":[]}', messages: JSON.stringify([{ parts: [{ output: { jobOpportunityId: "historic-job" } }] }]), updatedAt: old } });
   await db.harnessTask.create({ data: { userId, kind: "DEEP_MATCH", requestKey: randomUUID(), inputHash: "hash", inputJson: "{}", jobOpportunityId: "historic-job", status: "RUNNING" } });
-  const full = await db.agentOperationProposal.findFirstOrThrow({ where: { userId, decisionReason: "FULL_ACCESS_PREAUTHORIZED" } });
-  await db.agentOperationProposal.update({ where: { id: full.id }, data: { outcomeStatus: "SUCCEEDED", outcomeJson: '{"saved":true}' } });
-  await db.harnessTask.update({ where: { id: full.harnessTaskId! }, data: { status: "SUCCEEDED" } });
-  await db.chatConversation.update({ where: { id: full.conversationId! }, data: { updatedAt: old } });
+  const settledConvo = await db.chatConversation.create({ data: { userId, messages: "[]", context: '{"version":1,"items":[]}', agentRole: "pilot", updatedAt: old } });
+  const settledTask = await db.harnessTask.create({ data: { userId, kind: "NOTION_WRITE", requestKey: randomUUID(), inputHash: "hash", inputJson: "{}", status: "SUCCEEDED" } });
+  await db.agentOperationProposal.create({
+    data: {
+      userId,
+      conversationId: settledConvo.id,
+      toolCallId: randomUUID(),
+      approvalId: randomUUID(),
+      turnKey: "turn-1",
+      toolName: "notion_create_page",
+      inputJson: '{"target":"p","targetType":"page","title":"求职笔记","content":"原始内容"}',
+      inputHash: "hash-settled-1",
+      expiresAt: new Date("2026-12-01T00:00:00Z"),
+      status: "APPROVED",
+      decisionReason: "USER_APPROVED",
+      harnessTaskId: settledTask.id,
+      outcomeStatus: "SUCCEEDED",
+      outcomeJson: '{"saved":true}',
+    },
+  });
   await maintainChatHistory(db, now, userId);
   expect((await db.chatConversation.findUniqueOrThrow({ where: { id: historical.id } })).archivedAt).toBeNull();
-  expect((await db.chatConversation.findUniqueOrThrow({ where: { id: full.conversationId! } })).archivedAt).toEqual(now);
+  expect((await db.chatConversation.findUniqueOrThrow({ where: { id: settledConvo.id } })).archivedAt).toEqual(now);
 });
 
 it("continues beyond 1,000 protected records on the next maintenance tick", async () => {

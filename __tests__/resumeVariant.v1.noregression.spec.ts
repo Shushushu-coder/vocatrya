@@ -85,7 +85,9 @@ describe("Resume Variant V1 legacy no-regression", () => {
     const panel = read(
       "src/components/myjobs/job-details/ApplicationResumeBindingPanel.tsx",
     );
-    expect(panel).not.toContain("jobOpportunityId");
+    expect(panel).toContain("getSubmittedResumeBindings(jobId)");
+    expect(panel).toContain("bindings.opportunityId");
+    expect(panel).not.toContain("jobOpportunityId={jobId}");
     expect(panel).not.toContain("legacyMigrationMap");
   });
 

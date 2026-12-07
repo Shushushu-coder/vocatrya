@@ -243,6 +243,12 @@ function childEnv(env: Record<string, string | undefined>): NodeJS.ProcessEnv {
     "R3_EVIDENCE_DIR",
     "E2E_REUSE_EXISTING_SERVER",
     "E2E_SERVER_DATABASE_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
   ]) {
     if (!(key in env)) delete merged[key];
   }
@@ -282,7 +288,24 @@ function runRealSetupTs(checkout: string, env: Record<string, string | undefined
   };
 }
 
-const MOCK_PLAYWRIGHT_CONFIG = `
+function reserveFreeLocalPort(): number {
+  const probe = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "const net=require('node:net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});",
+    ],
+    { encoding: "utf8" },
+  );
+  const port = Number(probe.stdout.trim());
+  if (!Number.isInteger(port) || port <= 0) {
+    throw new Error(`Failed to allocate free test port: ${probe.stderr || probe.stdout}`);
+  }
+  return port;
+}
+
+function mockPlaywrightConfig(port: number): string {
+  return `
 import { defineConfig } from "@playwright/test";
 import { configureE2EDatabase } from "./e2e/support/database";
 
@@ -294,13 +317,14 @@ export default defineConfig({
   projects: [{ name: "probe" }],
   webServer: {
     command: "node server-writer.mjs",
-    url: "http://localhost:39171",
+    url: "http://127.0.0.1:${port}",
     reuseExistingServer: false,
     timeout: 15000,
     env: { DATABASE_URL: database.url },
   },
 });
 `;
+}
 
 const MOCK_PROBE_SPEC = `
 import path from "node:path";
@@ -337,7 +361,8 @@ test("spec-level gated write reaches the isolated database", async () => {
 
 // A webServer that writes a marker row to DATABASE_URL before serving: if a
 // gate misfires, the row proves the server reached a writable state.
-const MOCK_SERVER_WRITER = `
+function mockServerWriter(port: number): string {
+  return `
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 
@@ -347,13 +372,15 @@ const db = new DatabaseSync(file);
 db.exec("CREATE TABLE IF NOT EXISTS ServerWrote (id INTEGER PRIMARY KEY)");
 db.exec("INSERT INTO ServerWrote (id) VALUES (1)");
 db.close();
-createServer((req, res) => res.end("ok")).listen(39171, "localhost");
+createServer((req, res) => res.end("ok")).listen(${port}, "127.0.0.1");
 `;
+}
 
 function installPlaywrightProject(checkout: string) {
-  writeFileSync(path.join(checkout, "playwright.config.ts"), MOCK_PLAYWRIGHT_CONFIG);
+  const port = reserveFreeLocalPort();
+  writeFileSync(path.join(checkout, "playwright.config.ts"), mockPlaywrightConfig(port));
   writeFileSync(path.join(checkout, "e2e", "probe.spec.ts"), MOCK_PROBE_SPEC);
-  writeFileSync(path.join(checkout, "server-writer.mjs"), MOCK_SERVER_WRITER);
+  writeFileSync(path.join(checkout, "server-writer.mjs"), mockServerWriter(port));
 }
 
 function runPlaywright(checkout: string, env: Record<string, string | undefined> = {}): RunResult {

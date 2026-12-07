@@ -226,7 +226,12 @@ export class ApplicationService {
       if (version.status !== "SUBMITTED") {
         const company = attempt.jobOpportunity.company?.label ?? "";
         const label = company ? `投递：${company} · ${attempt.jobOpportunity.title}` : `投递：${attempt.jobOpportunity.title}`;
-        await new ResumeVariantService(this.db, this.userId, this.env).markSubmittedWithAutoSnapshotInTransaction(tx, nextVersionId, label);
+        await new ResumeVariantService(this.db, this.userId, this.env).markSubmittedWithAutoSnapshotInTransaction(
+          tx,
+          nextVersionId,
+          label,
+          nextArtifactId,
+        );
       }
     }
     if (!firstSubmission && nextVersionId === attempt.submittedResumeVersionId &&

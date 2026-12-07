@@ -359,7 +359,7 @@ describe("capability intersection", () => {
         "notion_delete_pages",
       ]),
     );
-    expect(pilot.notion_update_content?.needsApproval).toBeUndefined();
+    expect(pilot.notion_update_content?.needsApproval).toBe(true);
     expect(pilot.notion_delete_pages?.needsApproval).toBe(true);
     const insight = buildAgentTools({ ...base, agentRole: "insight" });
     expect(insight.notion_search).toBeTruthy();
@@ -720,7 +720,7 @@ describe("write tool approval binding and detached queue", () => {
     expect((receipt as { url?: string }).url).toBe("https://www.notion.so/12345678123412341234123456789abc");
   });
 
-  it("writes a body edit in the turn without an approval", async () => {
+  it("requires approval and detached proposal queueing for body edits", async () => {
     const sealed = await sealBundle({
       v: 1,
       accessToken: "at",
@@ -736,20 +736,37 @@ describe("write tool approval binding and detached queue", () => {
       callTool,
       close: async () => undefined,
     }));
+    const editInput = {
+      target: "12345678-1234-1234-1234-123456789abc",
+      edits: [{ oldText: "验证码：12345", newText: "验证码：123" }],
+    };
     const state = connectedState(sealed);
-    const { tools } = toolset(state, approvalRequest("other-call"));
+    const { tools: unapprovedTools } = toolset(state, approvalRequest("other-call"));
+    expect(unapprovedTools[NOTION_TOOL.updateContent].needsApproval).toBe(true);
+    await expect(
+      unapprovedTools[NOTION_TOOL.updateContent].execute!(
+        editInput,
+        { toolCallId: "tc-edit" } as never,
+      ),
+    ).rejects.toBeInstanceOf(ConversationRequestError);
+    expect(callTool).not.toHaveBeenCalled();
+
+    seedProposal(state, {
+      toolCallId: "tc-edit",
+      toolName: NOTION_TOOL.updateContent,
+      inputJson: JSON.stringify(editInput),
+      inputHash: notionWriteInputHash(editInput),
+    });
+    const { tools } = toolset(state, approvalRequest("tc-edit"));
     const out = await tools[NOTION_TOOL.updateContent].execute!(
-      {
-        target: "12345678-1234-1234-1234-123456789abc",
-        edits: [{ oldText: "验证码：12345", newText: "验证码：123" }],
-      },
+      editInput,
       { toolCallId: "tc-edit" } as never,
     );
-    expect(out).toMatchObject({ saved: true, tool: NOTION_TOOL.updateContent });
-    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(out).toMatchObject({ saved: false, status: "queued", tool: NOTION_TOOL.updateContent });
+    expect(callTool).not.toHaveBeenCalled();
     expect(
-      (callTool.mock.calls as any[])[0][0].arguments.command,
-    ).toBe("update_content");
+      NOTION_WRITE_SPECS[NOTION_TOOL.updateContent].candidates(editInput)[0],
+    ).toMatchObject({ command: "update_content" });
     expect(tools[NOTION_TOOL.deletePages].needsApproval).toBe(true);
     await expect(
       tools[NOTION_TOOL.deletePages].execute!(
@@ -757,7 +774,7 @@ describe("write tool approval binding and detached queue", () => {
         { toolCallId: "tc-delete" } as never,
       ),
     ).rejects.toBeInstanceOf(ConversationRequestError);
-    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(callTool).not.toHaveBeenCalled();
   });
 
   it("edits page text in place and deletes a batch in one confirmed call", () => {
@@ -939,13 +956,13 @@ describe("finer Notion error codes", () => {
     const db = makeDb(connectedState(sealed));
     const tools = buildNotionAgentTools({
       userId: USER,
-      request: withRequest ? approvalRequest("other-call") : undefined,
+      request: withRequest ? approvalRequest("tc-x") : undefined,
       db: db as never,
     });
     return tools[name].execute!(input, { toolCallId: "tc-x" } as never);
   }
 
-  it("propagates the code into search, read and in-turn write results", async () => {
+  it("propagates the code into search, read and remote error classification", async () => {
     const nf = JSON.stringify({ code: "object_not_found" });
     expect(await runTool(NOTION_TOOL.search, { query: "x" }, nf)).toMatchObject({
       found: false,
@@ -955,16 +972,11 @@ describe("finer Notion error codes", () => {
       await runTool(NOTION_TOOL.read, { target: "12345678-1234-1234-1234-123456789abc" }, nf),
     ).toMatchObject({ found: false, code: "NOTION_OBJECT_NOT_FOUND" });
     expect(
-      await runTool(
-        NOTION_TOOL.updateContent,
-        {
-          target: "12345678-1234-1234-1234-123456789abc",
-          edits: [{ oldText: "a", newText: "b" }],
-        },
-        nf,
-        true,
+      classifyNotionToolError(
+        { isError: true, content: [{ type: "text", text: nf }] },
+        NOTION_ERROR.VALIDATION_FAILED,
       ),
-    ).toMatchObject({ saved: false, status: "failed", code: "NOTION_OBJECT_NOT_FOUND" });
+    ).toBe("NOTION_OBJECT_NOT_FOUND");
   });
 
   it("unrelated isError keeps the previous codes", async () => {
@@ -973,15 +985,10 @@ describe("finer Notion error codes", () => {
       code: "NOTION_REMOTE_FAILED",
     });
     expect(
-      await runTool(
-        NOTION_TOOL.updateContent,
-        {
-          target: "12345678-1234-1234-1234-123456789abc",
-          edits: [{ oldText: "a", newText: "b" }],
-        },
-        "boom",
-        true,
+      classifyNotionToolError(
+        { isError: true, content: [{ type: "text", text: "boom" }] },
+        NOTION_ERROR.VALIDATION_FAILED,
       ),
-    ).toMatchObject({ saved: false, status: "failed", code: "NOTION_VALIDATION_FAILED" });
+    ).toBe("NOTION_VALIDATION_FAILED");
   });
 });

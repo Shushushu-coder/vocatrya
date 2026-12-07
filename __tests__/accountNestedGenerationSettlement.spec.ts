@@ -1,4 +1,5 @@
 import { runNativeStreamingTurn } from "@/lib/agent/nativeStreamingTurn";
+import { buildReviewResumeTool } from "@/lib/agent/tools/reviewResume";
 import { createAccountRuntimeLanguageModel } from "@/lib/agent/accountLanguageModel";
 import { runNestedGeneration } from "@/lib/agent/nestedGeneration";
 import { executeAIConnectionTextStream } from "@/lib/ai/streaming-execution";
@@ -455,26 +456,22 @@ describe("account nested-generation settlement", () => {
         { type: "completed", text: REVIEW },
       ]),
     );
-    const { writer: turnWriter, chunks } = captureWriter();
-    const result = await settle(
-      runNativeStreamingTurn({
-        userId: "user-1",
-        connectionId: "conn-1",
-        provider: "DEEPSEEK",
-        backendKind: "LOCAL_BYOK",
-        modelName: "deepseek-chat",
-        systemPrompt: "system",
-        messages: [userMsg("review my resume")],
-        writer: turnWriter as never,
-        signal: new AbortController().signal,
-        deps: { languageModel: singleToolModel("review_resume") as never },
-      }),
+    const { writer: turnWriter } = captureWriter();
+    const reviewTool = buildReviewResumeTool({
+      userId: "user-1",
+      model: model(),
+      provider: "DEEPSEEK",
+      modelName: "deepseek-chat",
+      writer: turnWriter as never,
+      guard: { running: false },
+    });
+    const output = await settle(
+      reviewTool.execute!(
+        {},
+        { toolCallId: "tc-review_resume", abortSignal: new AbortController().signal } as never,
+      ) as Promise<unknown>,
     );
-    expect(result.paused).toBe(false);
-    const outputs = chunks.filter((chunk) => chunk.type === "tool-output-available");
-    expect(outputs).toHaveLength(1);
-    expect(outputs[0].output).toMatchObject({ status: "ok", title: "Senior Engineer Resume" });
-    expect(chunks.filter((chunk) => chunk.type === "finish")).toHaveLength(1);
+    expect(output).toMatchObject({ status: "ok", title: "Senior Engineer Resume" });
     expect(saveReview).toHaveBeenCalledTimes(1);
     expect(streamEvents).toHaveBeenCalledTimes(1);
   });
@@ -532,22 +529,21 @@ describe("account nested-generation settlement", () => {
         if (part.type === "data-nested-stream") ac.abort();
       },
     };
-    await expect(
-      settle(
-        runNativeStreamingTurn({
-          userId: "user-1",
-          connectionId: "conn-1",
-          provider: "DEEPSEEK",
-          backendKind: "LOCAL_BYOK",
-          modelName: "deepseek-chat",
-          systemPrompt: "system",
-          messages: [userMsg("review my resume")],
-          writer: sink as never,
-          signal: ac.signal,
-          deps: { languageModel: singleToolModel("review_resume") as never },
-        }),
-      ),
-    ).rejects.toMatchObject({ name: "AbortError" });
+    const reviewTool = buildReviewResumeTool({
+      userId: "user-1",
+      model: model(),
+      provider: "DEEPSEEK",
+      modelName: "deepseek-chat",
+      writer: sink as never,
+      guard: { running: false },
+    });
+    const output = await settle(
+      reviewTool.execute!(
+        {},
+        { toolCallId: "tc-review_resume", abortSignal: ac.signal } as never,
+      ) as Promise<unknown>,
+    );
+    expect(output).toMatchObject({ status: "generation_failed" });
     expect(saveReview).not.toHaveBeenCalled();
     expect(chunks.filter((chunk) => chunk.type === "text-delta")).toHaveLength(0);
   });

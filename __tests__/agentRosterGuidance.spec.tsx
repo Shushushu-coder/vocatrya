@@ -117,7 +117,7 @@ describe("refusal prompts follow the registered tool set", () => {
     expect(prompt).toContain("notion_append_content appends");
     expect(prompt).toContain("notion_update_record changes");
     expect(prompt).toContain("notion_update_content edits text already on a page");
-    expect(prompt).toContain("no confirmation card");
+    expect(prompt).toContain("It does not delete the page");
     expect(prompt).toContain("notion_delete_pages moves every page");
     expect(prompt).toContain("never split a batch");
     expect(prompt).not.toContain(READ_ONLY);
@@ -186,6 +186,7 @@ describe("refusal prompts follow the registered tool set", () => {
     expect(AGENT_ROLE_TOOL_ALLOWLIST.pilot).toEqual([
       "list_jobs",
       "list_questions",
+      "query_workspace_sql",
       "questions_write",
       "get_job",
       "list_interviews",
@@ -210,6 +211,7 @@ describe("refusal prompts follow the registered tool set", () => {
       "today_plan_read",
       "today_plan",
       "search_past_conversations",
+      "user_memory",
       "list_tasks",
       "task_write",
       "list_job_notes",
@@ -230,6 +232,7 @@ describe("refusal prompts follow the registered tool set", () => {
     expect(AGENT_ROLE_TOOL_ALLOWLIST.reflect).toEqual([
       "list_jobs",
       "list_questions",
+      "query_workspace_sql",
       "get_job",
       "list_interviews",
       "read_webpage",
@@ -240,6 +243,7 @@ describe("refusal prompts follow the registered tool set", () => {
       "feishu_read_doc",
       "today_plan_read",
       "search_past_conversations",
+      "user_memory",
       "list_tasks",
       "list_job_notes",
       "list_reminders",

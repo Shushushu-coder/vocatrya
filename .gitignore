@@ -103,6 +103,10 @@ evals/*/_investigate-*
 # Launch-video workspace (Remotion/HyperFrames), not committed until one is chosen
 /video/
 
+# Local video/TTS model downloads accidentally placed at the repo root
+/en_US-lessac-medium.onnx
+/en_US-lessac-medium.onnx.json
+
 # Internal agent/dev docs maintained locally, not published to the remote
 /AGENTS.md
 /AGENTS_PROMPTS.md

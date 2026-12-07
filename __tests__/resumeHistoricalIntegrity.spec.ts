@@ -120,10 +120,21 @@ describe("version-owned title authority", { timeout: 20_000 }, () => {
   });
   it("old backup rows restore null and never fall back to a live title", async () => {
     const g = await graph();
-    const { materialTitleSnapshot: _snapshot, ...oldRow } = g.item;
+    const {
+      materialTitleSnapshot: _snapshot,
+      itemMetaSnapshot: _metaSnapshot,
+      ...oldRow
+    } = g.item;
     const restored = BackupDataSchema.parse({ ResumeVariantSectionItem: [oldRow] }).ResumeVariantSectionItem[0];
     expect(restored.materialTitleSnapshot).toBeNull();
-    await db.resumeVariantSectionItem.update({ where: { id: g.item.id }, data: { materialTitleSnapshot: restored.materialTitleSnapshot } });
+    expect(restored.itemMetaSnapshot).toBeNull();
+    await db.resumeVariantSectionItem.update({
+      where: { id: g.item.id },
+      data: {
+        materialTitleSnapshot: restored.materialTitleSnapshot,
+        itemMetaSnapshot: restored.itemMetaSnapshot,
+      },
+    });
     const version = await variants().getVersion(g.versionId);
     expect(projectResumeVariantText(version)).not.toContain("Captured A");
     expect((await readAbResumeVariant(db, userId, g.variant.id))!.text).not.toContain("Captured A");

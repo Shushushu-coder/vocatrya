@@ -130,6 +130,7 @@ describe("ResumeVariantWorkspacePage fail-closed version query", () => {
     expect(renderWorkspace).toHaveBeenCalledWith({
       variantId: "var-1",
       initialVersionId: "ver-1",
+      initialLeftTab: "materials",
     });
     expect(screen.getByTestId("resume-variant-workspace")).toBeInTheDocument();
   });
@@ -145,6 +146,7 @@ describe("ResumeVariantWorkspacePage fail-closed version query", () => {
     expect(renderWorkspace).toHaveBeenCalledWith({
       variantId: "var-1",
       initialVersionId: undefined,
+      initialLeftTab: "materials",
     });
     expect(screen.getByTestId("resume-variant-workspace")).toBeInTheDocument();
   });
@@ -160,6 +162,7 @@ describe("ResumeVariantWorkspacePage fail-closed version query", () => {
     expect(renderWorkspace).toHaveBeenCalledWith({
       variantId: "var-1",
       initialVersionId: undefined,
+      initialLeftTab: "materials",
     });
   });
 
@@ -174,6 +177,7 @@ describe("ResumeVariantWorkspacePage fail-closed version query", () => {
     expect(renderWorkspace).toHaveBeenCalledWith({
       variantId: "var-1",
       initialVersionId: undefined,
+      initialLeftTab: "materials",
     });
   });
 
@@ -196,6 +200,7 @@ describe("ResumeVariantWorkspacePage fail-closed version query", () => {
     expect(renderWorkspace).toHaveBeenCalledWith({
       variantId: "var-1",
       initialVersionId: "ver-1",
+      initialLeftTab: "materials",
     });
   });
 });

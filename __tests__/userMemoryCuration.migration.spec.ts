@@ -42,11 +42,12 @@ describe("UserMemoryEntry curation migration (M2.1)", () => {
     const prisma = new PrismaClient({ datasources: { db: { url: ctx.url } } });
     try {
       migrateDeploy(ctx.url, schemaPath);
-      const userId = await seedAccount(
-        prisma,
-        `memory-cur-${Date.now()}@example.com`,
-      );
+      const userId = `u-mem-cur-${Date.now()}`;
       const now = new Date().toISOString();
+      await prisma.$executeRaw`
+        INSERT INTO User (id, name, email, password, createdAt)
+        VALUES (${userId}, 'Test User', ${`memory-cur-${Date.now()}@example.com`}, 'x', ${now})
+      `;
       // An AI-extracted M2 row (pointer set) and a hand-written M2 row.
       await prisma.$executeRaw`
         INSERT INTO UserMemoryEntry (id, userId, category, key, content, sourceConversationId, createdAt, updatedAt)

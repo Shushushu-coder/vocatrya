@@ -988,11 +988,16 @@ export class ResumeVariantService {
     }
   }
 
-  private async deleteUnreferencedArtifactsInTransaction(tx: Prisma.TransactionClient, versionId: string) {
+  private async deleteUnreferencedArtifactsInTransaction(
+    tx: Prisma.TransactionClient,
+    versionId: string,
+    preserveArtifactId?: string | null,
+  ) {
     const artifacts = await tx.resumeArtifact.findMany({
       where: {
         resumeVariantVersionId: versionId,
         submittedAttempts: { none: {} },
+        ...(preserveArtifactId ? { id: { not: preserveArtifactId } } : {}),
       },
       select: { id: true, storageKey: true },
     });
@@ -1348,13 +1353,14 @@ export class ResumeVariantService {
     tx: Prisma.TransactionClient,
     versionId: string,
     submissionLabel?: string | null,
+    preserveArtifactId?: string | null,
   ) {
     const version = await this.requireOwnedVersion(versionId, tx);
     this.assertNotArchived(version.resumeVariant.archivedAt);
     if (version.status !== RESUME_VERSION_STATUS.DRAFT) {
       return this.markSubmittedInTransaction(tx, versionId);
     }
-    await this.deleteUnreferencedArtifactsInTransaction(tx, versionId);
+    await this.deleteUnreferencedArtifactsInTransaction(tx, versionId, preserveArtifactId);
     const trimmed = optionalTrimmed(submissionLabel);
     // Acquires SQLite's RESERVED write lock before copyVersionGraphInTransaction allocates versionNumber.
     const changed = await tx.resumeVariantVersion.updateMany({

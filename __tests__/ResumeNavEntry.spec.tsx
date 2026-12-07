@@ -79,21 +79,21 @@ describe("resume variants in the desktop sidebar", () => {
   it("renders the entry when the resume capability is on", () => {
     renderSidebar();
     expect(
-      screen.getByRole("link", { name: "Resume Variants" }),
+      screen.getByRole("link", { name: "My Resumes" }),
     ).toHaveAttribute("href", "/dashboard/profile/resumes");
   });
 
   it("hides the entry when the resume capability is off", () => {
     renderSidebar("/dashboard", false);
     expect(
-      screen.queryByRole("link", { name: "Resume Variants" }),
+      screen.queryByRole("link", { name: "My Resumes" }),
     ).not.toBeInTheDocument();
   });
 
   it("marks only the resume variants link active on resume routes", () => {
     renderSidebar("/dashboard/profile/resumes");
     expect(
-      screen.getByRole("link", { name: "Resume Variants" }),
+      screen.getByRole("link", { name: "My Resumes" }),
     ).toHaveAttribute("aria-current", "page");
     expect(
       screen.getByRole("link", { name: "Application Profile" }),
@@ -103,7 +103,7 @@ describe("resume variants in the desktop sidebar", () => {
   it("keeps the resume variants link active on a nested variant route", () => {
     renderSidebar("/dashboard/profile/resumes/variant-1");
     expect(
-      screen.getByRole("link", { name: "Resume Variants" }),
+      screen.getByRole("link", { name: "My Resumes" }),
     ).toHaveAttribute("aria-current", "page");
     expect(
       screen.getByRole("link", { name: "Application Profile" }),
@@ -127,7 +127,7 @@ describe("resume variants in the narrow-screen sheet", () => {
 
   it("shows the entry between Analytics and Jobs", async () => {
     await openSheet();
-    const resumes = screen.getByRole("link", { name: "Resume Variants" });
+    const resumes = screen.getByRole("link", { name: "My Resumes" });
     expect(resumes).toHaveAttribute("href", "/dashboard/profile/resumes");
     const links = screen
       .getAllByRole("link")
@@ -140,7 +140,7 @@ describe("resume variants in the narrow-screen sheet", () => {
   it("hides the entry when the resume capability is off", async () => {
     await openSheet(false);
     expect(
-      screen.queryByRole("link", { name: "Resume Variants" }),
+      screen.queryByRole("link", { name: "My Resumes" }),
     ).not.toBeInTheDocument();
   });
 });

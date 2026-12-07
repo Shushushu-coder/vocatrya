@@ -122,7 +122,7 @@ describe("career-dialogue prompt without a task binding", () => {
 
 
 describe("To-do tool behavior on ordinary conversations", () => {
-  it.each(["insight", "pilot", "reflect"] as const)("shares today_plan_read across roles and restricts today_plan writes to Pilot (D02)", (agentRole) => {
+  it.each(["insight", "pilot", "reflect"] as const)("shares today_plan_read across roles and restricts today_plan writes to Pilot (D02)", async (agentRole) => {
     for (const freshNativeFull of [false, true]) {
       for (const permissionMode of ["ask", "rules", "full"] as const) {
         const tools = buildAgentTools({
@@ -135,10 +135,10 @@ describe("To-do tool behavior on ordinary conversations", () => {
         expect(tools.today_plan_read).toBeDefined();
         if (agentRole === "pilot") {
           expect(tools.today_plan).toBeDefined();
-          const gate = tools.today_plan.needsApproval as (input: { action: string }) => boolean;
-          expect(gate({ action: "suggest" })).toBe(true);
+          const gate = tools.today_plan.needsApproval as (input: { action: string }) => boolean | Promise<boolean>;
+          expect(await gate({ action: "suggest" })).toBe(true);
           for (const action of ["add", "rename", "complete", "uncomplete", "move", "remove"]) {
-            expect(gate({ action })).toBe(false);
+            expect(await gate({ action })).toBe(false);
           }
         } else {
           expect(tools.today_plan).toBeUndefined();

@@ -32,7 +32,7 @@ describe("Agent preferences and creation-time permission contract", () => {
     expect(agentToolApproval("match_job", true, "full")).toBe("always");
     expect(agentToolApproval("match_job", false, "rules")).toBe("none");
     expect(agentToolApproval("notion_create_page", true, "rules")).toBe("always");
-    expect(agentToolApproval("notion_create_page", true, "full")).toBe("none");
+    expect(agentToolApproval("notion_create_page", true, "full")).toBe("always");
     expect(agentToolApproval("future_unknown_write", true, "rules")).toBe("none"); // Not registered; no capability is added.
   });
   it("empty personal instructions disable injection; nonempty ones are labelled as preferences", () => {

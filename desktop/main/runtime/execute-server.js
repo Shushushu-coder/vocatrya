@@ -91,7 +91,16 @@ function readString(value, maxChars) {
 // connection-service.js; `token` is the same internal secret that guards
 // the desktop → backend internal API. Returns the http.Server — call
 // listen() via startExecutionServer.
-function createExecutionServer({ token, service, maxBodyBytes } = {}) {
+function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
+  const emitDiag = (event) => {
+    if (typeof diag === "function") {
+      try {
+        diag(event);
+      } catch {
+        // Diagnostics must never break request handling.
+      }
+    }
+  };
   const bodyCap =
     typeof maxBodyBytes === "number" && maxBodyBytes > 0
       ? maxBodyBytes
@@ -232,14 +241,15 @@ function createExecutionServer({ token, service, maxBodyBytes } = {}) {
                   result.code === "NATIVE_STREAM_BROKEN")
                 ? "TRANSIENT_UPSTREAM"
                 : "AUTH_QUOTA_CONFIG";
-          console.error("[execute-server] native_turn_failed", JSON.stringify({
+          emitDiag({
+            event: "native_turn_failed",
             code: result.code,
             conversationId: session.conversationId,
             requestId: session.requestId,
             turnKey: session.turnKey,
             executionPath: session.executionPath || "NATIVE_CODEX_V1",
             errorCategory,
-          }));
+          });
         }
         write(result.ok ? { type: "completed", text: result.text } : { type: "error", code: result.code });
         if (!res.destroyed) res.end();

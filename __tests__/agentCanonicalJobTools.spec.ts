@@ -47,6 +47,7 @@ describe("list_jobs and get_job", () => {
       "update_application_status",
       "list_jobs",
       "list_questions",
+      "query_workspace_sql",
       "questions_write",
       "get_job",
       "list_interviews",
@@ -57,6 +58,7 @@ describe("list_jobs and get_job", () => {
       "today_plan_read",
       "today_plan",
       "search_past_conversations",
+      "user_memory",
       "list_tasks",
       "task_write",
       "list_job_notes",
@@ -77,7 +79,7 @@ describe("list_jobs and get_job", () => {
     expect(buildGetJobTool("user-1").needsApproval).toBeUndefined();
   });
 
-  it("registers questions_write only for Pilot and never lifts its approval gate", () => {
+  it("registers questions_write only for Pilot and preserves its approval contract", async () => {
     for (const permissionMode of ["ask", "rules", "full"] as const) {
       const pilotTools = buildAgentTools({
         ...toolCtx,
@@ -86,9 +88,13 @@ describe("list_jobs and get_job", () => {
       });
       expect(Object.keys(pilotTools)).toContain("questions_write");
       expect(pilotTools.questions_write.needsApproval).toBeTypeOf("function");
-      expect(
-        (pilotTools.questions_write.needsApproval as () => boolean)(),
-      ).toBe(true);
+      const gate = pilotTools.questions_write.needsApproval as (
+        input?: Record<string, unknown>,
+      ) => boolean | Promise<boolean>;
+      // Editing existing questions always requires approval in every mode;
+      // low-risk local create only lifts in rules mode (MHNL-S3).
+      expect(await gate({ action: "update" })).toBe(true);
+      expect(await gate({ action: "create" })).toBe(permissionMode !== "rules");
 
       const reflectTools = buildAgentTools({
         ...toolCtx,

@@ -338,10 +338,10 @@ describe("getJobConnections", () => {
       submittedAgainstJdVersionId: jdV1.id,
     });
 
-    // The plan and the JD both move on after the submission.
+    // The plan and the JD both move on after the submission (submission auto-derives the next working draft).
     await createJdVersion(opportunity.id, 2);
-    await variants.createBlankDraft(variant.id);
-    await variants.updateTargetJob(variant.currentVersionId!, null);
+    const updatedVariant = await variants.getVariant(variant.id);
+    await variants.updateTargetJob(updatedVariant.currentVersionId!, null);
 
     const view = await getJobConnections(
       prisma,

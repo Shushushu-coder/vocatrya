@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ResumeExportControl } from "@/components/career/resume-variant/ResumeExportControl";
 import { ResumePreview } from "@/components/career/resume-variant/ResumePreview";
 import { ResumeVariantWorkspace } from "@/components/career/resume-variant/ResumeVariantWorkspace";
@@ -221,16 +222,20 @@ it("keeps the draft unexported when flushing edits before export fails", async (
 });
 
 it("exports draft DOCX through the ephemeral server endpoint without persistence", async () => {
+  const user = userEvent.setup();
   control("DRAFT");
-  fireEvent.click(screen.getByRole("button", { name: "Export DOCX" }));
+  await user.click(screen.getByRole("button", { name: "Export options" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Export DOCX" }));
   await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
   expect(fetch).toHaveBeenCalledWith("/api/profile/resume-artifacts?versionId=version-1&format=DOCX&ephemeral=1", { method: "POST" });
   expect(downloadClick.mock.instances[0]).toHaveAttribute("download", "张三_校园.docx");
 });
 
 it("exports immutable DOCX through the persistent artifact flow", async () => {
+  const user = userEvent.setup();
   control("FROZEN");
-  fireEvent.click(screen.getByRole("button", { name: "Export DOCX" }));
+  await user.click(screen.getByRole("button", { name: "Export options" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Export DOCX" }));
   await waitFor(() => expect(downloadClick).toHaveBeenCalledOnce());
   expect(fetch).toHaveBeenNthCalledWith(1, "/api/profile/resume-artifacts?versionId=version-1&format=DOCX", { method: "POST" });
   expect(fetch).toHaveBeenNthCalledWith(2, "/api/profile/resume-artifacts/artifact-1", { cache: "no-store" });

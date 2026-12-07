@@ -184,7 +184,7 @@ it("W7: 素材→创建/复用→编辑重开→冻结→预览数据源→导�
   const sSkill = await variantsFor().createSection({ versionId: v1, title: "技能", systemKind: "SKILLS" });
 
   const eduItem = await variantsFor().createSectionItem({ sectionId: sEdu.id, careerMaterialItemId: edu.id });
-  expect(eduItem.materialTitleSnapshot).toBe(edu.title);
+  expect(eduItem.materialTitleSnapshot).toBe("南京大学 · 学士 · 计算机科学与技术");
   expect(eduItem.itemKind).toBe("EDUCATION");
   const internItem = await variantsFor().createSectionItem({ sectionId: sExp.id, careerMaterialItemId: intern.id });
   expect(internItem.itemKind).toBe("INTERNSHIP");
@@ -210,6 +210,7 @@ it("W7: 素材→创建/复用→编辑重开→冻结→预览数据源→导�
   expect(fp1.header.headline).toBe("后端开发应届生 · 2025届");
   expect(reopened.sections).toHaveLength(3);
   expect(fp1.sections[1].items[0].expressions).toEqual([
+    "订单接口 P99 延迟降低 32%",
     "负责订单服务接口开发与性能压测",
     "推动慢查询治理，P99 延迟降低 32%",
   ]);
@@ -255,7 +256,7 @@ it("W7: 素材→创建/复用→编辑重开→冻结→预览数据源→导�
   // G. Preview data source + synthetic PDF artifact storage round-trip.
   const previewSource = await variantsFor().getVersion(v1);
   expect(previewSource.sections.map((s) => s.title)).toEqual(["教育经历", "实习经历", "技能"]);
-  expect(previewSource.sections[1].items[0].materialTitleSnapshot).toBe(intern.title);
+  expect(previewSource.sections[1].items[0].materialTitleSnapshot).toBe("示例科技 · 后端实习生");
   record("preview-datasource", true, "getVersion feeds ResumePreview/print page");
 
   const artifact = await artifactsFor().createExport(v1, PDF_BYTES);
@@ -263,7 +264,7 @@ it("W7: 素材→创建/复用→编辑重开→冻结→预览数据源→导�
   const onDisk = await fs.promises.readFile(storedPath);
   expect(onDisk.equals(PDF_BYTES)).toBe(true);
   expect(artifact.sha256).toBe(createHash("sha256").update(PDF_BYTES).digest("hex"));
-  expect(artifact.fileName).toBe("王验收_W7 验收简历.pdf");
+  expect(artifact.fileName).toBe("王验收-W7_验收简历-13800001111.pdf");
   const downloaded = await artifactsFor().openForDownload(artifact.id);
   expect(downloaded.bytes.equals(PDF_BYTES)).toBe(true);
   const reused = await artifactsFor().findReusableExport(v1);

@@ -768,6 +768,9 @@ if (!singleInstance) {
         const started = await startExecutionServer({
           token: internalToken,
           service: connectionOps,
+          diag: (event) => {
+            console.error("[execute-server]", JSON.stringify(event));
+          },
         });
         execServer = started.server;
         execServerUrl = `http://127.0.0.1:${started.port}`;
