@@ -82,7 +82,9 @@ it("creates canonical facts, original expressions and evidence links atomically 
   expect(parseResumeItemMetaSnapshot(internshipItem?.itemMetaSnapshot)).toMatchObject({
     primaryTitle: "某科技公司", secondaryTitle: "后端开发实习", dateRangeText: "2025.03 – 2025.06",
   });
-  expect(internshipItem?.expressions.map((expression) => expression.kind)).toEqual(["BODY", "BULLET"]);
+  expect(internshipItem?.expressions).toMatchObject([
+    { content: internshipBullet, kind: "BULLET", sortOrder: 0 },
+  ]);
   expect(version.status).toBe("DRAFT");
   expect(version.createdVia).toBe("IMPORT");
   expect(version.sections.map((section) => section.title)).toEqual(importFixture.sections.map((section) => section.title));
@@ -158,4 +160,38 @@ it("keeps imported frozen titles stable in actual Agent get/review tools after m
   await review.execute!({}, { toolCallId: "review-history", messages: [] });
   const prompt = mocks.generation.mock.calls.at(-1)![0].prompt;
   expect(prompt).toContain(title); expect(prompt).not.toContain("LIVE RENAMED MATERIAL MUST NOT APPEAR");
+});
+
+it("keeps skill descriptions and source evidence when removing repeated headings", async () => {
+  const request = await input();
+  const internship = request.parsed.sections[1].items[0];
+  const oldHeading = internship.expressions[0];
+  const heading = "某科技公司 ｜ 后端开发实习 2025.3–2025.06";
+  internship.structuredFields.startDate = "2025.3";
+  internship.sourceText = internship.sourceText.replace(oldHeading, heading);
+  internship.expressions[0] = heading;
+  internship.evidenceCandidates.push({ content: heading, kind: "OTHER", expressionIndex: 0 });
+
+  const skill = request.parsed.sections[3].items[0];
+  const description = "用 TypeScript 和 PostgreSQL 开发订单系统。";
+  skill.sourceText = `TypeScript：${description}`;
+  skill.expressions = [skill.sourceText];
+  skill.evidenceCandidates = [{ content: skill.sourceText, kind: "SKILL_USAGE", expressionIndex: 0 }];
+  request.rawText = [request.parsed.profileSourceText, ...request.parsed.sections.flatMap((section) => [
+    section.title, ...section.items.map((item) => item.sourceText),
+  ])].join("\n");
+
+  const variant = await persistResumeImport(db, userId, request, env);
+  const version = await new ResumeVariantService(db, userId, env).getVersion(variant.currentVersionId!);
+  const savedInternship = version.sections.find((section) => section.title === "实习经历")!.items[0];
+  const savedSkill = version.sections.find((section) => section.title === "技能")!.items[0];
+
+  expect(parseResumeItemMetaSnapshot(savedInternship.itemMetaSnapshot)).toMatchObject({
+    primaryTitle: "某科技公司", secondaryTitle: "后端开发实习", dateRangeText: "2025.03 – 2025.06",
+  });
+  expect(savedInternship.expressions).toMatchObject([{ content: internshipBullet, kind: "BULLET" }]);
+  expect(await db.careerEvidence.findFirst({ where: { materialItemId: savedInternship.careerMaterialItemId!, content: heading } })).toBeTruthy();
+  expect(savedSkill.expressions).toMatchObject([{ content: description, evidenceStatus: "LINKED" }]);
+  expect(await db.resumeExpressionEvidence.findFirst({ where: { resumeExpressionId: savedSkill.expressions[0].id } }))
+    .toMatchObject({ evidenceContentSnapshot: skill.sourceText });
 });

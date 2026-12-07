@@ -4,10 +4,10 @@ import { managedLockFromRow } from "@/lib/ai/managed-provenance";
 import { assertResumeV1Writable } from "./capabilities";
 import { hashEvidenceContent } from "./resumeProvenanceService";
 import { buildResumeHeaderSnapshot } from "./resumeHeaderSnapshot";
-import { buildResumeItemMetaFromImport, resumeItemMetaMirrorTitle, serializeResumeItemMetaSnapshot } from "./resumeItemMeta";
+import { buildResumeItemMetaFromImport, resumeItemMetaMirrorTitle, serializeResumeItemMetaSnapshot, type ResumeItemMetaSnapshot } from "./resumeItemMeta";
 import { resolveCompany } from "@/lib/jobs/resolve";
 import { ResumeVariantService } from "./resumeVariantService";
-import { importDate, importProfileFields, validateResumeImport, type ParsedResumeImport, type ResumeImportItem } from "./resumeImportContract";
+import { importDate, importProfileFields, normalizeImportMatchText, validateResumeImport, type ParsedResumeImport, type ResumeImportItem } from "./resumeImportContract";
 import {
   canonicalImportSelection,
   isDefaultImportSelection,
@@ -64,6 +64,32 @@ function comparableImportPhone(value: string) {
   const compact = value.normalize("NFKC").replace(/[\s().\-\u2010-\u2013]/g, "");
   // Only fold the China country code for mainland mobile numbers.
   return compact.replace(/^(?:\+86|0086)(1[3-9]\d{9})$/, "$1");
+}
+
+function comparableImportHeading(value: string | null) {
+  return normalizeImportMatchText(value ?? "")
+    .replace(/(\d{4})[./年-](\d{1,2})月?(?!\d)/g, (_, year, month) => `${year}.${month.padStart(2, "0")}`)
+    .replace(/至(?=\d{4})/g, "-")
+    .replace(/[/,()]/g, "");
+}
+
+function importedBody(content: string, type: ResumeImportItem["type"], meta: ResumeItemMetaSnapshot) {
+  const firstLine = content.split(/\r?\n/, 1)[0];
+  const primary = comparableImportHeading(meta.primaryTitle);
+  if (!primary) return content;
+  const title = primary + comparableImportHeading(meta.secondaryTitle);
+  const datedTitle = title + comparableImportHeading(meta.dateRangeText);
+  const heading = comparableImportHeading(firstLine);
+  if ([primary, title, datedTitle, datedTitle + comparableImportHeading(meta.locationText)].includes(heading)) {
+    return content.slice(firstLine.length).trimStart();
+  }
+  if (type === "SKILL") {
+    const colon = firstLine.search(/[:：]/);
+    if (colon >= 0 && normalizeImportMatchText(firstLine.slice(0, colon)) === normalizeImportMatchText(meta.primaryTitle ?? "")) {
+      return content.slice(colon + 1).trimStart();
+    }
+  }
+  return content;
 }
 
 export async function inspectResumeImport(db: ImportDb, userId: string, parsed: ParsedResumeImport) {
@@ -181,12 +207,15 @@ export async function persistResumeImport(db: PrismaClient, userId: string, inpu
             itemMetaSnapshot: serializeResumeItemMetaSnapshot(meta),
             itemKind: item.type, sortOrder: itemOrder,
           } });
-          for (const [expressionOrder, content] of item.expressions.entries()) {
+          let sortOrder = 0;
+          for (const [expressionOrder, original] of item.expressions.entries()) {
+            // Validate and retain original source and evidence; only the draft body omits a duplicated heading.
+            const content = expressionOrder === 0 ? importedBody(original, item.type, meta) : original;
             const candidates = item.evidenceCandidates.filter((candidate) => candidate.expressionIndex === expressionOrder);
-            const expression = await tx.resumeExpression.create({ data: {
-              resumeVariantSectionItemId: sectionItem.id, content, kind: expressionOrder === 0 ? "BODY" : "BULLET", sortOrder: expressionOrder,
+            const expression = content ? await tx.resumeExpression.create({ data: {
+              resumeVariantSectionItemId: sectionItem.id, content, kind: expressionOrder === 0 ? "BODY" : "BULLET", sortOrder: sortOrder++,
               evidenceStatus: candidates.length ? "LINKED" : "UNLINKED",
-            } });
+            } }) : null;
             for (const candidate of candidates) {
               const evidence = await tx.careerEvidence.findFirst({ where: {
                 materialItemId: material.id, content: candidate.content, kind: candidate.kind, archivedAt: null,
@@ -195,6 +224,7 @@ export async function persistResumeImport(db: PrismaClient, userId: string, inpu
                 metricText: candidate.kind === "METRIC" ? candidate.content : null,
                 origin: "IMPORT", verificationStatus: "USER_CONFIRMED", sortOrder: expressionOrder,
               } });
+              if (!expression) continue;
               await tx.resumeExpressionEvidence.upsert({
                 where: { resumeExpressionId_careerEvidenceId: { resumeExpressionId: expression.id, careerEvidenceId: evidence.id } },
                 update: {}, create: {
