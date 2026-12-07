@@ -7,8 +7,8 @@ import {
   makeAbTestDbUrl,
   migrateDeploy,
   preparePrismaProject,
-} from "./helpers/abSchemaTestDb";
-import { seedAccount } from "./helpers/backupTestDb";
+} from "../helpers/abSchemaTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const SUFFIX = "agent_task_harness";
 

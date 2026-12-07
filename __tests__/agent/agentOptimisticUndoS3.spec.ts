@@ -4,7 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import type { UIMessage } from "ai";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
@@ -19,7 +19,7 @@ vi.mock("@/actions/shared", () => ({ requireUser: async () => ({ id: seam.userId
 import { undoOptimisticAgentWriteAction } from "@/actions/operationProposal.actions";
 import { buildAgentTools } from "@/lib/agent/tools";
 import { optimisticUndoMetaOf } from "@/lib/agent/optimisticUndo";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const prisma = new PrismaClient({ datasources: { db: { url: ctx.url } } });
 let userId: string;

@@ -22,8 +22,8 @@ import {
   makeAbTestDbUrl,
   migrateDeploy,
   preparePrismaProject,
-} from "./helpers/abSchemaTestDb";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+} from "../helpers/abSchemaTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 vi.mock("@/lib/ai/streaming-execution", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/ai/streaming-execution")>();
@@ -34,7 +34,7 @@ vi.mock("@/lib/ai/streaming-execution", async (importOriginal) => {
 });
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/abSchemaTestDb");
+  const helpers = await import("../helpers/abSchemaTestDb");
   return helpers.makeAbTestDbUrl();
 });
 

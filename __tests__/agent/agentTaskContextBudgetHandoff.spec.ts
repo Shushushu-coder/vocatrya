@@ -7,8 +7,8 @@ import {
   estimateContextTokens,
   type CareerDialogueContextInput,
 } from "@/lib/agent/contextBudget";
-import golden from "./fixtures/contextBudgetNonTaskGolden.json";
-import { NON_TASK_INVARIANCE_CASES } from "./helpers/contextBudgetInvarianceInputs";
+import golden from "../fixtures/contextBudgetNonTaskGolden.json";
+import { NON_TASK_INVARIANCE_CASES } from "../helpers/contextBudgetInvarianceInputs";
 
 const HANDOFF = "Active task state (system-maintained):\nTask: 面试冲刺 · milestone=PRACTICING";
 

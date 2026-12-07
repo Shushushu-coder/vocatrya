@@ -21,8 +21,8 @@ import {
 import { extractAgentFile } from "@/lib/agent/agentFiles.server";
 import { buildCareerDialogueContext } from "@/lib/agent/contextBudget";
 import { admitConversationRequest } from "@/lib/agent/conversationRequest";
-import { makeAbTestDbUrl, preparePrismaProject, migrateDeploy } from "./helpers/abSchemaTestDb";
-import { seedAccount } from "./helpers/backupTestDb";
+import { makeAbTestDbUrl, preparePrismaProject, migrateDeploy } from "../helpers/abSchemaTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const filePart = (
   id: string,

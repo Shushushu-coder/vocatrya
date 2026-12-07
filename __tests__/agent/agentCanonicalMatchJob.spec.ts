@@ -44,8 +44,8 @@ import {
   makeAbTestDbUrl,
   migrateDeploy,
   preparePrismaProject,
-} from "./helpers/abSchemaTestDb";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+} from "../helpers/abSchemaTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 vi.mock("@/lib/ai/structured-execution", async (importOriginal) => {
   const actual = await importOriginal<
@@ -58,7 +58,7 @@ vi.mock("@/lib/ai/structured-execution", async (importOriginal) => {
 });
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/abSchemaTestDb");
+  const helpers = await import("../helpers/abSchemaTestDb");
   const url = helpers.makeAbTestDbUrl();
   return url;
 });

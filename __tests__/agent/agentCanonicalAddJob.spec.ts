@@ -13,7 +13,7 @@ import { jobDescriptionEditorHtml } from "@/lib/jobs/description";
 import {
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
 vi.mock("@/lib/jobs/createJobFromNames", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/jobs/createJobFromNames")>();
@@ -27,7 +27,7 @@ vi.mock("@/lib/jobs/createJobFromNames", async (importOriginal) => {
 // The career barrel imports db before module body env assignment. Bind the
 // disposable database explicitly so a worktree needs no production .env.
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const ctx = helpers.makeTestDbUrl();
   helpers.pushSchema(ctx.url);
   return ctx;

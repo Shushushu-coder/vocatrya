@@ -19,7 +19,7 @@ import {
 import { AB_ROLLOUT_SCOPE_ENV, AB_RUNTIME_FEATURE_ENV, activateFreshAbNative } from "@/lib/career";
 import { reconcileReminders } from "@/lib/reminders/reminderService";
 import { REMINDER_SOURCE_TYPE, REMINDER_STATUS } from "@/lib/reminders/shared";
-import { makeTestDbUrl, pushSchema, resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { makeTestDbUrl, pushSchema, resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const ctx = makeTestDbUrl();
 const prisma = new PrismaClient({ datasources: { db: { url: ctx.url } } });

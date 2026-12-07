@@ -22,11 +22,11 @@ import {
 } from "@/lib/agent/task/agentTaskStore";
 import { loadLatestHandoff } from "@/lib/agent/task/agentTaskHandoffStore";
 import { listTaskEvents } from "@/lib/agent/task/agentTaskEvents";
-import { resetDisposableDb } from "./helpers/backupTestDb";
-import { seedSprint, type Sprint } from "./helpers/agentTaskHandoffFixtures";
+import { resetDisposableDb } from "../helpers/backupTestDb";
+import { seedSprint, type Sprint } from "../helpers/agentTaskHandoffFixtures";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

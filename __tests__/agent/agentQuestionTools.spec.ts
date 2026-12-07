@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { seedAccount, resetDisposableDb } from "./helpers/backupTestDb";
+import { seedAccount, resetDisposableDb } from "../helpers/backupTestDb";
 import db from "@/lib/db";
 import { listQuestionsForAgent } from "@/lib/agent/questionRead";
 import {
@@ -10,7 +10,7 @@ import { buildListQuestionsTool } from "@/lib/agent/tools/listQuestions";
 import { buildQuestionsWriteTool } from "@/lib/agent/tools/questionsWrite";
 
 const ctx = await vi.hoisted(async () => {
-  const h = await import("./helpers/backupTestDb");
+  const h = await import("../helpers/backupTestDb");
   const d = h.makeTestDbUrl();
   h.pushSchema(d.url);
   return d;

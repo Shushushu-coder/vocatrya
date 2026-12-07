@@ -11,11 +11,11 @@ import { createHash } from "node:crypto";
 import { buildAgentChatSystemPrompt } from "@/lib/agent/prompt";
 import { agentToolApproval, effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
 import { buildCareerDialogueContext } from "@/lib/agent/contextBudget";
-import golden from "./fixtures/agentPromptToolsNonTaskGolden.json";
+import golden from "../fixtures/agentPromptToolsNonTaskGolden.json";
 import { AGENT_CHAT_TERMINAL_TOOLS } from "@/models/agent.model";
 import { buildTodayPlanTool } from "@/lib/agent/tools/todayPlan";
 import { buildAgentTools } from "@/lib/agent/tools";
-import { NON_TASK_INVARIANCE_CASES } from "./helpers/contextBudgetInvarianceInputs";
+import { NON_TASK_INVARIANCE_CASES } from "../helpers/contextBudgetInvarianceInputs";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const ROLES = [null, undefined, "insight", "pilot", "reflect", "bogus"] as const;

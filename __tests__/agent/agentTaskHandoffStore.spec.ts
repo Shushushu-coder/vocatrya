@@ -17,11 +17,11 @@ import {
 } from "@/lib/agent/task/agentTaskPointers";
 import { listTaskEvents } from "@/lib/agent/task/agentTaskEvents";
 import { getAgentTask } from "@/lib/agent/task/agentTaskStore";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
-import { handoffStateFor, seedSprint, type Sprint } from "./helpers/agentTaskHandoffFixtures";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
+import { handoffStateFor, seedSprint, type Sprint } from "../helpers/agentTaskHandoffFixtures";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

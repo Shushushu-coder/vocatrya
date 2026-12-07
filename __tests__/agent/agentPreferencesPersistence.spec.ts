@@ -9,7 +9,7 @@ import { admitConversationRequest, finishConversationRequest } from "@/lib/agent
 import { collectBackupData } from "@/lib/backup/export";
 import { listArchivedChatConversations, getOwnedChatConversation } from "@/lib/agent/chatConversationStore";
 import { NOTION_REMOTE } from "@/lib/extensions/notion/constants";
-import { makeTestDbUrl, pushSchema, seedAccount } from "./helpers/backupTestDb";
+import { makeTestDbUrl, pushSchema, seedAccount } from "../helpers/backupTestDb";
 
 const state = vi.hoisted(() => ({ db: null as unknown as PrismaClient }));
 vi.mock("@/lib/db", () => ({ default: new Proxy({}, { get: (_t, key) => { const v = state.db[key as keyof PrismaClient]; return typeof v === "function" ? v.bind(state.db) : v; } }) }));

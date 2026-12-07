@@ -17,11 +17,11 @@ import {
 } from "@/lib/agent/task/agentTaskStore";
 import { buildCareerDialogueContext } from "@/lib/agent/contextBudget";
 import { buildAgentChatSystemPrompt } from "@/lib/agent/prompt";
-import { resetDisposableDb } from "./helpers/backupTestDb";
-import { seedSprint, type Sprint } from "./helpers/agentTaskHandoffFixtures";
+import { resetDisposableDb } from "../helpers/backupTestDb";
+import { seedSprint, type Sprint } from "../helpers/agentTaskHandoffFixtures";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
