@@ -88,6 +88,9 @@ export const AI_ASSIGNMENT_PURPOSES = [
   // EXT-EMAIL structured extraction. Falls back to GLOBAL_DEFAULT when no
   // purpose-specific assignment exists (D4); never cross-account.
   "EMAIL_INTAKE",
+  // SMART-PATROL lightweight keyword expansion/title review. Same fallback
+  // rule: GLOBAL_DEFAULT when unset, never a cross-account silent switch.
+  "JOB_PATROL",
 ] as const;
 export type AIAssignmentPurpose = (typeof AI_ASSIGNMENT_PURPOSES)[number];
 

@@ -68,7 +68,7 @@ import { PROVIDER_REGISTRY, SETTINGS_BYOK_PROVIDERS } from "@/lib/ai/provider-re
 // Model Configuration groups (D01/D04/D07/D08):
 // 1) Base configuration: GLOBAL_DEFAULT (默认模型) + AGENT_ROUTER (智能调度)
 // 2) AI Roles: AGENT_PILOT / AGENT_INSIGHT / AGENT_REFLECT (replaces CAREER_DIALOGUE)
-// 3) Specialized features: RESUME / MATCH_ANALYSIS / CAREER_REFLECTION
+// 3) Specialized features: RESUME / MATCH_ANALYSIS / CAREER_REFLECTION / JOB_PATROL
 // Legacy INTERVIEW card and its redundant preview loader are removed here
 // (AUC-INTERVIEW-ENTRY) while backend consumers keep their existing compat.
 const GLOBAL_DEFAULT_PURPOSE = "GLOBAL_DEFAULT";
@@ -82,6 +82,7 @@ const BUSINESS_PURPOSE_ROWS = [
   "RESUME",
   "MATCH_ANALYSIS",
   "CAREER_REFLECTION",
+  "JOB_PATROL",
 ] as const;
 
 const ROLE_CARD_META: Record<
@@ -117,6 +118,7 @@ const PURPOSE_LABEL_KEY: Record<string, string> = {
   RESUME: "settings.aiAssignPurposeResume",
   MATCH_ANALYSIS: "settings.aiAssignPurposeMatchAnalysis",
   CAREER_REFLECTION: "settings.aiAssignPurposeCareerReflection",
+  JOB_PATROL: "settings.aiAssignPurposeJobPatrol",
   CAREER_DIALOGUE: "settings.aiAssignPurposeCareerDialogue",
 };
 
@@ -136,7 +138,7 @@ const ERROR_KEY: Record<string, string> = {
 // runtime has not passed managed structured verification are marked (and
 // rejected on save) for these purposes only — they remain fully usable for
 // TEXT_ONLY purposes like MATCH_ANALYSIS.
-const STRUCTURED_PURPOSES = new Set<string>(["RESUME"]);
+const STRUCTURED_PURPOSES = new Set<string>(["RESUME", "JOB_PATROL"]);
 
 // Purposes whose execution path is a TEXT_ONLY one-shot on the account
 // runtime (reflection drafts, lightweight router classifier). Connections on
@@ -1166,7 +1168,7 @@ function AiAssignmentsCard() {
             </div>
           </div>
 
-          {/* Group 3: Specialized features (Resume / Match Analysis / Career Reflection) */}
+          {/* Group 3: Specialized features (Resume / Match Analysis / Career Reflection / Job Patrol) */}
           <div className="space-y-2.5" data-testid="ai-assign-group-specialized">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
               <h4 className="text-sm font-medium">
