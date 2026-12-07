@@ -210,8 +210,26 @@ describe("version capsule", () => {
     // No bridge on a browser session — the entry states the desktop-only
     // fact and keeps the download-page link, it never fakes an installer.
     expect(screen.getByTestId("update-desktop-only")).toBeInTheDocument();
-    expect(screen.getByTestId("update-download-link")).toBeInTheDocument();
+    expect(screen.getByTestId("update-download-link")).toHaveAttribute(
+      "href",
+      "https://github.com/Shushushu-coder/vocatrya/releases",
+    );
     expect(screen.queryByTestId("update-now")).toBeNull();
+  });
+
+  it("links to the releases index rather than a versioned release page", async () => {
+    routes.version.data = versionInfo({
+      latest: "v1.4.0",
+      updateAvailable: true,
+      releaseUrl: "https://github.com/Shushushu-coder/vocatrya/releases/tag/v1.4.0",
+    });
+    const user = userEvent.setup();
+    renderEntry();
+    await openPopover(user);
+    expect(screen.getByTestId("update-download-link")).toHaveAttribute(
+      "href",
+      "https://github.com/Shushushu-coder/vocatrya/releases",
+    );
   });
 
   it("reports a failed check without crashing or faking state", async () => {

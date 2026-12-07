@@ -26,6 +26,7 @@ import type { AppVersionInfo, ReleaseNotesInfo } from "@/models/version.model";
 // The version check must never block startup or paint — it fires on a short
 // post-mount delay and every failure degrades to "check failed" text.
 const CHECK_DELAY_MS = 1_200;
+const RELEASES_PAGE_URL = `https://github.com/${APP_CONSTANTS.GITHUB_REPO}/releases`;
 
 interface ActivitySnapshot {
   activeConversations: number;
@@ -331,9 +332,7 @@ export function VersionUpdateEntry({
   const phase = operation?.phase ?? null;
   const supported = bridge !== null && updateState?.supported === true;
   const updateAvailable = effectiveVersionInfo?.updateAvailable === true;
-  const releasePageUrl =
-    effectiveVersionInfo?.releaseUrl ??
-    `https://github.com/${APP_CONSTANTS.GITHUB_REPO}/releases/latest`;
+  const releasePageUrl = RELEASES_PAGE_URL;
 
   const capsuleVersion =
     effectiveVersionInfo?.current ?? updateState?.currentVersion ?? "…";
