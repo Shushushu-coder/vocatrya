@@ -36,6 +36,7 @@ const { createBackendClient } = require("./runtime/backend-client");
 const { startExecutionServer } = require("./runtime/execute-server");
 const { createHostedSessionStore, resolveHostedSessionDirectory, startHostedSessionBroker } = require("./hosted-session");
 const { startCredentialBroker } = require("./credential-broker");
+const { createPatrolRenderService } = require("./patrol-render");
 const { createDictationTransport } = require("./dictation-transport");
 const { createDesktopSettingsStore, DESKTOP_SETTINGS_FILE_NAME } = require("./desktop-settings");
 const { createKeybindingsStore, KEYBINDINGS_FILE_NAME } = require("./keybindings");
@@ -107,6 +108,7 @@ if (!singleInstance) {
   let execServerUrl = null;
   let hostedSessionBroker = null;
   let credentialBroker = null;
+  let patrolRenderService = null;
   let migrationChild = null;
   let shuttingDown = false;
   let backendExpectedExit = false;
@@ -786,11 +788,13 @@ if (!singleInstance) {
       // closed on OS-store operations rather than dropping to the shared
       // application cipher on a Windows build.
       try {
+        patrolRenderService = createPatrolRenderService({ BrowserWindow });
         credentialBroker = await startCredentialBroker({
           token: internalToken,
           safeStorage,
           logger: console,
           dictationTransport: createDictationTransport((url, init) => require("electron").net.fetch(url, init)),
+          patrolRenderTransport: patrolRenderService.transport,
         });
       } catch (error) {
         console.error(
@@ -843,6 +847,7 @@ if (!singleInstance) {
       }
       console.log("[desktop-quit] connection service released");
       try {
+        patrolRenderService?.dispose();
         execServer?.close();
         hostedSessionBroker?.server.close();
         credentialBroker?.server.close();
