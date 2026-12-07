@@ -15,8 +15,8 @@ const validManifest = {
 };
 
 describe("manifest schema", () => {
-  it("pins new backups at format version 17", () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(17);
+  it("pins new backups at format version 18", () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(18);
   });
 
   it("accepts a well-formed v3 manifest", () => {

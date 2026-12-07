@@ -75,6 +75,11 @@ export const INTENTIONALLY_EXCLUDED_PRISMA_MODELS = [
   "EmailConnection",
   "EmailSyncState",
   "EmailMessageScan",
+  // PatrolSeenFingerprint is a rebuildable high-volume crawl cursor cache.
+  // User decisions and accepted postings are already durable in the backed-up
+  // PatrolSource/PatrolDiscoveredPosting tables; omitting these rows keeps
+  // backup archives bounded and lets the next run rebuild unmatched rows.
+  "PatrolSeenFingerprint",
 ] as const;
 
 // Agent long-task ledger (AgentTask, AgentTaskHandoff, AgentTaskEvent) is
