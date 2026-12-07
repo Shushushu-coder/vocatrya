@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 const require = createRequire(import.meta.url);
-const { startCredentialBroker } = require("./credential-broker.js");
+const { startCredentialBroker, PATROL_RENDER_PATH } = require("./credential-broker.js");
+const { createPatrolRenderTransport, CODES: PATROL_RENDER_CODES } = require("./patrol-render.js");
 
 const token = "internal-credential-test";
 const SECRET = "sk-synthetic-test-key-0001";
@@ -234,6 +235,81 @@ describe("credential broker — seal/unseal envelope", () => {
         }),
       );
       expect(opened).toEqual(secrets);
+    });
+  });
+});
+
+describe("credential broker — patrol render extraction route", () => {
+  async function withPatrolBroker(extract, fn) {
+    const broker = await startCredentialBroker({
+      token,
+      safeStorage: storage(),
+      patrolRenderTransport: createPatrolRenderTransport({ extract }),
+    });
+    try {
+      await fn(broker.url);
+    } finally {
+      await new Promise((resolve) => broker.server.close(resolve));
+    }
+  }
+
+  it("requires the internal bearer before exposing the patrol route", async () => {
+    const extract = vi.fn(async () => ({ ok: true, host: "electron", code: PATROL_RENDER_CODES.OK, candidates: [] }));
+    await withPatrolBroker(extract, async (url) => {
+      for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: "bearer " + token }]) {
+        const res = await fetch(`${url}${PATROL_RENDER_PATH}`, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ url: "https://jobs.example.com/careers" }),
+        });
+        expect(res.status).toBe(401);
+        expect((await res.json()).code).toBe("UNAUTHORIZED");
+      }
+      expect(extract).not.toHaveBeenCalled();
+    });
+  });
+
+  it("serves authenticated render extraction and rejects wrong methods or invalid URLs", async () => {
+    const extract = vi.fn(async (url) => ({
+      ok: true,
+      host: "electron",
+      code: PATROL_RENDER_CODES.OK,
+      finalUrl: url,
+      candidates: [],
+      candidateCount: 0,
+    }));
+    await withPatrolBroker(extract, async (url) => {
+      const res = await fetch(`${url}${PATROL_RENDER_PATH}`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://jobs.example.com/careers" }),
+      });
+      expect(res.status).toBe(200);
+      expect((await res.json()).code).toBe(PATROL_RENDER_CODES.OK);
+      expect(extract).toHaveBeenCalledWith("https://jobs.example.com/careers");
+
+      const wrongMethod = await fetch(`${url}${PATROL_RENDER_PATH}`, { method: "GET", headers: auth });
+      expect(wrongMethod.status).toBe(404);
+      const invalid = await fetch(`${url}${PATROL_RENDER_PATH}`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ url: "file:///etc/passwd" }),
+      });
+      expect(invalid.status).toBe(400);
+      expect((await invalid.json()).code).toBe(PATROL_RENDER_CODES.INVALID_URL);
+      expect(extract).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("returns NOT_FOUND for the patrol route when no transport is registered", async () => {
+    await withBroker(storage(), async (url) => {
+      const res = await fetch(`${url}${PATROL_RENDER_PATH}`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://jobs.example.com/careers" }),
+      });
+      expect(res.status).toBe(404);
+      expect((await res.json()).code).toBe("NOT_FOUND");
     });
   });
 });

@@ -25,6 +25,7 @@ const { timingSafeEqual } = require("node:crypto");
 const STATUS_PATH = "/credential/status";
 const SEAL_PATH = "/credential/seal";
 const UNSEAL_PATH = "/credential/unseal";
+const PATROL_RENDER_PATH = "/patrol/render-extract";
 // 8KB plaintext cap: a provider API key is well under 200 bytes; the bound
 // exists so a malformed caller cannot turn the broker into a bulk oracle.
 const MAX_PLAINTEXT_BYTES = 8 * 1024;
@@ -141,7 +142,7 @@ function readJsonObject(raw) {
   return parsed;
 }
 
-function createCredentialBrokerServer({ token, safeStorage, maxBodyBytes, logger, dictationTransport } = {}) {
+function createCredentialBrokerServer({ token, safeStorage, maxBodyBytes, logger, dictationTransport, patrolRenderTransport } = {}) {
   if (typeof token !== "string" || token.length === 0) {
     throw new Error("Credential broker authentication token is required");
   }
@@ -154,7 +155,7 @@ function createCredentialBrokerServer({ token, safeStorage, maxBodyBytes, logger
     // Sanitized stage log: method, path and status only — never the
     // bearer, plaintext, or ciphertext material.
     const pathname = req.url ? req.url.split("?")[0] : "";
-    const route = [STATUS_PATH, SEAL_PATH, UNSEAL_PATH].includes(pathname) ? pathname : "unknown-route";
+    const route = [STATUS_PATH, SEAL_PATH, UNSEAL_PATH, PATROL_RENDER_PATH].includes(pathname) ? pathname : "unknown-route";
     const logResult = (status, code) => {
       const method = ["GET", "POST"].includes(req.method) ? req.method : "OTHER";
       try { logger?.info?.(`[credential-broker] ${method} ${route} -> ${status}${code ? ` ${code}` : ""}`); } catch { /* logging must never affect the broker */ }
@@ -176,6 +177,10 @@ function createCredentialBrokerServer({ token, safeStorage, maxBodyBytes, logger
       }
       if (req.method === "POST" && req.url === "/dictation/request" && dictationTransport) {
         await dictationTransport(req, res);
+        return;
+      }
+      if (req.method === "POST" && pathname === PATROL_RENDER_PATH && patrolRenderTransport) {
+        await patrolRenderTransport(req, res);
         return;
       }
       const state = storageState(safeStorage);
@@ -303,6 +308,7 @@ function startCredentialBroker(options) {
 
 module.exports = {
   CODES,
+  PATROL_RENDER_PATH,
   MAX_PLAINTEXT_BYTES,
   MAX_BLOB_BYTES,
   createCredentialBrokerServer,
