@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { translate } from "@/i18n/translate";
+import { companySizeSchema } from "./companySize";
 
 // User-facing validation text must follow the active locale, so the schema is
 // built per render with the component's `t`. The English instance below stays
@@ -23,6 +24,7 @@ export function createAddJobFormSchema(t: (key: string) => string) {
       .min(2, {
         message: t("jobs.validation.companyMin"),
       }),
+    companySize: companySizeSchema.nullish(),
     location: z
       .string({
         error: t("jobs.validation.locationRequired"),

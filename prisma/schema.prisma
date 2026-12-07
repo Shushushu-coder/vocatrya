@@ -481,6 +481,7 @@ model Job {
   JobSource     JobSource?   @relation(fields: [jobSourceId], references: [id])
   jobSourceId   String?
   salaryRange   String?
+  companySize   String?
   Location      Location?    @relation(fields: [locationId], references: [id])
   locationId    String?
   Interview     Interview[]
@@ -946,6 +947,7 @@ model JobOpportunity {
   recruitmentCohort String?
   recruitmentBatch  String?
   salaryText        String?
+  companySize       String?
 
   status String @default("UNKNOWN")
 

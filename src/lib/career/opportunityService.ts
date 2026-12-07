@@ -21,6 +21,7 @@ const FORBIDDEN_STATUS = new Set<string>(
 
 export type OpportunitySafeFields = {
   companyId?: string;
+  companySize?: string | null;
   title?: string;
   normalizedTitle?: string | null;
   locationText?: string | null;
@@ -93,6 +94,7 @@ export class OpportunityService {
 
   async create(input: {
     companyId: string;
+    companySize?: string | null;
     title: string;
     campaignId?: string | null;
     locationText?: string | null;
@@ -129,6 +131,7 @@ export class OpportunityService {
       data: {
         userId: this.userId,
         companyId: input.companyId,
+        companySize: input.companySize,
         campaignId: input.campaignId ?? null,
         title: input.title,
         locationText: input.locationText ?? null,
@@ -256,6 +259,7 @@ export class OpportunityService {
       data.company = { connect: { id: company.id } };
     }
     if (fields.title !== undefined) data.title = fields.title;
+    if (fields.companySize !== undefined) data.companySize = fields.companySize;
     if (fields.normalizedTitle !== undefined) {
       data.normalizedTitle = fields.normalizedTitle;
     }

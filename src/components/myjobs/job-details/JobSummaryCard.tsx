@@ -10,6 +10,7 @@ import { DownloadFileButton } from "@/components/profile/DownloadFileButton";
 import { getJobStatusBadgeColor } from "@/lib/badge-colors";
 import { formatUrl } from "@/lib/utils";
 import type { JobMatchData } from "@/models/ai.schemas";
+import { companySizeSchema } from "@/models/companySize";
 import {
   JobResponse,
   JobStatus,
@@ -56,6 +57,7 @@ export function JobSummaryCard({
     currentStatus?.value === "draft" &&
     isDeadlineOverdue(jobDeadlineBusinessValue(job), new Date(), tz);
   const deadlineDisplay = formatJobDeadline(job, locale, tz);
+  const companySize = companySizeSchema.safeParse(job.companySize).data;
 
   return (
     <Card>
@@ -92,6 +94,12 @@ export function JobSummaryCard({
               {getLocalizedJobSource(job.JobSource, t) || "-"}
             </p>
           </div>
+          {companySize && (
+            <div>
+              <p className="text-sm text-muted-foreground">{t("jobs.companySize.label")}</p>
+              <p className="mt-1 font-medium">{t(`jobs.companySize.options.${companySize}`)}</p>
+            </div>
+          )}
           {showCampusFields && job.recruitmentCohort ? (
             <div>
               <p className="text-sm text-muted-foreground">

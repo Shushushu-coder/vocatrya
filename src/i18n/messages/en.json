@@ -716,6 +716,19 @@
     "rowNumber": "#",
     "salaryRange": "Salary Range",
     "salaryOptional": "Salary (optional)",
+    "companySize": {
+      "label": "Company size",
+      "optional": "Company size (optional)",
+      "none": "Not specified",
+      "options": {
+        "0-20": "0–20 employees",
+        "20-99": "20–99 employees",
+        "100-499": "100–499 employees",
+        "500-999": "500–999 employees",
+        "1000-9999": "1,000–9,999 employees",
+        "10000+": "10,000+ employees"
+      }
+    },
     "salaryPlaceholder": "e.g. $120k-$150k or negotiable",
     "resume": "Resume",
     "addNew": "Add New",

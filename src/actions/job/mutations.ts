@@ -18,6 +18,7 @@ import {
   CAREER_WRITE_DENIED_MESSAGE,
 } from "@/lib/career/userMessages";
 import { AddJobFormValues } from "@/models/addJobForm.schema";
+import { companySizeSchema } from "@/models/companySize";
 import { revalidatePath } from "next/cache";
 import { requireUser } from "../shared";
 import { getServerI18n } from "@/i18n/server";
@@ -155,6 +156,7 @@ export const addJob = async (
       recruitmentBatch,
     } = data;
 
+    const companySize = companySizeSchema.nullish().parse(data.companySize);
     const jobSourceId = normalizeOptionalFk(source);
     const locationId = normalizeOptionalFk(location);
     const resumeId = normalizeOptionalFk(resume);
@@ -184,6 +186,7 @@ export const addJob = async (
       const opportunity = await createOpportunityFromJobForm(prisma, user.id, {
         title,
         company,
+        companySize,
         location: locationId ?? undefined,
         type,
         workplaceType,
@@ -227,6 +230,7 @@ export const addJob = async (
       statusId: status,
       jobSourceId,
       salaryRange: salaryRange || null,
+      companySize,
       dueDate,
       appliedDate: applied ? (dateApplied ?? new Date()) : null,
       description: jobDescription,
@@ -279,6 +283,7 @@ export const updateJob = async (
     } = data;
 
     const tagIds = tags ?? [];
+    const companySize = companySizeSchema.nullish().parse(data.companySize);
     const jobSourceId = normalizeOptionalFk(source);
     const locationId = normalizeOptionalFk(location);
     const resumeId = normalizeOptionalFk(resume);
@@ -310,6 +315,7 @@ export const updateJob = async (
         id,
         title,
         company,
+        companySize,
         location: locationId ?? undefined,
         type,
         workplaceType,
@@ -383,6 +389,7 @@ export const updateJob = async (
         statusId: status,
         jobSourceId,
         salaryRange: salaryRange || null,
+        companySize,
         dueDate: dueDate,
         // applied is an irreversible historical fact, and appliedDate records
         // the first application only — a plain edit can set the flag once or

@@ -10,6 +10,7 @@ import {
 } from "@/lib/career";
 import {
   createOpportunityFromJobForm,
+  getOpportunityAsJob,
   listOpportunitiesAsJobs,
   syncApplicationFromUiStatus,
   updateOpportunityFromJobForm,
@@ -79,6 +80,31 @@ beforeEach(async () => {
 });
 
 describe("Phase 7 opportunity/application cutover", () => {
+  it("saves, preserves, and clears optional company size through job forms", async () => {
+    const form = {
+      title: titleId,
+      company: companyId,
+      type: "full-time",
+      status: draftStatusId,
+      jobDescription: "N/A",
+    };
+    const created = await createOpportunityFromJobForm(
+      prisma, userId, { ...form, companySize: "100-499" }, FEATURE_ON,
+    );
+    const edit = { ...form, id: created.id };
+    await updateOpportunityFromJobForm(prisma, userId, edit, FEATURE_ON);
+    expect(await getOpportunityAsJob(prisma, userId, created.id)).toMatchObject({
+      companySize: "100-499",
+    });
+
+    await updateOpportunityFromJobForm(
+      prisma, userId, { ...edit, companySize: null }, FEATURE_ON,
+    );
+    expect(await getOpportunityAsJob(prisma, userId, created.id)).toMatchObject({
+      companySize: null,
+    });
+  });
+
   it("creates a JobOpportunity without an ApplicationAttempt", async () => {
     const created = await createOpportunityFromJobForm(
       prisma,

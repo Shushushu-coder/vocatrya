@@ -140,6 +140,7 @@ async function seedFullAccount() {
       statusId: status.id,
       jobTitleId: title.id,
       companyId: company.id,
+      companySize: "20-99",
       tags: { connect: { id: tag.id } },
     },
   });
@@ -269,6 +270,7 @@ describe("backup round trip", () => {
     });
     expect(job.tags.map((t) => t.value)).toEqual(["remote"]);
     expect(job.Company.label).toBe("Acme");
+    expect(job.companySize).toBe("20-99");
     expect(job.Status.value).toBe("applied");
     expect(job.Notes).toHaveLength(1);
 

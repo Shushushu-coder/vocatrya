@@ -24,6 +24,7 @@ import {
   AddJobFormValues,
   createAddJobFormSchema,
 } from "@/models/addJobForm.schema";
+import { companySizeSchema } from "@/models/companySize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   Company,
@@ -156,6 +157,7 @@ export function AddJob({
     dueDate: hideUnsupportedAbFields ? null : addDays(new Date(), 3),
     status: statusIdByValue.get("new"),
     salaryRange: "",
+    companySize: null,
     jobUrl: "",
     jobDescription: "N/A",
     location: locations.find((l) => l.id === lastLocationId)?.id,
@@ -204,6 +206,7 @@ export function AddJob({
         userId: editJob.userId,
         title: editJob.JobTitle.id,
         company: editJob.Company.id,
+        companySize: companySizeSchema.safeParse(editJob.companySize).data ?? null,
         location: editJob.Location?.id,
         type: editJob.jobType,
         workplaceType: editJob.workplaceType ?? undefined,
@@ -468,6 +471,32 @@ export function AddJob({
                     )}
                   />
                 </div>
+                <FormField
+                  control={form.control}
+                  name="companySize"
+                  render={({ field }) => (
+                    <FormItem className="flex flex-col">
+                      <FormLabel>{t("jobs.companySize.optional")}</FormLabel>
+                      <SelectFormCtrl
+                        label={t("jobs.companySize.label")}
+                        options={[
+                          { id: "none", label: t("jobs.companySize.none") },
+                          ...companySizeSchema.options.map((size) => ({
+                            id: size,
+                            label: t(`jobs.companySize.options.${size}`),
+                          })),
+                        ]}
+                        field={{
+                          ...field,
+                          value: field.value ?? "none",
+                          onChange: (value: string) =>
+                            field.onChange(value === "none" ? null : value),
+                        }}
+                      />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
                 {/* Location */}
                 <div>
                   <FormField

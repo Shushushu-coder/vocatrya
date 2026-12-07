@@ -656,6 +656,7 @@ async function migrateJobRoot(
         sourceUrl: job.jobUrl,
         deadline: job.dueDate,
         salaryText: job.salaryRange,
+        companySize: job.companySize,
         status: lifecycle.opportunityStatus,
         sourceAutomationId: job.automationId,
         discoveredAt: job.discoveredAt,

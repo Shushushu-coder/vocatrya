@@ -2,6 +2,7 @@ import { parseDateOnly } from "@/lib/datetime";
 import { assertManagedConnectionMetadataSafe } from "@/lib/ai/connections";
 import { managedAiProvenanceStringSchema as managedAiProvenance } from "@/lib/ai/managed-provenance";
 import { z } from "zod";
+import { companySizeSchema } from "@/models/companySize";
 
 // Carries a message safe to hand straight back to the user. Anything else
 // thrown out of the backup module is an internal error and gets a generic 500.
@@ -243,6 +244,7 @@ const Job = z.object({
   companyId: id,
   jobSourceId: optId,
   salaryRange: optStr,
+  companySize: companySizeSchema.nullish(),
   locationId: optId,
   resumeId: optId,
   coverLetterId: optId,
@@ -576,6 +578,7 @@ const JobOpportunity = z.object({
   recruitmentCohort: optStr.optional(),
   recruitmentBatch: optStr.optional(),
   salaryText: optStr,
+  companySize: companySizeSchema.nullish(),
   status: str,
   currentJdVersionId: optId,
   sourceAutomationId: optId,

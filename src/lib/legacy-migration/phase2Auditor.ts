@@ -686,6 +686,13 @@ export const FIELD_MAPPING_MATRIX: FieldMappingRow[] = [
     codeEvidence: "schema Job.salaryRange",
   },
   {
+    legacyField: "Job.companySize",
+    destination: "JobOpportunity.companySize",
+    classification: "SAFE",
+    notes: "Optional company size band; null stays null.",
+    codeEvidence: "schema Job.companySize",
+  },
+  {
     legacyField: "Job.dueDate",
     destination: "JobOpportunity.deadline",
     classification: "SAFE",

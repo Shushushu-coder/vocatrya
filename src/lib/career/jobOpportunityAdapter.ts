@@ -38,6 +38,7 @@ export type JobFormMutationInput = {
   id?: string;
   title: string;
   company: string;
+  companySize?: string | null;
   location?: string | null;
   type: string;
   workplaceType?: string | null;
@@ -258,6 +259,7 @@ export async function createOpportunityFromJobForm(
     const opportunities = new OpportunityService(client, userId, env);
     const created = await opportunities.create({
       companyId: input.company,
+      companySize: input.companySize,
       title: title.label,
       locationText: location?.label ?? null,
       employmentType: input.type,
@@ -312,6 +314,7 @@ export async function updateOpportunityFromJobForm(
     const opportunities = new OpportunityService(client, userId, env);
     const updated = await opportunities.updateSafe(input.id!, {
       companyId: input.company,
+      companySize: input.companySize,
       title: title.label,
       locationText: location?.label ?? null,
       employmentType: input.type,
@@ -437,6 +440,7 @@ type OpportunityWithRelations = {
   recruitmentCohort: string | null;
   recruitmentBatch: string | null;
   salaryText: string | null;
+  companySize?: string | null;
   status: string;
   notes: string | null;
   archivedAt: Date | null;
@@ -594,6 +598,7 @@ export function mapOpportunityToJobView(
     userId: opportunity.userId,
     JobTitle: jobTitle,
     Company: opportunity.company,
+    companySize: opportunity.companySize ?? null,
     Status: status,
     Location: location,
     JobSource: jobSource,

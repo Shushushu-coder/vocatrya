@@ -116,6 +116,7 @@ const JOB_LIST_SELECT = {
   jobType: true,
   workplaceType: true,
   Company: true,
+  companySize: true,
   Status: true,
   Location: true,
   dueDate: true,

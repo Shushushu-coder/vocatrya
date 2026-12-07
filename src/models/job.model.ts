@@ -43,6 +43,7 @@ export interface JobResponse {
   userId: string;
   JobTitle: JobTitle;
   Company: Company;
+  companySize?: string | null;
   Status: JobStatus;
   Location: JobLocation | null;
   JobSource: JobSource | null;

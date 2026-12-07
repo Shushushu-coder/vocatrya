@@ -5,6 +5,7 @@ import { assertLegacyCareerWriteAllowed } from "@/lib/career/writeGuard";
 export async function createJobRecord(fields: {
   jobTitleId: string;
   companyId: string;
+  companySize?: string | null;
   locationId?: string | null;
   statusId: string;
   jobSourceId?: string | null;
