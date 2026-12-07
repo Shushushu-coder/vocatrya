@@ -7,7 +7,7 @@ import {
   serializeResumeItemMetaSnapshot,
   splitMaterialNotesIntoBullets,
 } from "@/lib/career/resumeItemMeta";
-import { importItem } from "./helpers/canonicalImportFixture";
+import { importItem } from "../helpers/canonicalImportFixture";
 
 describe("resume item meta snapshot", () => {
   it("sanitizes unknown data, serializes the five-tuple and mirrors the legacy title", () => {

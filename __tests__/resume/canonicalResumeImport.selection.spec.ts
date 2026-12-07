@@ -13,7 +13,7 @@
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { makeResumeExportTestContext } from "./helpers/resumeExportTestDb";
+import { makeResumeExportTestContext } from "../helpers/resumeExportTestDb";
 import { activateFreshAbNative } from "@/lib/career/freshActivation";
 import { persistResumeImport } from "@/lib/career/canonicalResumeImport";
 import {
@@ -24,7 +24,7 @@ import {
   resolveImportSelection,
   selectImportSubset,
 } from "@/lib/career/resumeImportSelection";
-import { importFixture, importRawText } from "./helpers/canonicalImportFixture";
+import { importFixture, importRawText } from "../helpers/canonicalImportFixture";
 
 const ctx = makeResumeExportTestContext();
 const db = new PrismaClient({ datasources: { db: { url: ctx.url } } });

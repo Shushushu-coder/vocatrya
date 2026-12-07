@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/profile/resume-import/route";
-import { importFixture, importRawText } from "./helpers/canonicalImportFixture";
+import { importFixture, importRawText } from "../helpers/canonicalImportFixture";
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), gate: vi.fn(), extract: vi.fn(), preprocess: vi.fn(), execute: vi.fn(), inspect: vi.fn(), persist: vi.fn(), confirm: vi.fn() }));
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/db", () => ({ default: {} }));

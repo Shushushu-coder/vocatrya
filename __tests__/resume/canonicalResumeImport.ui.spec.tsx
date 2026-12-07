@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { CanonicalResumeImport } from "@/components/career/resume-variant/CanonicalResumeImport";
-import { importFixture, importRawText } from "./helpers/canonicalImportFixture";
+import { importFixture, importRawText } from "../helpers/canonicalImportFixture";
 import ResumeVariantsPage from "@/app/dashboard/profile/resumes/page";
 const mocks = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), fetch: vi.fn(), runtime: vi.fn() }));
 let searchParams = new URLSearchParams();

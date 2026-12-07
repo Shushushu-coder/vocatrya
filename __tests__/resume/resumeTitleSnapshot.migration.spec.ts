@@ -6,8 +6,8 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 
 const migrationName = "20261005000000_resume_material_title_snapshot";
-const repositoryPrisma = path.resolve(__dirname, "../prisma");
-const prismaCli = path.resolve(__dirname, "../node_modules/prisma/build/index.js");
+const repositoryPrisma = path.resolve(__dirname, "../../prisma");
+const prismaCli = path.resolve(__dirname, "../../node_modules/prisma/build/index.js");
 const temporaryRoots: string[] = [];
 
 function disposablePrisma(includeSnapshot: boolean) {

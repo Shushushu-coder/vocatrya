@@ -11,8 +11,8 @@ import { buildResumeReviewPrompt } from "@/lib/ai/prompts/resume-review";
 import { ApplicationService, CareerMaterialService, ResumeVariantService, ResumeProvenanceService,
   AB_RUNTIME_FEATURE_ENV, AB_ROLLOUT_SCOPE_ENV, activateFreshAbNative } from "@/lib/career";
 import { syncJdVersion, syncApplicationFromUiStatus } from "@/lib/career/jobOpportunityAdapter";
-import { seedAccount, resetDisposableDb } from "./helpers/backupTestDb";
-import { makeResumeExportTestContext } from "./helpers/resumeExportTestDb";
+import { seedAccount, resetDisposableDb } from "../helpers/backupTestDb";
+import { makeResumeExportTestContext } from "../helpers/resumeExportTestDb";
 
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 

@@ -15,7 +15,7 @@ import {
   importItem,
   internshipBullet,
   projectBullet,
-} from "./helpers/canonicalImportFixture";
+} from "../helpers/canonicalImportFixture";
 
 it("accepts Chinese and mixed resume, continuous Chinese, exact metrics and partial dates", async () => {
   expect(validateResumeImport(importFixture, importRawText)).toEqual(importFixture);

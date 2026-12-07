@@ -8,7 +8,7 @@
 import { NextRequest } from "next/server";
 
 const ctx = await vi.hoisted(async () => {
-  const { makeResumeExportTestContext } = await import("./helpers/resumeExportTestDb");
+  const { makeResumeExportTestContext } = await import("../helpers/resumeExportTestDb");
   return makeResumeExportTestContext();
 });
 vi.mock("@/lib/db", async () => {
@@ -34,7 +34,7 @@ import { auth } from "@/auth";
 import { POST } from "@/app/api/profile/resume-import/route";
 import { activateFreshAbNative } from "@/lib/career/freshActivation";
 import { ResumeVariantService } from "@/lib/career/resumeVariantService";
-import { importFixture, importRawText } from "./helpers/canonicalImportFixture";
+import { importFixture, importRawText } from "../helpers/canonicalImportFixture";
 
 const env: NodeJS.ProcessEnv = { NODE_ENV: "test" };
 let userId: string;

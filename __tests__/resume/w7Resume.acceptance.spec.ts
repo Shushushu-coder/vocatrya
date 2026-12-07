@@ -6,8 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { makeResumeExportTestContext } from "./helpers/resumeExportTestDb";
-import { seedAccount } from "./helpers/backupTestDb";
+import { makeResumeExportTestContext } from "../helpers/resumeExportTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 import {
   activateFreshAbNative,
   CAREER_RUNTIME_MODE,

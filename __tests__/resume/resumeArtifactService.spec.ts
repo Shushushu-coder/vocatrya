@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { makeResumeExportTestContext } from "./helpers/resumeExportTestDb";
+import { makeResumeExportTestContext } from "../helpers/resumeExportTestDb";
 import { ResumeArtifactService, MAX_RESUME_PDF_BYTES, resolveResumeArtifactStorageKey, resumeExportFileName } from "@/lib/career/resumeArtifactService";
 import { ResumeVariantService } from "@/lib/career/resumeVariantService";
 import { writeInstanceMigrationState } from "@/lib/career/migrationState";

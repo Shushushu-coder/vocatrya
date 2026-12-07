@@ -20,11 +20,11 @@ import {
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
 const FEATURE_ON = { ...process.env, [AB_RUNTIME_FEATURE_ENV]: "true", [AB_ROLLOUT_SCOPE_ENV]: "full" };
-const SRC_ROOT = path.resolve(__dirname, "..", "src");
-const REPO_ROOT = path.resolve(__dirname, "..");
+const SRC_ROOT = path.resolve(__dirname, "../..", "src");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 function listSourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

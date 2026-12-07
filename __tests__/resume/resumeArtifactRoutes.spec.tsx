@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { NextRequest } from "next/server";
 
 const ctx = await vi.hoisted(async () => {
-  const { makeResumeExportTestContext } = await import("./helpers/resumeExportTestDb");
+  const { makeResumeExportTestContext } = await import("../helpers/resumeExportTestDb");
   return makeResumeExportTestContext();
 });
 vi.mock("@/lib/db", async () => {

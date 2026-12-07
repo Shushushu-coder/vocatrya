@@ -2,10 +2,10 @@
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { makeResumeExportTestContext } from "./helpers/resumeExportTestDb";
+import { makeResumeExportTestContext } from "../helpers/resumeExportTestDb";
 import { activateFreshAbNative } from "@/lib/career/freshActivation";
 import { persistResumeImport, inspectResumeImport } from "@/lib/career/canonicalResumeImport";
-import { importFixture, importRawText, internshipBullet, projectBullet } from "./helpers/canonicalImportFixture";
+import { importFixture, importRawText, internshipBullet, projectBullet } from "../helpers/canonicalImportFixture";
 import { ResumeVariantService } from "@/lib/career/resumeVariantService";
 import { parseResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
 import { readAbResumeVariant } from "@/lib/career/resumeReadDispatch";

@@ -9,11 +9,11 @@ import {
   previewResumeEvidenceSavePlan,
   saveResumeEvidencePlan,
 } from "@/lib/career/resumeEvidenceSave";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
-import { savableDraft } from "./helpers/resumeEvidenceSaveDraft";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
+import { savableDraft } from "../helpers/resumeEvidenceSaveDraft";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

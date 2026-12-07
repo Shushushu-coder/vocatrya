@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "path";
 
-const REPO = path.resolve(__dirname, "..");
+const REPO = path.resolve(__dirname, "../..");
 
 function read(rel: string): string {
   return fs.readFileSync(path.join(REPO, rel), "utf8");

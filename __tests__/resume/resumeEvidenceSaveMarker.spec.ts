@@ -3,7 +3,7 @@ import {
   getResumeEvidenceSaveEligibility,
   savingBlockers,
 } from "@/lib/agent/skills/resumeEvidence";
-import { savableDraft } from "./helpers/resumeEvidenceSaveDraft";
+import { savableDraft } from "../helpers/resumeEvidenceSaveDraft";
 
 describe("DRAFT_ONLY_V1 marker carried over by the model", () => {
   it("does not block saving on its own", () => {

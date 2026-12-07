@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 it("upgrades existing attempts without changing cached results or lifecycle state", () => {
   const db = new DatabaseSync(":memory:");
-  const migrations = path.resolve(__dirname, "../prisma/migrations");
+  const migrations = path.resolve(__dirname, "../../prisma/migrations");
   const addition = "20261029010000_resume_import_selection_signature";
   try {
     for (const name of fs.readdirSync(migrations).sort()) {
