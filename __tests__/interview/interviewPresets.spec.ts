@@ -4,12 +4,12 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PrismaClient } from "@prisma/client";
-import { makeTestDbUrl, resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { makeTestDbUrl, resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 import { ensureCanonicalPreset } from "@/lib/interview/presets/install";
 import { SAMPLE_PRESET } from "@/lib/interview/presets/sample";
 import { QUESTION_BANK_VERSION_CONFLICT } from "@/lib/interview/presets/install";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 function deployMigrations(url: string): void {
   const prismaCli = path.join(REPO_ROOT, "node_modules", "prisma", "build", "index.js");

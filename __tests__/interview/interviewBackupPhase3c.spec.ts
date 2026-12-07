@@ -12,7 +12,7 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import type { InterviewModelPort } from "@/lib/interview/hostPorts";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
@@ -75,7 +75,7 @@ describe("Phase 3C interview backup round-trip", () => {
   let email: string;
 
   beforeAll(async () => {
-    const helpers = await import("./helpers/backupTestDb");
+    const helpers = await import("../helpers/backupTestDb");
     const uploadsDir = path.join(ctx.dir, "uploads");
     fs.mkdirSync(path.join(uploadsDir, "files", "resumes"), { recursive: true });
     (APP_CONSTANTS as { UPLOADS_DIR: string }).UPLOADS_DIR = uploadsDir;

@@ -8,10 +8,10 @@ import {
   makeAbTestDbUrl,
   migrateDeploy,
   preparePrismaProject,
-} from "./helpers/abSchemaTestDb";
-import { seedAccount } from "./helpers/backupTestDb";
+} from "../helpers/abSchemaTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 const MIGRATION_DIR = path.join(
   REPO_ROOT,
   "prisma",

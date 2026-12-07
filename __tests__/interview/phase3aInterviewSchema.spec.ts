@@ -27,11 +27,11 @@ import {
   makeTestDbUrl,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 import { mapQuestionToSnapshot } from "@/lib/interview/questionAdapter";
 import { resolveJobJdContext } from "@/lib/interview/jobJdResolver";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 const MIGRATION_DIR = path.join(
   REPO_ROOT,
   "prisma",

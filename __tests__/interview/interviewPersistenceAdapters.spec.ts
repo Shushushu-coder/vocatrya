@@ -25,7 +25,7 @@ import {
   makeTestDbUrl,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 import { VocatryaInterviewPersistence } from "@/lib/interview/persistence/vocatryaInterviewPersistence";
 import {
   VocatryaJobContextAdapter,
@@ -34,7 +34,7 @@ import {
 } from "@/lib/interview/vocatryaHostPorts";
 import { canonicalTranscriptContentHash } from "@/lib/interview/persistence/hash";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 function deployMigrations(url: string): void {
   const prismaCli = path.join(REPO_ROOT, "node_modules", "prisma", "build", "index.js");

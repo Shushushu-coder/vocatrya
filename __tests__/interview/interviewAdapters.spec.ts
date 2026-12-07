@@ -7,7 +7,7 @@ import {
   pushSchema,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 import {
   loadQuestionSnapshot,
   mapQuestionToSnapshot,

@@ -30,7 +30,7 @@ import { StaticKnowledgeProvider } from "@/lib/interview/services/knowledge";
 import type { ResolvedInterviewModel } from "@/lib/interview/interviewModelResolver";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
@@ -44,7 +44,7 @@ vi.mock("@/lib/db", async () => {
 });
 
 const prisma = new PrismaClient({ datasources: { db: { url: ctx.url } } });
-const helpers = await import("./helpers/backupTestDb");
+const helpers = await import("../helpers/backupTestDb");
 
 let userId: string;
 let otherUserId: string;
