@@ -1586,6 +1586,24 @@ function createConnectionService({
       }
       await completeResolved();
       if (result.timedOut) {
+        diag({
+          operation: "executeText",
+          stage: "runtime_process",
+          upstreamCode: CONNECTION_OP_CODES.AI_EXECUTION_TIMEOUT,
+          httpStatus: null,
+          elapsedMs: Date.now() - startedAt,
+          backendKind: adapter.backendKind,
+          provider: connection.provider,
+          version: runtime.version,
+          model: execModel,
+          timedOut: true,
+          aborted: result.aborted === true,
+          stdoutLength: (result.stdout || "").length,
+          stderrLength: (result.stderr || "").length,
+          stderrSummary: summarizeSanitizedStderr(result.stderr),
+          hasStructuredOutput: Boolean(structuredOutput),
+          schemaName: structuredOutput?.schemaName || null,
+        });
         return fail(CONNECTION_OP_CODES.AI_EXECUTION_TIMEOUT);
       }
       if (result.error || result.exitCode !== 0 || result.aborted) {

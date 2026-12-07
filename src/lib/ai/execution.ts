@@ -35,6 +35,7 @@ import {
 import { mintConnectionTicket } from "@/lib/ai/connection-tickets";
 import type { AIConnectionExecutionResult } from "@/lib/ai/runtime/capabilities";
 import type { AIMediaAttachment } from "@/lib/ai/media";
+import { log } from "@/lib/telemetry";
 import type { PrismaClient } from "@prisma/client";
 
 type DbClient = Pick<PrismaClient, "aIConnection" | "apiKey">;
@@ -301,6 +302,7 @@ export async function executeAIConnectionText(
 
   const fetchImpl = deps.fetchImpl ?? fetch;
   const hasAttachments = Boolean(input.attachments?.length);
+  const executeStartedAt = Date.now();
   let response: Response;
   try {
     response = await fetchImpl(`${execUrl}${EXECUTE_PATH}`, {
@@ -332,6 +334,17 @@ export async function executeAIConnectionText(
       signal: AbortSignal.any(signals),
     });
   } catch (error) {
+    log.warn("AI connection desktop execute transport failed", {
+      stage: "desktop_execute_transport",
+      upstreamCode: error instanceof Error ? error.name : "UNKNOWN",
+      httpStatus: null,
+      elapsedMs: Date.now() - executeStartedAt,
+      backendKind: connection.backendKind,
+      provider: connection.provider,
+      model: model.trim(),
+      hasStructuredOutput: Boolean(structuredPayload),
+      schemaName: structuredPayload?.schemaName ?? null,
+    });
     if (input.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
       fail(AI_BUSINESS_ERROR_CODES.AI_EXECUTION_FAILED, "Execution aborted");
     }
@@ -354,6 +367,17 @@ export async function executeAIConnectionText(
     payload = null;
   }
   if (!payload || payload.ok !== true) {
+    log.warn("AI connection desktop execute failed", {
+      stage: "desktop_execute_response",
+      upstreamCode: typeof payload?.code === "string" ? payload.code : "INVALID_DESKTOP_RESPONSE",
+      httpStatus: response.status,
+      elapsedMs: Date.now() - executeStartedAt,
+      backendKind: connection.backendKind,
+      provider: connection.provider,
+      model: model.trim(),
+      hasStructuredOutput: Boolean(structuredPayload),
+      schemaName: structuredPayload?.schemaName ?? null,
+    });
     fail(
       mapDesktopErrorCode(typeof payload?.code === "string" ? payload.code : undefined),
       "AI execution failed",

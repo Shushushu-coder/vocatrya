@@ -29,6 +29,7 @@ import {
 import { SuggestRoleResult } from "./SuggestRoleResult";
 import { TodayPlanReadResult, TodayPlanWriteResult } from "./TodayPlanResult";
 import { LocalBusinessWriteResult } from "./LocalBusinessWriteResult";
+import { UserMemoryResult } from "./UserMemoryResult";
 import { WebpageResult } from "./WebpageResult";
 import type {
   AgentAddJobResult,
@@ -158,6 +159,8 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
         toolName={toolName}
         output={(part.output ?? {}) as Record<string, unknown>}
       />
+    ) : toolName === "user_memory" ? (
+      <UserMemoryResult output={(part.output ?? {}) as Record<string, unknown>} />
     ) : toolName === "get_job" ? (
       <GetJobResult output={part.output as AgentGetJobResult} />
     ) : toolName === "read_webpage" ? (

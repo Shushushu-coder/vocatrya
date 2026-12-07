@@ -218,6 +218,7 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
         res.on("close", () => { if (!res.writableEnded) controller.abort(); });
         res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
         const write = event => { if (!res.destroyed) res.write(JSON.stringify(event) + "\n"); };
+        const nativeStartedAt = Date.now();
         const result = await service.executeNativeSession({ ticket, connectionId, model, prompt, instructions: payload.instructions,
           nativeSession: session,
           correlation: {
@@ -243,6 +244,10 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
                 : "AUTH_QUOTA_CONFIG";
           emitDiag({
             event: "native_turn_failed",
+            stage: "native_session_execute",
+            upstreamCode: result.code,
+            httpStatus: null,
+            elapsedMs: Date.now() - nativeStartedAt,
             code: result.code,
             conversationId: session.conversationId,
             requestId: session.requestId,
@@ -402,6 +407,7 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
         maxOutputTokens = payload.maxOutputTokens;
       }
 
+      const executeStartedAt = Date.now();
       const result = await service.executeText({
         ticket,
         connectionId,
@@ -414,6 +420,21 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
         timeoutMs,
         signal: controller.signal,
       });
+      if (!result.ok) {
+        emitDiag({
+          event: "execute_text_failed",
+          stage: "desktop_execute_text",
+          upstreamCode: typeof result.code === "string" ? result.code : "AI_EXECUTION_FAILED",
+          // Codex runs as a local managed process here, so there is no upstream
+          // HTTP status; keeping the explicit null distinguishes that from a
+          // lost/unrecorded gateway status.
+          httpStatus: null,
+          elapsedMs: Date.now() - executeStartedAt,
+          model,
+          hasStructuredOutput: Boolean(structuredOutput),
+          schemaName: structuredOutput?.schemaName || null,
+        });
+      }
       sendJson(res, 200, result);
     } catch {
       // Never leak internals — a stable code is the whole contract. The
