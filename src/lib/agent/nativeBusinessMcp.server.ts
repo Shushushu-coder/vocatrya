@@ -89,7 +89,7 @@ import {
   FEISHU_READ_TOOL_NAMES,
   FEISHU_WRITE_TOOL_NAMES,
 } from "@/lib/extensions/feishu/constants";
-import { agentToolApproval, effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
+import { agentToolApproval, effectiveAgentToolNames, visibleAgentToolNames, type AgentToolSurfaceInput } from "@/lib/agent/toolPermissions";
 import { normalizeAgentRole } from "@/lib/agent/agentRoles";
 import { isPermissionMode, type PermissionMode } from "@/lib/agent/preferences";
 import {
@@ -136,6 +136,22 @@ import {
   previewUpdateJobWrite,
 } from "@/lib/agent/writeDiffPreview.server";
 import type { AgentWriteDiffPreview } from "@/lib/agent/writeDiffs";
+import {
+  contextWithUnlockedToolGroups,
+  parseConversationContext,
+  serializeConversationContext,
+} from "@/lib/agent/conversationContext";
+import {
+  AgentLoadToolGroupSchema,
+  mergeToolGroupIds,
+  normalizeToolGroupIds,
+  requestedToolGroups,
+  TOOL_GROUP_TOOL_SUMMARIES,
+  toolNamesForToolGroup,
+  type ToolGroupId,
+} from "@/lib/agent/toolGroups";
+import { resolveNotionAgentToolNames } from "@/lib/extensions/notion/service";
+import { resolveFeishuAgentToolNames } from "@/lib/extensions/feishu/service";
 
 export const NATIVE_BUSINESS_MCP_SERVER_KEY = "vocatrya_business";
 export const NATIVE_BUSINESS_MCP_TOKEN_ENV = "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN";
@@ -147,6 +163,7 @@ const RESULT_MAX_CHARS = 8000;
 /** Core business read tools (Slice 1 + M3 search_past_conversations + Step-4 1B read_webpage). */
 export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_jobs",
+  "load_tool_group",
   "list_questions",
   "query_workspace_sql",
   "get_job",
@@ -227,6 +244,7 @@ export function isNativeBusinessWriteTool(name: string): boolean {
 
 const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   list_jobs: AgentListJobsSchema,
+  load_tool_group: AgentLoadToolGroupSchema,
   list_questions: AgentListQuestionsSchema,
   query_workspace_sql: AgentQueryWorkspaceSqlSchema,
   get_job: AgentGetJobSchema,
@@ -270,18 +288,26 @@ async function nativeWebpageMessages(
  * computes via `effectiveAgentToolNames`, intersected with the native bridge
  * surface. Never widened and never hardcoded per role.
  */
-export function nativeBusinessAllowedTools(
-  input: Parameters<typeof effectiveAgentToolNames>[0],
-): string[] {
-  const effective = effectiveAgentToolNames(input).filter((name) => NATIVE_BUSINESS_TOOLS.has(name));
+function nativeSurfaceWithWorkspaceSql(effective: string[]): string[] {
+  const names = effective.filter((name) => NATIVE_BUSINESS_TOOLS.has(name));
   // §8.4.2 explicitly belongs to the Codex native MCP bridge surface even
   // when that bridge ticket is not bound to one of the three evolved in-app
   // roles; the SQL executor still enforces the same userId/read-only locks.
-  if (!effective.includes("query_workspace_sql")) {
-    const afterQuestions = effective.indexOf("list_questions") + 1;
-    effective.splice(afterQuestions > 0 ? afterQuestions : 0, 0, "query_workspace_sql");
+  if (!names.includes("query_workspace_sql")) {
+    names.push("query_workspace_sql");
   }
-  return effective.slice(0, NATIVE_BUSINESS_TOOLS_MAX);
+  return names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, NATIVE_BUSINESS_TOOLS_MAX);
+}
+
+/** Broad native role/connection ceiling. Group visibility does not narrow this
+ * ceiling; it is used only to pre-authorize schemas that may unlock later. */
+export function nativeBusinessToolCeiling(input: AgentToolSurfaceInput): string[] {
+  return nativeSurfaceWithWorkspaceSql(effectiveAgentToolNames(input));
+}
+
+/** VOCA-S1 currently visible native surface: core plus unlocked groups. */
+export function nativeBusinessAllowedTools(input: AgentToolSurfaceInput): string[] {
+  return nativeSurfaceWithWorkspaceSql(visibleAgentToolNames(input));
 }
 
 export interface NativeBusinessTicketRecord {
@@ -289,7 +315,10 @@ export interface NativeBusinessTicketRecord {
   userId: string;
   conversationId: string;
   requestId: string;
-  allowedTools: readonly string[];
+  allowedTools: string[];
+  /** Per-turn broad ceiling captured at mint time; unlocks may never widen beyond it. */
+  unlockableTools: readonly string[];
+  unlockedToolGroups: ToolGroupId[];
   permissionMode: PermissionMode;
   agentRole: string | null;
   turnKey: string;
@@ -335,7 +364,11 @@ export function mintNativeBusinessTicket(input: {
   userId: string;
   conversationId: string;
   requestId: string;
+  /** Initially visible surface for this turn. */
   allowedTools: readonly string[];
+  /** Optional broad schema ceiling; when omitted it is exactly allowedTools. */
+  unlockableTools?: readonly string[];
+  unlockedToolGroups?: readonly ToolGroupId[];
   permissionMode?: PermissionMode;
   agentRole?: string | null;
   turnKey?: string;
@@ -364,29 +397,44 @@ export function mintNativeBusinessTicket(input: {
     ? input.permissionMode
     : "ask";
 
-  // Defense-in-depth: re-intersect with the effective bridge surface even
+  // Defense-in-depth: re-intersect with the role/connection bridge surface even
   // for the NULL legacy role. questions_write stays pilot-only by contract,
   // while query_workspace_sql is intentionally part of the Codex bridge
   // surface independent of the three evolved in-app roles.
-  const roleCeiling = new Set(
-    nativeBusinessAllowedTools({
-      agentRole,
-      freshNativeFull,
-      notionTools: NOTION_ALL_TOOL_NAMES,
-      feishuTools: FEISHU_ALL_TOOL_NAMES,
-      taskExtraTools: input.taskExtraTools,
-      pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
-      longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
-    }),
+  const unlockedToolGroups = normalizeToolGroupIds(input.unlockedToolGroups);
+  const surfaceInput = {
+    agentRole,
+    freshNativeFull,
+    notionTools: NOTION_ALL_TOOL_NAMES,
+    feishuTools: FEISHU_ALL_TOOL_NAMES,
+    taskExtraTools: input.taskExtraTools,
+    pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
+    longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
+  } as const;
+  const visibleCeiling = new Set(
+    nativeBusinessAllowedTools({ ...surfaceInput, unlockedToolGroups }),
   );
+  const broadCeiling = new Set(nativeBusinessToolCeiling(surfaceInput));
 
   const deduped: string[] = [];
   for (const name of input.allowedTools) {
     if (!NATIVE_BUSINESS_TOOLS.has(name)) continue;
-    if (!roleCeiling.has(name)) continue;
+    if (!visibleCeiling.has(name)) continue;
     if (deduped.includes(name)) continue;
     deduped.push(name);
     if (deduped.length >= NATIVE_BUSINESS_TOOLS_MAX) break;
+  }
+
+  const unlockable: string[] = [];
+  for (const name of input.unlockableTools ?? input.allowedTools) {
+    if (!NATIVE_BUSINESS_TOOLS.has(name)) continue;
+    if (!broadCeiling.has(name)) continue;
+    if (unlockable.includes(name)) continue;
+    unlockable.push(name);
+    if (unlockable.length >= NATIVE_BUSINESS_TOOLS_MAX) break;
+  }
+  for (const name of deduped) {
+    if (!unlockable.includes(name) && unlockable.length < NATIVE_BUSINESS_TOOLS_MAX) unlockable.push(name);
   }
 
   const record: NativeBusinessTicketRecord = {
@@ -395,6 +443,8 @@ export function mintNativeBusinessTicket(input: {
     conversationId: input.conversationId,
     requestId: input.requestId,
     allowedTools: deduped,
+    unlockableTools: Object.freeze(unlockable),
+    unlockedToolGroups: [...unlockedToolGroups],
     permissionMode,
     agentRole,
     turnKey: input.turnKey ?? input.requestId,
@@ -464,6 +514,12 @@ function findReadToolExecutor(
   db?: PrismaClient,
 ): ExecutableTool | null {
   switch (name) {
+    case "load_tool_group":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.load_tool_group,
+        inputSchema: AgentLoadToolGroupSchema,
+        execute: async (raw) => raw,
+      };
     case "list_jobs":
       return buildListJobsTool(record.userId) as unknown as ExecutableTool;
     case "list_questions":
@@ -814,6 +870,141 @@ function noChangesPayload(toolName: string, input: Record<string, unknown>): Rec
   };
 }
 
+function loadToolGroupResultPayload(input: {
+  requestedGroups: readonly ToolGroupId[];
+  unlockedToolGroups: readonly ToolGroupId[];
+  addedGroups: readonly ToolGroupId[];
+  visibleTools: readonly string[];
+  notionTools: readonly string[];
+  feishuTools: readonly string[];
+}): Record<string, unknown> {
+  const results = input.requestedGroups.map((group) => {
+    const candidateTools = toolNamesForToolGroup(group, {
+      notionTools: input.notionTools,
+      feishuTools: input.feishuTools,
+    });
+    const notConnected =
+      (group === "notion" || group === "feishu") && candidateTools.length === 0;
+    const tools = candidateTools
+      .filter((name) => input.visibleTools.includes(name))
+      .map((name) => ({ name, summary: TOOL_GROUP_TOOL_SUMMARIES[name] ?? name }));
+    return {
+      group,
+      status: notConnected
+        ? "not_connected"
+        : input.addedGroups.includes(group)
+          ? "unlocked"
+          : "already_unlocked",
+      tools,
+    };
+  });
+  const single = results.length === 1 ? results[0] : null;
+  if (single) {
+    if (single.status === "not_connected") {
+      return { status: "not_connected", group: single.group };
+    }
+    return {
+      status: single.status,
+      group: single.group,
+      tools: single.tools,
+      unlockedGroups: [...input.unlockedToolGroups],
+      addedGroups: [...input.addedGroups],
+    };
+  }
+  return {
+    status: results.every((result) => result.status === "not_connected")
+      ? "not_connected"
+      : input.addedGroups.length > 0
+        ? "unlocked"
+        : "already_unlocked",
+    groups: results,
+    unlockedGroups: [...input.unlockedToolGroups],
+    addedGroups: [...input.addedGroups],
+  };
+}
+
+async function executeNativeLoadToolGroup(input: {
+  record: NativeBusinessTicketRecord;
+  args: unknown;
+  db: PrismaClient;
+  liveRole: string | null;
+  ownedContext: string | null;
+}): Promise<NativeBusinessCallResult> {
+  const parsed = AgentLoadToolGroupSchema.safeParse(input.args ?? {});
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: `invalid input: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`,
+    };
+  }
+  const requested = requestedToolGroups(parsed.data);
+  if (requested.length === 0) return { ok: false, error: "invalid input: group or groups is required" };
+
+  const [notionTools, feishuTools] = await Promise.all([
+    resolveNotionAgentToolNames(input.record.userId, { db: input.db }),
+    resolveFeishuAgentToolNames(input.record.userId, { db: input.db }),
+  ]);
+  const availability = { notionTools, feishuTools };
+  const connectable = requested.filter((group) => {
+    if (group !== "notion" && group !== "feishu") return true;
+    return toolNamesForToolGroup(group, availability).length > 0;
+  });
+
+  const persisted = parseConversationContext(input.ownedContext);
+  const existing = mergeToolGroupIds(
+    input.record.unlockedToolGroups,
+    persisted.unlockedToolGroups ?? [],
+  ).unlockedToolGroups;
+  const merged = mergeToolGroupIds(existing, connectable);
+  const addedGroups = merged.addedGroups;
+
+  if (connectable.length > 0) {
+    // Persist the union, not just this call's additions, so a same-turn earlier
+    // mutation and a refresh/restart converge on exactly one monotonic state.
+    const nextContext = contextWithUnlockedToolGroups(persisted, merged.unlockedToolGroups);
+    if (nextContext.addedGroups.length > 0) {
+      const updated = await input.db.chatConversation.updateMany({
+        where: {
+          id: input.record.conversationId,
+          userId: input.record.userId,
+          activeRequestId: input.record.requestId,
+          context: input.ownedContext,
+        },
+        data: { context: serializeConversationContext(nextContext.context) },
+      });
+      if (updated.count !== 1) return { ok: false, error: "conversation context changed" };
+    }
+    input.record.unlockedToolGroups = [...merged.unlockedToolGroups];
+  }
+
+  const visibleAfter = nativeBusinessAllowedTools({
+    agentRole: input.liveRole,
+    freshNativeFull: input.record.freshNativeFull,
+    notionTools,
+    feishuTools,
+    unified: input.record.unified,
+    taskExtraTools: input.record.taskExtraTools,
+    pastConversationsSearchEnabled: input.record.pastConversationsSearchEnabled,
+    longTermMemoryEnabled: input.record.longTermMemoryEnabled,
+    unlockedToolGroups: input.record.unlockedToolGroups,
+  });
+  for (const toolName of visibleAfter) {
+    if (input.record.allowedTools.includes(toolName)) continue;
+    if (!input.record.unlockableTools.includes(toolName)) continue;
+    if (input.record.allowedTools.length >= NATIVE_BUSINESS_TOOLS_MAX) break;
+    input.record.allowedTools.push(toolName);
+  }
+
+  return okJson(loadToolGroupResultPayload({
+    requestedGroups: requested,
+    unlockedToolGroups: input.record.unlockedToolGroups,
+    addedGroups,
+    visibleTools: visibleAfter,
+    notionTools,
+    feishuTools,
+  }));
+}
+
 /**
  * Executes one tools/call after validating ticket → allowlist → ownership →
  * live role/capability → dynamic approval gate.
@@ -844,7 +1035,7 @@ export async function executeNativeBusinessToolCall(input: {
       activeRequestId: record.requestId,
       activeRequestExpiresAt: { gt: new Date() },
     },
-    select: { id: true, agentRole: true },
+    select: { id: true, agentRole: true, context: true },
   });
   if (!owned) return { ok: false, error: "ticket context revoked" };
   if (!record.allowedTools.includes(name) || !NATIVE_BUSINESS_TOOLS.has(name)) {
@@ -868,7 +1059,12 @@ export async function executeNativeBusinessToolCall(input: {
   } else if (!record.unified && owned.agentRole !== undefined) {
     liveRole = normalizeAgentRole(owned.agentRole);
   }
-  const roleAllowed = effectiveAgentToolNames({
+  const persistedGroups = parseConversationContext(owned.context).unlockedToolGroups;
+  const sessionGroups = mergeToolGroupIds(record.unlockedToolGroups, persistedGroups ?? []).unlockedToolGroups;
+  if (sessionGroups.length !== record.unlockedToolGroups.length) {
+    record.unlockedToolGroups = [...sessionGroups];
+  }
+  const roleAllowed = visibleAgentToolNames({
     agentRole: liveRole,
     freshNativeFull: record.freshNativeFull,
     notionTools: NOTION_ALL_TOOL_NAMES,
@@ -877,9 +1073,22 @@ export async function executeNativeBusinessToolCall(input: {
     taskExtraTools: record.taskExtraTools,
     pastConversationsSearchEnabled: record.pastConversationsSearchEnabled,
     longTermMemoryEnabled: record.longTermMemoryEnabled,
+    unlockedToolGroups: sessionGroups,
   });
   if (!roleAllowed.includes(name)) {
     return { ok: false, error: "tool forbidden for conversation role" };
+  }
+
+  // VOCA-S1 read-only meta primitive. It mutates only the monotonic visibility
+  // state and is never approval-gated; unavailable integrations are explicit.
+  if (name === "load_tool_group") {
+    return executeNativeLoadToolGroup({
+      record,
+      args,
+      db,
+      liveRole,
+      ownedContext: owned.context,
+    });
   }
 
   // ------------------------------------------------------------ READ TOOLS

@@ -20,6 +20,7 @@ import {
   getOperationProposal,
 } from '@/lib/agent/operationProposal';
 import { finishConversationRequest, type ConversationRequest } from '@/lib/agent/conversationRequest';
+import { parseConversationContext } from '@/lib/agent/conversationContext';
 import { harnessRunnerTick } from '@/lib/harness/runner';
 import { NOTION_TOOL, NOTION_REMOTE } from '@/lib/extensions/notion/constants';
 import { FEISHU_CAPABILITY, FEISHU_TOOL } from '@/lib/extensions/feishu/constants';
@@ -211,32 +212,25 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     // General assistant (null role): core reads + core writes + connected integration tools.
     expect(nativeBusinessAllowedTools({})).toEqual([
       'add_job',
-      'list_jobs',
-      'list_questions',
-      'query_workspace_sql',
       'get_job',
-      'list_interviews',
-      'interview_write',
-      'read_webpage',
       'get_resume',
-      'review_resume',
+      'interview_write',
+      'list_interviews',
+      'list_jobs',
+      'load_tool_group',
       'match_job',
-      'today_plan_read',
-      'today_plan',
-      'list_tasks',
-      'list_job_notes',
-      'list_reminders',
-      'list_contacts',
-      'get_application_profile',
-      'list_resume_variants',
-      'get_job_search_metrics',
-      'list_automations',
+      'query_workspace_sql',
+      'read_webpage',
+      'review_resume',
       'search_past_conversations',
+      'today_plan',
+      'today_plan_read',
     ]);
     const withIntegrations = nativeBusinessAllowedTools({
       agentRole: 'pilot',
       notionTools: [NOTION_TOOL.search, NOTION_TOOL.read, NOTION_TOOL.createPage, NOTION_TOOL.deletePages],
       feishuTools: [FEISHU_TOOL.searchDocs, FEISHU_TOOL.createDoc],
+      unlockedToolGroups: ['questions', 'workspace_admin', 'resume_profile', 'notion', 'feishu'],
     });
     expect(withIntegrations).toContain('add_job');
     expect(withIntegrations).toContain('list_questions');
@@ -257,6 +251,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     const insight = nativeBusinessAllowedTools({
       agentRole: 'insight',
       notionTools: [NOTION_TOOL.search, NOTION_TOOL.createPage],
+      unlockedToolGroups: ['questions', 'workspace_admin', 'resume_profile', 'notion'],
     });
     expect(insight).toContain('review_resume');
     expect(insight).toContain('match_job');
@@ -268,7 +263,7 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(insight).not.toContain('add_job');
     expect(insight).not.toContain(NOTION_TOOL.createPage);
     expect(NATIVE_BUSINESS_TOOL_COUNT).toBeLessThanOrEqual(NATIVE_BUSINESS_TOOLS_MAX);
-    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(44);
+    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(45);
   });
 
   it('tools/call runs an owned core read and returns bounded text', async () => {
@@ -290,6 +285,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       conversationId: conversation.id,
       requestId,
       allowedTools: ['task_write'],
+      unlockableTools: ['task_write'],
+      unlockedToolGroups: ['workspace_admin'],
       agentRole: 'pilot',
     });
     const before = await db.task.count({ where: { userId } });
@@ -319,6 +316,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       conversationId: conversation.id,
       requestId,
       allowedTools: ['task_write'],
+      unlockableTools: ['task_write'],
+      unlockedToolGroups: ['workspace_admin'],
       agentRole: 'pilot',
     });
 
@@ -382,6 +381,88 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
         title: { proposed: 'Native changed title', committed: 'User corrected title' },
       },
     });
+  });
+
+  it('load_tool_group monotonically persists unlocks, appends only ceiling tools, and restores them on a later ticket', async () => {
+    const { conversation, requestId } = await createOwnedConversation({ agentRole: 'pilot' });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['load_tool_group'],
+      unlockableTools: ['load_tool_group', 'list_tasks', 'task_write'],
+    });
+    expect(ticket.allowedTools).toEqual(['load_tool_group']);
+
+    const unlocked = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_tool_group',
+      args: { group: 'workspace_admin' },
+      db,
+    });
+    expect(unlocked.ok).toBe(true);
+    if (!unlocked.ok) return;
+    const receipt = JSON.parse(unlocked.content[0].text) as {
+      status?: string;
+      group?: string;
+      tools?: Array<{ name: string }>;
+      unlockedGroups?: string[];
+    };
+    expect(receipt).toMatchObject({ status: 'unlocked', group: 'workspace_admin' });
+    expect(receipt.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['list_tasks', 'task_write']),
+    );
+    expect(receipt.unlockedGroups).toEqual(['workspace_admin']);
+    expect(ticket.allowedTools).toEqual(
+      expect.arrayContaining(['load_tool_group', 'list_tasks', 'task_write']),
+    );
+    expect(ticket.allowedTools.length).toBeLessThanOrEqual(NATIVE_BUSINESS_TOOLS_MAX);
+
+    const persisted = await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(parseConversationContext(persisted.context).unlockedToolGroups).toEqual(['workspace_admin']);
+
+    // The newly exposed deferred write is immediately callable on the same ticket
+    // but remains a durable approval proposal rather than a direct write.
+    const write = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'task_write',
+      args: { action: 'create', title: `Unlocked native task ${randomUUID()}` },
+      db,
+    });
+    expect(write.ok).toBe(true);
+    if (write.ok) {
+      expect(JSON.parse(write.content[0].text)).toMatchObject({
+        status: 'approval_required',
+        tool: 'task_write',
+      });
+    }
+
+    // A later ticket receives the persisted state explicitly from the turn plan;
+    // the group therefore survives refresh/restart without replaying the unlock call.
+    const restored = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['load_tool_group', 'list_tasks', 'task_write'],
+      unlockableTools: ['load_tool_group', 'list_tasks', 'task_write'],
+      unlockedToolGroups: parseConversationContext(persisted.context).unlockedToolGroups,
+    });
+    expect(restored.allowedTools).toEqual(['load_tool_group', 'list_tasks', 'task_write']);
+
+    const beforeContext = (await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } })).context;
+    const notConnected = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_tool_group',
+      args: { group: 'notion' },
+      db,
+    });
+    expect(notConnected.ok).toBe(true);
+    if (notConnected.ok) {
+      expect(JSON.parse(notConnected.content[0].text)).toEqual({ status: 'not_connected', group: 'notion' });
+    }
+    expect((await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } })).context).toBe(beforeContext);
   });
 
   it('passes list_jobs filters and pagination through the native bridge without exposing unsafe statuses', async () => {
@@ -534,7 +615,9 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
   });
 
   it('tools/list projection exposes allowlisted read & write tools with accurate MCP annotations', () => {
-    const ticket = mint(['list_jobs', 'query_workspace_sql', 'add_job', 'today_plan', NOTION_TOOL.deletePages]);
+    const ticket = mint(['list_jobs', 'query_workspace_sql', 'add_job', 'today_plan', NOTION_TOOL.deletePages], {
+      unlockedToolGroups: ['notion'],
+    });
     expect(findNativeBusinessTool(ticket, 'list_jobs')?.annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
@@ -1019,6 +1102,8 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
       requestId,
       agentRole: 'pilot',
       allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
       permissionMode: 'full',
       turnKey: 'turn-questions-write-1',
     });
@@ -1107,6 +1192,8 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
       requestId,
       agentRole: 'pilot',
       allowedTools: [NOTION_TOOL.createPage, NOTION_TOOL.deletePages, FEISHU_TOOL.createDoc],
+      unlockableTools: [NOTION_TOOL.createPage, NOTION_TOOL.deletePages, FEISHU_TOOL.createDoc],
+      unlockedToolGroups: ['notion', 'feishu'],
       permissionMode: 'ask',
       turnKey: 'turn-ext-1',
     });
@@ -1205,6 +1292,8 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
       requestId,
       agentRole: 'pilot',
       allowedTools: [NOTION_TOOL.createPage, NOTION_TOOL.deletePages, FEISHU_TOOL.createDoc],
+      unlockableTools: [NOTION_TOOL.createPage, NOTION_TOOL.deletePages, FEISHU_TOOL.createDoc],
+      unlockedToolGroups: ['notion', 'feishu'],
       permissionMode: 'full',
       turnKey: 'turn-ext-full',
     });
@@ -1376,7 +1465,9 @@ describe('internal MCP route', () => {
   it('rejects GET and projects allowlisted read + write tools with accurate annotations on tools/list', async () => {
     const { GET, POST } = await import('@/app/api/internal/native-business-mcp/route');
     expect((await GET()).status).toBe(405);
-    const ticket = mint(['list_jobs', 'get_job', 'add_job', 'today_plan', NOTION_TOOL.deletePages]);
+    const ticket = mint(['list_jobs', 'get_job', 'add_job', 'today_plan', NOTION_TOOL.deletePages], {
+      unlockedToolGroups: ['notion'],
+    });
     const init = rpc(ticket.token, {
       jsonrpc: '2.0',
       id: 1,

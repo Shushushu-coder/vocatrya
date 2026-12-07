@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import type { PageContext } from "@/models/agent.model";
 import { isPermissionMode, type PermissionMode } from "./preferences";
+import { mergeToolGroupIds, normalizeToolGroupIds, type ToolGroupId } from "./toolGroups";
 
 export const AGENT_CONVERSATION_CONTEXT_VERSION = 1 as const;
 export const AGENT_CONTEXT_KINDS = ["job", "resume"] as const;
@@ -25,6 +26,8 @@ export type AgentConversationContextV1 = {
    * NATIVE_CODEX_V1. Never flipped silently on runtime failures.
    */
   forceAppOrchestrated?: boolean;
+  /** VOCA-S1 monotonically unlocked on-demand tool groups. */
+  unlockedToolGroups?: ToolGroupId[];
 };
 
 export const EMPTY_CONVERSATION_CONTEXT: AgentConversationContextV1 = {
@@ -139,6 +142,7 @@ export function parseConversationContext(
       items?: unknown;
       permissionMode?: unknown;
       forceAppOrchestrated?: unknown;
+      unlockedToolGroups?: unknown;
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.items)) {
       return { version: 1, items: [] };
@@ -147,6 +151,9 @@ export function parseConversationContext(
       version: 1,
       ...(isPermissionMode(parsed.permissionMode) ? { permissionMode: parsed.permissionMode } : {}),
       ...(parsed.forceAppOrchestrated === true ? { forceAppOrchestrated: true } : {}),
+      ...(normalizeToolGroupIds(parsed.unlockedToolGroups).length > 0
+        ? { unlockedToolGroups: normalizeToolGroupIds(parsed.unlockedToolGroups) }
+        : {}),
       items: parsed.items.filter(isContextItem).map((item) => ({
         kind: item.kind,
         entityId: item.entityId,
@@ -159,6 +166,28 @@ export function parseConversationContext(
   }
 }
 
+
+export function contextWithUnlockedToolGroups(
+  context: AgentConversationContextV1,
+  requestedGroups: readonly ToolGroupId[],
+): {
+  context: AgentConversationContextV1;
+  unlockedToolGroups: ToolGroupId[];
+  addedGroups: ToolGroupId[];
+} {
+  const merged = mergeToolGroupIds(context.unlockedToolGroups, requestedGroups);
+  return {
+    context: {
+      ...context,
+      ...(merged.unlockedToolGroups.length > 0
+        ? { unlockedToolGroups: merged.unlockedToolGroups }
+        : {}),
+    },
+    unlockedToolGroups: merged.unlockedToolGroups,
+    addedGroups: merged.addedGroups,
+  };
+}
+
 export function serializeConversationContext(
   context: AgentConversationContextV1,
 ): string {
@@ -167,6 +196,9 @@ export function serializeConversationContext(
     items: context.items,
     ...(isPermissionMode(context.permissionMode) ? { permissionMode: context.permissionMode } : {}),
     ...(context.forceAppOrchestrated === true ? { forceAppOrchestrated: true } : {}),
+    ...(normalizeToolGroupIds(context.unlockedToolGroups).length > 0
+      ? { unlockedToolGroups: normalizeToolGroupIds(context.unlockedToolGroups) }
+      : {}),
   });
 }
 

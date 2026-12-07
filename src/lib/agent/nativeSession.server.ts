@@ -23,6 +23,7 @@ import {
   NATIVE_BUSINESS_TOOLS_MAX,
 } from "./nativeBusinessMcp.server";
 import type { PermissionMode } from "./preferences";
+import type { ToolGroupId } from "./toolGroups";
 
 export const NATIVE_PATH = "NATIVE_CODEX_V1";
 export const APP_PATH = "APP_ORCHESTRATED";
@@ -539,6 +540,8 @@ export async function* executeNativeTurn(input: {
   signal: AbortSignal;
   origin?: string;
   allowedBusinessTools?: readonly string[];
+  unlockableBusinessTools?: readonly string[];
+  unlockedToolGroups?: readonly ToolGroupId[];
   permissionMode?: PermissionMode;
   agentRole?: string | null;
   turnKey?: string;
@@ -585,6 +588,8 @@ export async function* executeNativeTurn(input: {
     conversationId: request.conversationId,
     requestId: request.requestId,
     allowedTools,
+    unlockableTools: input.unlockableBusinessTools,
+    unlockedToolGroups: input.unlockedToolGroups,
     permissionMode: input.permissionMode,
     agentRole: input.agentRole,
     turnKey: input.turnKey,

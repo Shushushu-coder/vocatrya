@@ -31,8 +31,10 @@ import { conversationCommitStream } from "./conversationStream";
 import { stubConsumedPastes } from "./paste";
 import {
   pageContextFromConversation,
+  parseConversationContext,
   type AgentConversationContextV1,
 } from "./conversationContext";
+import { mergeToolGroupIds } from "./toolGroups";
 import {
   buildAgentChatSystemPrompt,
 } from "./prompt";
@@ -730,6 +732,24 @@ export async function unifiedChatResponse(input: {
 
         turnCorrelationContext.executionPath = step.executionPath;
 
+        // VOCA-S1 monotonic unlocks persist to the conversation row mid-turn.
+        // Later role steps of the SAME user turn re-read them so a group
+        // unlocked by an earlier step is already visible instead of requiring
+        // one redundant re-unlock round-trip. Union semantics can never
+        // narrow the turn-start snapshot.
+        let stepUnlockedToolGroups = conversationContext.unlockedToolGroups;
+        if (i > 0) {
+          const freshContextRow = await prisma.chatConversation.findFirst({
+            where: { id: conversationId, userId },
+            select: { context: true },
+          });
+          const reparsed = parseConversationContext(freshContextRow?.context ?? null);
+          stepUnlockedToolGroups = mergeToolGroupIds(
+            conversationContext.unlockedToolGroups,
+            reparsed.unlockedToolGroups ?? [],
+          ).unlockedToolGroups;
+        }
+
         const executionPlan = resolveTurnExecutionPlan({
           executionPath: step.executionPath,
           freshNativeFull,
@@ -743,6 +763,7 @@ export async function unifiedChatResponse(input: {
           forceTodayPlanSuggestOnly: isStep2,
           pastConversationsSearchEnabled,
           longTermMemoryEnabled,
+          unlockedToolGroups: stepUnlockedToolGroups,
         });
 
         try {
@@ -825,6 +846,8 @@ export async function unifiedChatResponse(input: {
               signal: turnSignal,
               origin: req.nextUrl.origin,
               allowedBusinessTools,
+              unlockableBusinessTools: executionPlan.unlockableToolNames,
+              unlockedToolGroups: executionPlan.unlockedToolGroups,
               permissionMode,
               agentRole: step.role,
               turnKey,

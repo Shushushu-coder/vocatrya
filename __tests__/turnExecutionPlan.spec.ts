@@ -1,5 +1,5 @@
 import { resolveTurnExecutionPlan } from "@/lib/agent/turnExecutionPlan";
-import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
+import { effectiveAgentToolNames, visibleAgentToolNames } from "@/lib/agent/toolPermissions";
 import {
   AGENT_ERROR_CATEGORY,
   classifyAgentError,
@@ -49,7 +49,18 @@ describe("resolveTurnExecutionPlan", () => {
     expect(Object.isFrozen(first)).toBe(true);
     expect(Object.isFrozen(first.allowedToolNames)).toBe(true);
     expect(Object.isFrozen(first.toolApprovalMap)).toBe(true);
-    expect(first.allowedToolNames).toEqual(effectiveAgentToolNames({
+    // VOCA-S1 dual-layer surface: allowedToolNames is the currently visible
+    // core+unlocked surface; unlockableToolNames is the pre-VOCA ceiling that
+    // already-approved writes may still be validated against.
+    expect(first.allowedToolNames).toEqual(visibleAgentToolNames({
+      agentRole: "pilot",
+      freshNativeFull: true,
+      unified: true,
+      taskExtraTools: ["deep_match"],
+      pastConversationsSearchEnabled: false,
+      longTermMemoryEnabled: true,
+    }));
+    expect(first.unlockableToolNames).toEqual(effectiveAgentToolNames({
       agentRole: "pilot",
       freshNativeFull: true,
       unified: true,

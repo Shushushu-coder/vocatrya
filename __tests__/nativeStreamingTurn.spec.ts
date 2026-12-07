@@ -535,6 +535,11 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
       messages: [userMsg("list jobs and create a task")],
       writer,
       signal: new AbortController().signal,
+      // VOCA-S1: task_write lives in the deferred workspace_admin group and is
+      // pilot-only in the permission ceiling; this test exercises approval
+      // splitting, so the role is pilot and the group starts unlocked.
+      agentRole: "pilot",
+      conversationContext: { version: 1, items: [], unlockedToolGroups: ["workspace_admin"] },
       deps: { languageModel: lm as never },
     });
 
@@ -549,6 +554,122 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
       { field: "title", before: "Old", after: "Prepare" },
     ]);
     expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "write-1")).toBe(false);
+  });
+
+  it("VOCA-S1: hides deferred tools initially and exposes them to later steps in the same turn after load_tool_group", async () => {
+    let capturedUnlockState: { unlockedToolGroups: string[] } | undefined;
+    (buildAgentTools as any).mockImplementation((ctx: {
+      toolGroupUnlockState?: { unlockedToolGroups: string[] };
+    }) => {
+      capturedUnlockState = ctx.toolGroupUnlockState;
+      return {
+        list_jobs: tool({
+          description: "list jobs",
+          inputSchema: z.object({}),
+          execute: async () => ({ status: "ok", jobs: [] }),
+        }),
+        task_write: tool({
+          description: "write task",
+          inputSchema: z.object({ action: z.string(), title: z.string().optional() }),
+          execute: async () => ({ status: "ok", saved: true }),
+        }),
+        load_tool_group: tool({
+          description: "unlock a deferred group",
+          inputSchema: z.object({ group: z.string() }),
+          execute: async (input) => {
+            const state = ctx.toolGroupUnlockState;
+            if (state && !state.unlockedToolGroups.includes(input.group)) {
+              state.unlockedToolGroups = [...state.unlockedToolGroups, input.group];
+            }
+            return { status: "unlocked", group: input.group };
+          },
+        }),
+      } satisfies Partial<ToolSet>;
+    });
+
+    const advertisedToolNames: string[][] = [];
+    let stepNum = 0;
+    const lm = {
+      specificationVersion: "v3" as const,
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      supportedUrls: {},
+      doGenerate: vi.fn(),
+      doStream: vi.fn(async (options: { tools?: Array<{ name: string }> }) => {
+        stepNum += 1;
+        advertisedToolNames.push((options.tools ?? []).map((advertised) => advertised.name));
+        if (stepNum === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                {
+                  type: "tool-call" as const,
+                  toolCallId: "tc-load",
+                  toolName: "load_tool_group",
+                  input: '{"group":"workspace_admin"}',
+                },
+                {
+                  type: "finish" as const,
+                  finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                  usage,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              { type: "text-start" as const, id: "t-final" },
+              { type: "text-delta" as const, id: "t-final", delta: "Group unlocked." },
+              { type: "text-end" as const, id: "t-final" },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "stop" as const, raw: "stop" },
+                usage,
+              },
+            ],
+          }),
+        };
+      }),
+    };
+
+    const { writer, chunks } = captureWriter();
+    const result = await runNativeStreamingTurn({
+      userId: "u1",
+      conversationId: "conv-voca-s1-unlock",
+      connectionId: "conn-1",
+      provider: "DEEPSEEK",
+      backendKind: "LOCAL_BYOK",
+      modelName: "deepseek-chat",
+      systemPrompt: "System",
+      messages: [userMsg("create a task for me")],
+      writer,
+      signal: new AbortController().signal,
+      agentRole: "pilot",
+      deps: { languageModel: lm as never },
+    });
+
+    expect(result.paused).toBe(false);
+    expect(result.steps).toBe(2);
+    // Step 1 advertises only core-resident tools; the deferred workspace_admin
+    // write is invisible to the model until the unlock lands.
+    expect(advertisedToolNames[0]).toEqual(
+      expect.arrayContaining(["list_jobs", "load_tool_group"]),
+    );
+    expect(advertisedToolNames[0]).not.toContain("task_write");
+    // The unlock executes inside step 1, so step 2 of the SAME turn already
+    // carries the newly visible group schema — no new turn required.
+    expect(advertisedToolNames[1]).toEqual(
+      expect.arrayContaining(["list_jobs", "load_tool_group", "task_write"]),
+    );
+    expect(capturedUnlockState?.unlockedToolGroups).toEqual(["workspace_admin"]);
+    const unlockOutput = chunks.find(
+      (c) => c.type === "tool-output-available" && c.toolCallId === "tc-load",
+    );
+    expect(unlockOutput?.output).toMatchObject({ status: "unlocked", group: "workspace_admin" });
   });
 
 });

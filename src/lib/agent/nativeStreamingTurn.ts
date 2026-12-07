@@ -48,6 +48,8 @@ import {
 import { buildAgentTools } from "./tools";
 import { measureTurnPrefix } from "./turnMetrics";
 import { peekWriteDiffPreview } from "./writeDiffPreview.server";
+import { visibleAgentToolNames } from "./toolPermissions";
+import { normalizeToolGroupIds, toolGroupUnlockState as createToolGroupUnlockState } from "./toolGroups";
 
 const MAX_TOOL_REPAIR_ATTEMPTS = 2;
 
@@ -258,6 +260,10 @@ export async function runNativeStreamingTurn(
     toolsEnabled = false;
   }
 
+  const toolGroupUnlocks = createToolGroupUnlockState(
+    input.executionPlan?.unlockedToolGroups ?? input.conversationContext?.unlockedToolGroups,
+  );
+
   const rawTools: ToolSet = toolsEnabled
     ? wrapToolsForConcurrentIsolation(
         sortToolsDeterministically(
@@ -284,6 +290,8 @@ export async function runNativeStreamingTurn(
             pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
             longTermMemoryEnabled: input.longTermMemoryEnabled,
             executionPlan: input.executionPlan,
+            unlockedToolGroups: toolGroupUnlocks.unlockedToolGroups,
+            toolGroupUnlockState: toolGroupUnlocks,
             backgroundTasks: {
               connectionId,
               provider: resolvedProvider,
@@ -294,6 +302,27 @@ export async function runNativeStreamingTurn(
         ),
       )
     : {};
+
+  const activeToolNames = (): string[] =>
+    visibleAgentToolNames({
+      agentRole: input.agentRole,
+      freshNativeFull: input.freshNativeFull,
+      notionTools: input.notionTools,
+      feishuTools: input.feishuTools,
+      taskExtraTools: input.taskExtraTools,
+      unified: input.unified,
+      pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
+      longTermMemoryEnabled: input.longTermMemoryEnabled,
+      unlockedToolGroups: toolGroupUnlocks.unlockedToolGroups,
+    }).filter((name) => rawTools[name] !== undefined);
+
+  const activeToolSubset = (): ToolSet => {
+    const subset: ToolSet = {};
+    for (const name of activeToolNames()) subset[name] = rawTools[name];
+    return subset;
+  };
+  const initialActiveTools = activeToolNames();
+  const initialActiveToolSet = activeToolSubset();
 
   const system = buildNativeSystemPrompt({
     baseSystemPrompt: input.systemPrompt,
@@ -341,7 +370,7 @@ export async function runNativeStreamingTurn(
     backendKind,
     modelName,
     system,
-    tools: rawTools,
+    tools: initialActiveToolSet,
     modelMessages: built.modelMessages,
     sourceMessages: messages,
     nowMs: input.nowMs,
@@ -360,7 +389,7 @@ export async function runNativeStreamingTurn(
     userId,
     conversationId,
     system,
-    tools: rawTools,
+    tools: initialActiveToolSet,
     modelMessages: finalMessages,
     nowMs: input.nowMs,
   });
@@ -456,7 +485,15 @@ export async function runNativeStreamingTurn(
     ...(toolsEnabled ? { tools: rawTools } : {}),
     ...(toolsEnabled ? { stopWhen: terminalStopConditions() } : {}),
     ...(toolsEnabled ? { experimental_repairToolCall: repairToolCall } : {}),
-    ...(toolsEnabled ? { prepareStep: reorderToolResultsInStep } : {}),
+    ...(toolsEnabled
+      ? {
+          activeTools: initialActiveTools,
+          prepareStep: (options: { messages: ModelMessage[] }) => ({
+            ...(reorderToolResultsInStep(options) ?? {}),
+            activeTools: activeToolNames(),
+          }),
+        }
+      : {}),
     temperature: TEMPERATURES.ANALYSIS,
     abortSignal: signal,
     ...(Object.keys(providerOptions).length > 0 ? { providerOptions: providerOptions as never } : {}),
@@ -475,7 +512,7 @@ export async function runNativeStreamingTurn(
             userId,
             conversationId,
             system,
-            tools: rawTools,
+            tools: activeToolSubset(),
             modelMessages: finalMessages,
             cacheReadInputTokens: cachedTokens,
             nowMs: input.nowMs,
