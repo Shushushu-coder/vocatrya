@@ -14,6 +14,7 @@ import {
   EMAIL_ERROR,
   EMAIL_SYNC_POLICY,
   EmailError,
+  type EmailFolderDescriptor,
   type NormalizedMailItem,
 } from "./types";
 import type { NeteaseCredentialBundle } from "./store";
@@ -103,6 +104,52 @@ export async function verifyNeteaseCredentials(
   return { host, port };
 }
 
+function neteaseFolderFlags(input: {
+  path: string;
+  specialUse?: string;
+}): { isSpam: boolean; isTrash: boolean } {
+  const text = `${input.specialUse ?? ""} ${input.path}`.toLowerCase();
+  return {
+    isSpam: /\\junk|spam|junk|垃圾邮件/.test(text),
+    isTrash: /\\trash|trash|deleted|已删除|回收站/.test(text),
+  };
+}
+
+/** LIST is metadata-only and mutates no mailbox state; \Noselect nodes are hidden. */
+export async function listNeteaseFolders(
+  bundle: NeteaseCredentialBundle,
+  accountEmail: string,
+): Promise<EmailFolderDescriptor[]> {
+  const client = buildClient(bundle, accountEmail);
+  try {
+    await client.connect();
+    const boxes = await client.list();
+    return boxes
+      .filter((box) => box.listed && !box.flags.has("\\Noselect"))
+      .map((box) => {
+        const flags = neteaseFolderFlags({
+          path: box.path,
+          specialUse: box.specialUse,
+        });
+        return {
+          key: box.path,
+          displayName: box.path === "INBOX" ? "INBOX" : box.path.split(box.delimiter).join(" / "),
+          selectable: true,
+          isSystem: box.path.toUpperCase() === "INBOX" || Boolean(box.specialUse),
+          ...flags,
+        };
+      });
+  } catch (error) {
+    throw classifyConnectError(error);
+  } finally {
+    try {
+      await client.logout();
+    } catch {
+      // Best-effort close; listing is already complete or failed.
+    }
+  }
+}
+
 export type NeteaseCursor = {
   uidvalidity: number;
   lastUid: number;
@@ -113,6 +160,7 @@ export type NeteaseFetchResult = {
   cursor: NeteaseCursor;
   /** True when the round hit the message cap — more mail remains. */
   truncated: boolean;
+  processedRefs: number;
 };
 
 /**
@@ -124,6 +172,8 @@ export async function fetchNeteaseMessages(
   bundle: NeteaseCredentialBundle,
   accountEmail: string,
   cursor: NeteaseCursor | null,
+  folderKey = "INBOX",
+  maxRefs: number = EMAIL_SYNC_POLICY.MAX_MESSAGES_PER_ROUND,
 ): Promise<NeteaseFetchResult> {
   const client = buildClient(bundle, accountEmail);
   const items: NormalizedMailItem[] = [];
@@ -135,7 +185,7 @@ export async function fetchNeteaseMessages(
 
   try {
     // EXAMINE — the hard guarantee this connector is read-only.
-    const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
+    const mailbox = await client.mailboxOpen(folderKey, { readOnly: true });
     const uidvalidity = Number(mailbox.uidValidity);
     const incremental =
       cursor !== null && cursor.uidvalidity === uidvalidity && cursor.lastUid > 0;
@@ -151,8 +201,8 @@ export async function fetchNeteaseMessages(
     const uids: number[] = Array.isArray(searchResult) ? searchResult : [];
     const selected = uids
       .filter((uid) => !incremental || uid > cursor.lastUid)
-      .slice(0, EMAIL_SYNC_POLICY.MAX_MESSAGES_PER_ROUND);
-    const truncated = uids.length > EMAIL_SYNC_POLICY.MAX_MESSAGES_PER_ROUND;
+      .slice(0, maxRefs);
+    const truncated = uids.length > maxRefs;
 
     let highestUid = incremental ? cursor.lastUid : 0;
     for (const uid of selected) {
@@ -191,8 +241,11 @@ export async function fetchNeteaseMessages(
       if (Number.isNaN(receivedAt.getTime())) continue;
 
       items.push({
-        providerMessageId: `${uidvalidity}:${uid}`,
-        folderKey: "INBOX",
+        providerMessageId:
+          folderKey === "INBOX"
+            ? `${uidvalidity}:${uid}`
+            : `${encodeURIComponent(folderKey)}:${uidvalidity}:${uid}`,
+        folderKey,
         subject,
         fromAddress: fromAddress ? sanitizeUntrustedText(fromAddress, 200) : null,
         receivedAt,
@@ -211,6 +264,7 @@ export async function fetchNeteaseMessages(
           highestUid > 0 ? highestUid : Number(mailbox.uidNext ?? 1) - 1,
       },
       truncated,
+      processedRefs: selected.length,
     };
   } finally {
     try {

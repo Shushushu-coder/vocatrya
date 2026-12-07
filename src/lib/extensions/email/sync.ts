@@ -1,10 +1,11 @@
 import "server-only";
 
 /**
- * Sync orchestration for EXT-EMAIL (manual refresh only in v1 — D6).
- * One round: pull normalized items → upsert scan rows → skip unchanged →
- * deterministic prefilter → structured extraction → match → proposal.
- * Per-item failures degrade to FAILED scan rows and never abort the round.
+ * Sync orchestration for EXT-EMAIL. One round: pull normalized items →
+ * upsert scan rows → skip unchanged → deterministic prefilter → structured
+ * extraction → match → proposal. Per-item failures degrade to FAILED scan
+ * rows and never abort the round. S4 sync cursors are per connection+folder;
+ * folders are scanned serially inside the same 500-ref round budget.
  */
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
@@ -23,12 +24,14 @@ import {
   type OutlookCursor,
 } from "./outlook";
 import { createIntakeProposal } from "./proposal";
-import { loadCredential } from "./store";
+import { loadCredential, type EmailCredentialBundle } from "./store";
 import {
   EMAIL_ERROR,
   EMAIL_SCAN_STATUS,
   EMAIL_SYNC_POLICY,
   EmailError,
+  emailAutoRefreshDelayMs,
+  parseEmailFolderSelection,
   type NormalizedMailItem,
 } from "./types";
 
@@ -41,9 +44,9 @@ type Db = Pick<
   | "jobOpportunity"
 >;
 
-// In-process single-flight per connection: a double-clicked refresh can
-// never overlap itself. The cursor commits only at the end of a round, so
-// a crashed round replays the same messages idempotently.
+// In-process single-flight per connection: a double-clicked refresh or an
+// automatic/manual overlap can never overlap itself. The cursor commits only
+// at the end of a folder round, so a crashed round replays idempotently.
 const inflightSyncs = new Set<string>();
 
 export type EmailSyncSummary = {
@@ -62,6 +65,7 @@ type FetchRoundResult = {
   cursor: unknown;
   truncated: boolean;
   invalidMessages?: number;
+  processedRefs?: number;
 };
 
 function parseNeteaseCursor(raw: string | null | undefined): NeteaseCursor | null {
@@ -181,6 +185,8 @@ export async function syncEmailConnection(input: {
         revision: connection.revision,
         encryptedCredential: connection.encryptedCredential,
         credentialIv: connection.credentialIv,
+        folderSelectionJson: connection.folderSelectionJson,
+        autoRefreshEnabled: connection.autoRefreshEnabled,
       },
     });
   } finally {
@@ -188,135 +194,78 @@ export async function syncEmailConnection(input: {
   }
 }
 
-async function runSyncRound(
-  db: Db,
-  input: {
-    userId: string;
-    connection: {
-      id: string;
-      provider: string;
-      accountEmail: string;
-      status: string;
-      revision: number;
-      encryptedCredential: string | null;
-      credentialIv: string | null;
-    };
-  },
-): Promise<EmailSyncSummary> {
-  const summary: EmailSyncSummary = {
-    fetched: 0,
-    skippedUnchanged: 0,
-    skippedNoise: 0,
-    extracted: 0,
-    proposalsCreated: 0,
-    errors: 0,
-    truncated: false,
-    aiUnavailable: false,
-  };
+type SyncConnectionInput = {
+  id: string;
+  provider: string;
+  accountEmail: string;
+  status: string;
+  revision: number;
+  encryptedCredential: string | null;
+  credentialIv: string | null;
+  folderSelectionJson: string | null;
+  autoRefreshEnabled: boolean;
+};
 
-  const state = await db.emailSyncState.findUnique({
-    where: { connectionId: input.connection.id },
+async function recordFetchFailure(input: {
+  db: Db;
+  connectionId: string;
+  revision: number;
+  code: string;
+  folderKey?: string;
+}) {
+  const reauth =
+    input.code === EMAIL_ERROR.AUTH_CODE_INVALID ||
+    input.code === EMAIL_ERROR.REAUTH_REQUIRED ||
+    input.code === EMAIL_ERROR.SECRET_UNREADABLE ||
+    input.code === EMAIL_ERROR.OAUTH_ADMIN_CONSENT_REQUIRED;
+  const updated = await input.db.emailConnection.updateMany({
+    where: {
+      id: input.connectionId,
+      status: "CONNECTED",
+      revision: input.revision,
+    },
+    data: {
+      lastError: input.code,
+      ...(reauth
+        ? {
+            status: "REAUTH_REQUIRED",
+            encryptedCredential: null,
+            credentialIv: null,
+            revision: { increment: 1 },
+          }
+        : {}),
+    },
   });
-
-  await assertConnectionActive(db, input.connection.id, input.connection.revision);
-  if (state) {
-    await db.emailSyncState.updateMany({
-      where: { connectionId: input.connection.id },
-      data: { lastAttemptAt: new Date() },
-    });
-  } else {
-    await db.emailSyncState.create({
-      data: {
-        connectionId: input.connection.id,
-        userId: input.userId,
-        lastAttemptAt: new Date(),
-      },
-    });
-  }
-
-  let result: FetchRoundResult;
-  let connectionRevision = input.connection.revision;
-  try {
-    if (input.connection.provider === "OUTLOOK") {
-      const resolved = await resolveOutlookAccessTokenDetailed({
-        connection: input.connection,
-        db,
-      });
-      // A legitimate refresh increments the revision exactly once through its
-      // CAS. Any later increment means reauth/disconnect and must abort writes.
-      connectionRevision = resolved.revision;
-      result = await fetchOutlookMessages({
-        accessToken: resolved.accessToken,
-        cursor: parseOutlookCursor(state?.cursorJson),
-      });
-    } else if (input.connection.provider === "GMAIL") {
-      const resolved = await resolveGmailAccessTokenDetailed({
-        connection: input.connection,
-        db,
-      });
-      connectionRevision = resolved.revision;
-      result = await fetchGmailMessages({
-        accessToken: resolved.accessToken,
-        cursor: parseGmailCursor(state?.cursorJson),
-      });
-    } else {
-      const bundle = await loadCredential(input.connection);
-      if (!bundle || bundle.kind !== "NETEASE_AUTH_CODE") {
-        throw new EmailError(EMAIL_ERROR.SECRET_UNREADABLE);
-      }
-      result = await fetchNeteaseMessages(
-        bundle,
-        input.connection.accountEmail,
-        parseNeteaseCursor(state?.cursorJson),
-      );
-    }
-  } catch (error) {
-    const code =
-      error instanceof EmailError ? error.code : EMAIL_ERROR.CONNECT_FAILED;
-    const reauth =
-      code === EMAIL_ERROR.AUTH_CODE_INVALID ||
-      code === EMAIL_ERROR.REAUTH_REQUIRED ||
-      code === EMAIL_ERROR.SECRET_UNREADABLE ||
-      code === EMAIL_ERROR.OAUTH_ADMIN_CONSENT_REQUIRED;
-    const updated = await db.emailConnection.updateMany({
+  if (updated.count === 1) {
+    await input.db.emailSyncState.updateMany({
       where: {
-        id: input.connection.id,
-        status: "CONNECTED",
-        revision: connectionRevision,
+        connectionId: input.connectionId,
+        ...(input.folderKey ? { folderKey: input.folderKey } : {}),
       },
-      data: {
-        lastError: code,
-        ...(reauth
-          ? {
-              status: "REAUTH_REQUIRED",
-              encryptedCredential: null,
-              credentialIv: null,
-              revision: { increment: 1 },
-            }
-          : {}),
-      },
+      data: { lastError: input.code, failureCount: { increment: 1 } },
     });
-    if (updated.count === 1) {
-      await db.emailSyncState.updateMany({
-        where: { connectionId: input.connection.id },
-        data: { lastError: code, failureCount: { increment: 1 } },
-      });
-    }
-    throw error;
   }
+}
 
-  // Disconnect/reauth during the network round increments the revision and
-  // aborts before any scan row or proposal can be recreated. A legitimate
-  // token refresh is already reflected in connectionRevision.
-  await assertConnectionActive(db, input.connection.id, connectionRevision);
-  const activeRevision = connectionRevision;
-
-  summary.fetched = result.items.length;
-  summary.truncated = result.truncated;
-  summary.errors += result.invalidMessages ?? 0;
-
-  for (const item of result.items) {
-    await assertConnectionActive(db, input.connection.id, activeRevision);
+async function processFetchedItems(input: {
+  db: Db;
+  userId: string;
+  connection: SyncConnectionInput;
+  activeRevision: number;
+  items: NormalizedMailItem[];
+  seenProviderMessageIds: Set<string>;
+  summary: EmailSyncSummary;
+}): Promise<void> {
+  const { db, summary } = input;
+  for (const item of input.items) {
+    await assertConnectionActive(db, input.connection.id, input.activeRevision);
+    if (input.seenProviderMessageIds.has(item.providerMessageId)) {
+      // Gmail labels can surface the same message through several selected
+      // labels. One scan row/model call per message is the isolation contract.
+      summary.skippedUnchanged++;
+      continue;
+    }
+    input.seenProviderMessageIds.add(item.providerMessageId);
     try {
       const scan = await db.emailMessageScan.upsert({
         where: {
@@ -382,7 +331,7 @@ async function runSyncRound(
         scanId: scan.id,
         item,
       });
-      await assertConnectionActive(db, input.connection.id, activeRevision);
+      await assertConnectionActive(db, input.connection.id, input.activeRevision);
 
       if (extraction.status === "NOT_CONFIGURED") {
         await db.emailMessageScan.updateMany({
@@ -465,36 +414,188 @@ async function runSyncRound(
       }
     }
   }
+}
 
-  await assertConnectionActive(db, input.connection.id, activeRevision);
+async function runSyncRound(
+  db: Db,
+  input: {
+    userId: string;
+    connection: SyncConnectionInput;
+  },
+): Promise<EmailSyncSummary> {
+  const summary: EmailSyncSummary = {
+    fetched: 0,
+    skippedUnchanged: 0,
+    skippedNoise: 0,
+    extracted: 0,
+    proposalsCreated: 0,
+    errors: 0,
+    truncated: false,
+    aiUnavailable: false,
+  };
 
-  // Cursor + bookkeeping commit only after the round completes. Both writes
-  // are conditional/no-op after disconnect: the sync-state row is gone and the
-  // connection revision no longer matches.
-  await db.emailSyncState.updateMany({
-    where: { connectionId: input.connection.id },
-    data: {
-      cursorJson: JSON.stringify(result.cursor),
-      lastSuccessAt: new Date(),
-      lastError: null,
-      failureCount: 0,
-      ...(state?.initialSyncCompletedAt
-        ? {}
-        : {
-            initialSyncCompletedAt: new Date(),
-            syncWindowStartAt: new Date(
-              Date.now() - EMAIL_SYNC_POLICY.INITIAL_WINDOW_DAYS * 86_400_000,
-            ),
-          }),
-    },
-  });
+  await assertConnectionActive(db, input.connection.id, input.connection.revision);
+
+  let connectionRevision = input.connection.revision;
+  let outlookAccessToken: string | null = null;
+  let gmailAccessToken: string | null = null;
+  let neteaseBundle: EmailCredentialBundle | null = null;
+  try {
+    if (input.connection.provider === "OUTLOOK") {
+      const resolved = await resolveOutlookAccessTokenDetailed({
+        connection: input.connection,
+        db,
+      });
+      connectionRevision = resolved.revision;
+      outlookAccessToken = resolved.accessToken;
+    } else if (input.connection.provider === "GMAIL") {
+      const resolved = await resolveGmailAccessTokenDetailed({
+        connection: input.connection,
+        db,
+      });
+      connectionRevision = resolved.revision;
+      gmailAccessToken = resolved.accessToken;
+    } else {
+      neteaseBundle = await loadCredential(input.connection);
+      if (!neteaseBundle || neteaseBundle.kind !== "NETEASE_AUTH_CODE") {
+        throw new EmailError(EMAIL_ERROR.SECRET_UNREADABLE);
+      }
+    }
+  } catch (error) {
+    const code = error instanceof EmailError ? error.code : EMAIL_ERROR.CONNECT_FAILED;
+    await recordFetchFailure({
+      db,
+      connectionId: input.connection.id,
+      revision: connectionRevision,
+      code,
+    });
+    throw error;
+  }
+
+  const activeRevision = connectionRevision;
+  const folders = parseEmailFolderSelection(input.connection.folderSelectionJson);
+  const seenProviderMessageIds = new Set<string>();
+  let consumedRefs = 0;
+
+  for (const folderKey of folders) {
+    const remainingRefs = EMAIL_SYNC_POLICY.MAX_MESSAGES_PER_ROUND - consumedRefs;
+    if (remainingRefs <= 0) {
+      summary.truncated = true;
+      break;
+    }
+    await assertConnectionActive(db, input.connection.id, activeRevision);
+
+    const state = await db.emailSyncState.upsert({
+      where: {
+        connectionId_folderKey: {
+          connectionId: input.connection.id,
+          folderKey,
+        },
+      },
+      create: {
+        connectionId: input.connection.id,
+        userId: input.userId,
+        folderKey,
+        lastAttemptAt: new Date(),
+      },
+      update: { lastAttemptAt: new Date() },
+    });
+
+    let result: FetchRoundResult;
+    try {
+      if (input.connection.provider === "OUTLOOK") {
+        result = await fetchOutlookMessages({
+          accessToken: outlookAccessToken!,
+          cursor: parseOutlookCursor(state.cursorJson),
+          folderKey,
+          maxRefs: remainingRefs,
+        });
+      } else if (input.connection.provider === "GMAIL") {
+        result = await fetchGmailMessages({
+          accessToken: gmailAccessToken!,
+          cursor: parseGmailCursor(state.cursorJson),
+          folderKey,
+          maxRefs: remainingRefs,
+        });
+      } else {
+        result = await fetchNeteaseMessages(
+          neteaseBundle as Extract<EmailCredentialBundle, { kind: "NETEASE_AUTH_CODE" }>,
+          input.connection.accountEmail,
+          parseNeteaseCursor(state.cursorJson),
+          folderKey,
+          remainingRefs,
+        );
+      }
+    } catch (error) {
+      const code = error instanceof EmailError ? error.code : EMAIL_ERROR.CONNECT_FAILED;
+      await recordFetchFailure({
+        db,
+        connectionId: input.connection.id,
+        revision: activeRevision,
+        code,
+        folderKey,
+      });
+      throw error;
+    }
+
+    // Disconnect/reauth during the network round increments the revision and
+    // aborts before any scan row or proposal can be recreated.
+    await assertConnectionActive(db, input.connection.id, activeRevision);
+
+    consumedRefs += result.processedRefs ?? result.items.length;
+    summary.fetched += result.items.length;
+    summary.truncated = summary.truncated || result.truncated;
+    summary.errors += result.invalidMessages ?? 0;
+
+    await processFetchedItems({
+      db,
+      userId: input.userId,
+      connection: input.connection,
+      activeRevision,
+      items: result.items,
+      seenProviderMessageIds,
+      summary,
+    });
+
+    await assertConnectionActive(db, input.connection.id, activeRevision);
+
+    // Folder cursor + bookkeeping commit only after that folder completes.
+    // Both writes are conditional/no-op after disconnect: the sync-state row
+    // is gone and the connection revision no longer matches.
+    await db.emailSyncState.updateMany({
+      where: { connectionId: input.connection.id, folderKey },
+      data: {
+        cursorJson: JSON.stringify(result.cursor),
+        lastSuccessAt: new Date(),
+        lastError: null,
+        failureCount: 0,
+        ...(state.initialSyncCompletedAt
+          ? {}
+          : {
+              initialSyncCompletedAt: new Date(),
+              syncWindowStartAt: new Date(
+                Date.now() - EMAIL_SYNC_POLICY.INITIAL_WINDOW_DAYS * 86_400_000,
+              ),
+            }),
+      },
+    });
+
+    if (result.truncated) break;
+  }
+
   await db.emailConnection.updateMany({
     where: {
       id: input.connection.id,
       status: "CONNECTED",
       revision: activeRevision,
     },
-    data: { lastSyncAt: new Date(), lastError: null },
+    data: {
+      lastSyncAt: new Date(),
+      lastError: null,
+      ...(input.connection.autoRefreshEnabled
+        ? { nextAutoRefreshAt: new Date(Date.now() + emailAutoRefreshDelayMs()) }
+        : {}),
+    },
   });
 
   return summary;

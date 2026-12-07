@@ -4100,7 +4100,27 @@
         "error.gmail.EMAIL_REAUTH_REQUIRED": "Google 授权已过期或被撤销，请重新授权。",
         "error.gmail.EMAIL_RATE_LIMITED": "Google 正在限流，请稍后重试。",
         "error.gmail.EMAIL_ACCESS_DENIED": "Google 拒绝了该账号的邮箱访问。",
-        "error.generic": "操作失败，请重试。"
+        "error.generic": "操作失败，请重试。",
+        "folders.manage": "文件夹",
+        "folders.title": "文件夹 / 标签选择",
+        "folders.hint": "仅只读扫描。默认只选收件箱；垃圾邮件与回收站默认排除，只有你显式选择后才会扫描。",
+        "folders.save": "保存文件夹",
+        "folders.cancel": "取消",
+        "folders.spam": "垃圾邮件",
+        "folders.trash": "回收站",
+        "autoRefresh.enable": "自动刷新",
+        "autoRefresh.hint": "仅在应用运行期间每 30–60 分钟刷新。下次：",
+        "diagnostics.export": "导出脱敏诊断",
+        "proposals.dismissSelected": "批量忽略",
+        "progress.map": "将进度变更映射为",
+        "progress.APPLICATION_UPDATE": "申请进度",
+        "progress.RESUME_SCREENING": "简历筛选",
+        "progress.WRITTEN_TEST": "笔试",
+        "progress.INTERVIEW": "面试",
+        "progress.OFFER": "Offer",
+        "error.EMAIL_FOLDER_LIST_FAILED": "无法读取文件夹列表，请检查连接后重试。",
+        "error.EMAIL_FOLDER_SELECTION_INVALID": "请选择 1–10 个有效的服务商文件夹。",
+        "error.EMAIL_AUTO_REFRESH_INVALID": "自动刷新设置无效。"
       }
     }
   },

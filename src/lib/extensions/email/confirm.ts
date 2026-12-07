@@ -31,6 +31,27 @@ type Db = Pick<
   $transaction: PrismaClient["$transaction"];
 };
 
+export const EMAIL_PROGRESS_STAGE = {
+  APPLICATION_UPDATE: "APPLICATION_UPDATE",
+  RESUME_SCREENING: "RESUME_SCREENING",
+  WRITTEN_TEST: "WRITTEN_TEST",
+  INTERVIEW: "INTERVIEW",
+  OFFER: "OFFER",
+} as const;
+export type EmailProgressStage =
+  (typeof EMAIL_PROGRESS_STAGE)[keyof typeof EMAIL_PROGRESS_STAGE];
+
+const PROGRESS_STAGE_STEP: Record<
+  EmailProgressStage,
+  { category: string; label: string }
+> = {
+  APPLICATION_UPDATE: { category: "OTHER", label: "Application update" },
+  RESUME_SCREENING: { category: "SCREENING", label: "Resume screening" },
+  WRITTEN_TEST: { category: "ASSESSMENT", label: "Written test" },
+  INTERVIEW: { category: "INTERVIEW", label: "Interview" },
+  OFFER: { category: "OFFER", label: "Offer" },
+};
+
 const KIND_STEP: Record<
   EmailProposalKind,
   { category: string; label: string; result?: "passed" | "failed" }
@@ -53,6 +74,12 @@ export type ConfirmEmailIntakeInput = {
   jobTitle?: string;
   /** Verbatim extraction eventTime; parsed server-side, never trusted. */
   eventTime?: string | null;
+  /**
+   * Explicit user mapping for PROGRESS_UPDATE only. The write remains a
+   * process-step event through the career service; it never directly mutates
+   * JobOpportunity.status or posting-state semantics.
+   */
+  progressStage?: EmailProgressStage | null;
 };
 
 export type ConfirmEmailIntakeResult = {
@@ -102,7 +129,12 @@ export async function confirmEmailIntakeProposal(input: {
 
   const extraction = JSON.parse(proposal.extractionJson) as EmailExtraction;
   const kind = proposal.kind as EmailProposalKind;
-  const stepSpec = KIND_STEP[kind] ?? KIND_STEP.PROGRESS_UPDATE;
+  let stepSpec = KIND_STEP[kind] ?? KIND_STEP.PROGRESS_UPDATE;
+  if (kind === "PROGRESS_UPDATE" && input.confirm.progressStage) {
+    const mapped = PROGRESS_STAGE_STEP[input.confirm.progressStage];
+    if (!mapped) throw new EmailError(EMAIL_ERROR.CONFIRM_INVALID);
+    stepSpec = mapped;
+  }
 
   const companyName =
     input.confirm.companyName?.trim() || extraction.companyName || "";
@@ -236,4 +268,38 @@ export async function dismissEmailIntakeProposal(input: {
     return { dismissed: false };
   }
   return { dismissed: true };
+}
+
+/**
+ * Idempotent bulk dismissal for visible pending proposals. Already-resolved
+ * or foreign rows are ignored by the user-scoped PENDING guard and reflected
+ * only in the count.
+ */
+export async function dismissEmailIntakeProposals(input: {
+  userId: string;
+  proposalIds: string[];
+  db?: Db;
+}): Promise<{ dismissedCount: number }> {
+  const db = input.db ?? (prisma as unknown as Db);
+  if (!Array.isArray(input.proposalIds)) return { dismissedCount: 0 };
+  const ids = [...new Set(input.proposalIds.filter((id) => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return { dismissedCount: 0 };
+  let dismissedCount = 0;
+  // SQLite bound-parameter limits differ by build; chunk rather than silently
+  // truncating the user's explicit bulk selection.
+  for (let index = 0; index < ids.length; index += 100) {
+    const updated = await db.emailIntakeProposal.updateMany({
+      where: {
+        id: { in: ids.slice(index, index + 100) },
+        userId: input.userId,
+        status: EMAIL_PROPOSAL_STATUS.PENDING,
+      },
+      data: {
+        status: EMAIL_PROPOSAL_STATUS.DISMISSED,
+        decidedAt: new Date(),
+      },
+    });
+    dismissedCount += updated.count;
+  }
+  return { dismissedCount };
 }

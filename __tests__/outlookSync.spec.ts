@@ -194,7 +194,7 @@ describe("Outlook delta sync integration", () => {
     expect(proposals[0].matchJson).not.toContain("unique-body-marker");
 
     const state = await prisma.emailSyncState.findUnique({
-      where: { connectionId: connection.id },
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey: "INBOX" } },
     });
     expect(JSON.parse(state?.cursorJson ?? "null")).toEqual({
       kind: "deltaLink",
@@ -439,9 +439,46 @@ describe("Outlook delta sync integration", () => {
     expect(reloaded?.encryptedCredential).toBe(connection.encryptedCredential);
     expect(reloaded?.lastError).toBeNull();
     const syncState = await prisma.emailSyncState.findUnique({
-      where: { connectionId: connection.id },
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey: "INBOX" } },
     });
     expect(syncState?.failureCount ?? 0).toBe(0);
     expect(syncState?.lastError ?? null).toBeNull();
+  });
+
+  it("syncs an explicitly selected Outlook folder with its own cursor and folder metadata", async () => {
+    const userId = await seedAccount(prisma, `outlook-folder-${randomUUID()}@x.com`);
+    const connection = await createConnection(userId);
+    const folderKey = "AAMkJobsFolder";
+    const folderDeltaLink = `https://graph.microsoft.com/v1.0/me/mailFolders/${folderKey}/messages/delta?$deltatoken=jobs-1`;
+    await prisma.emailConnection.update({
+      where: { id: connection.id },
+      data: { folderSelectionJson: JSON.stringify([folderKey]) },
+    });
+    const calls = installGraphFetch((url) => {
+      const parsed = new URL(url);
+      expect(parsed.pathname).toBe(`/v1.0/me/mailFolders/${folderKey}/messages/delta`);
+      return Response.json({
+        value: [graphMessage("graph-custom-folder")],
+        "@odata.deltaLink": folderDeltaLink,
+      });
+    });
+
+    const summary = await syncEmailConnection({
+      userId,
+      connectionId: connection.id,
+      db: prisma,
+    });
+
+    expect(summary).toMatchObject({ fetched: 1, proposalsCreated: 1, errors: 0 });
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    const scan = await prisma.emailMessageScan.findFirstOrThrow({
+      where: { connectionId: connection.id, providerMessageId: "graph-custom-folder" },
+    });
+    expect(scan.folderKey).toBe(folderKey);
+    const state = await prisma.emailSyncState.findUniqueOrThrow({
+      where: { connectionId_folderKey: { connectionId: connection.id, folderKey } },
+    });
+    expect(JSON.parse(state.cursorJson ?? "null")).toEqual({ kind: "deltaLink", url: folderDeltaLink });
+    expect(await prisma.emailSyncState.count({ where: { connectionId: connection.id } })).toBe(1);
   });
 });

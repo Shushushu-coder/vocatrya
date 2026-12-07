@@ -4100,7 +4100,27 @@
         "error.gmail.EMAIL_REAUTH_REQUIRED": "Google authorization has expired or been revoked. Please re-authorize.",
         "error.gmail.EMAIL_RATE_LIMITED": "Google is rate-limiting requests. Please try again later.",
         "error.gmail.EMAIL_ACCESS_DENIED": "Google denied mailbox access for this account.",
-        "error.generic": "The operation failed. Please try again."
+        "error.generic": "The operation failed. Please try again.",
+        "folders.manage": "Folders",
+        "folders.title": "Folder selection",
+        "folders.hint": "Read-only folders only. INBOX is selected by default; Spam and Trash stay excluded unless you explicitly select them.",
+        "folders.save": "Save folders",
+        "folders.cancel": "Cancel",
+        "folders.spam": "Spam",
+        "folders.trash": "Trash",
+        "autoRefresh.enable": "Auto refresh",
+        "autoRefresh.hint": "While the app is running, every 30–60 minutes. Next:",
+        "diagnostics.export": "Export redacted diagnostics",
+        "proposals.dismissSelected": "Dismiss selected",
+        "progress.map": "Map progress update to",
+        "progress.APPLICATION_UPDATE": "Application update",
+        "progress.RESUME_SCREENING": "Resume screening",
+        "progress.WRITTEN_TEST": "Written test",
+        "progress.INTERVIEW": "Interview",
+        "progress.OFFER": "Offer",
+        "error.EMAIL_FOLDER_LIST_FAILED": "Could not read the folder list. Check the connection and try again.",
+        "error.EMAIL_FOLDER_SELECTION_INVALID": "Select 1–10 valid provider folders.",
+        "error.EMAIL_AUTO_REFRESH_INVALID": "Invalid automatic refresh setting."
       }
     }
   },
