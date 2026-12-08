@@ -187,7 +187,7 @@ describe("agent chat close paths", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("svg[width='26']")).toHaveAttribute("data-animated", "false");
     expect(dialog.querySelector("svg[width='26']")).toHaveAttribute("data-state", "idle");
-    expect(dialog.querySelector("svg[width='72']")).toHaveAttribute("data-state", "idle");
+    expect(dialog.querySelector("[data-testid='agent-avatar-voca']")).toHaveAttribute("data-avatar-motion", "idle");
   });
 
   it("hides the central presence after a user message and gives thinking to the header", async () => {

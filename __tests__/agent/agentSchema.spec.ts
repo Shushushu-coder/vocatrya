@@ -23,10 +23,10 @@ describe("AgentAddJobSchema", () => {
     const inherited = Object.keys(McpAddJobInputShape).filter(
       (k) => k !== "upsert" && k !== "allowDuplicate",
     );
-    // deadlineOn, jobDescriptionStart, and jobDescriptionEnd are agent-only
-    // additions absent from the shared MCP shape.
+    // deadlineOn, fieldEvidence, jobDescriptionStart, and jobDescriptionEnd are
+    // agent-only additions absent from the shared MCP shape.
     expect(Object.keys(AgentAddJobSchema.shape).sort()).toEqual(
-      [...inherited, "deadlineOn", "jobDescriptionStart", "jobDescriptionEnd"].sort(),
+      [...inherited, "deadlineOn", "fieldEvidence", "jobDescriptionStart", "jobDescriptionEnd"].sort(),
     );
   });
 

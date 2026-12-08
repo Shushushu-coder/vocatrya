@@ -858,10 +858,11 @@ describe("AgentChatMessages", () => {
     const trace = screen.getByTestId("agent-tool-trace");
     expect(trace).toHaveAttribute("data-state", "completed");
     expect(screen.getAllByText("Strong bullet metrics.")).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: /take this to/i })).toHaveLength(1);
+    expect(screen.getAllByText(/better fit/i)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /take this to/i })).not.toBeInTheDocument();
     await expandTrace();
     expect(screen.getAllByText("Strong bullet metrics.")).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: /take this to/i })).toHaveLength(1);
+    expect(screen.getAllByText(/better fit/i)).toHaveLength(1);
   });
 
   it("keeps the failed add_job retry card visible without expanding the trace", async () => {

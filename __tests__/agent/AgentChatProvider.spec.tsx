@@ -1547,9 +1547,9 @@ describe("AgentChatProvider", () => {
     expect(createChatConversation).not.toHaveBeenCalled();
   });
 
-  // createPersisted stamps the active slot's role on the new row — the one
-  // place the client declares a role; after that the row is the authority.
-  it("creates a draft-bound conversation stamped with the active role", async () => {
+  // VOCA-S3: new draft-bound conversations always initialize as unified Voca
+  // (`agentRole: null`), even if a legacy role switcher callback was invoked.
+  it("creates a unified Voca draft-bound conversation with null agentRole", async () => {
     (createChatConversation as any).mockResolvedValueOnce(createdSnapshot("conv-new"));
     render(draftTree());
     await userEvent.click(screen.getByText("switchReflect"));
@@ -1557,7 +1557,7 @@ describe("AgentChatProvider", () => {
     await waitFor(() => {
       expect(createChatConversation).toHaveBeenCalledTimes(1);
     });
-    expect((createChatConversation as any).mock.calls[0][0].agentRole).toBe("reflect");
+    expect((createChatConversation as any).mock.calls[0][0].agentRole).toBeNull();
   });
 
   // AWU-MODEL (D1): a model pick on a persisted conversation is a carry —

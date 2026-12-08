@@ -455,9 +455,9 @@ describe("AgentResultCard", () => {
     expect(screen.getByText(/Database is locked/i)).toBeInTheDocument();
   });
 
-  // MAO-B: the card names the sibling and hands the request into that
-  // role's composer as a draft — the click itself sends nothing.
-  it("offers a one-tap transfer that fills the sibling's composer, not a send", async () => {
+  // VOCA-S3: historical suggest_role outputs render read-only context without
+  // the retired sibling role-transfer button.
+  it("renders historical suggest_role output read-only without a transfer button", () => {
     activeRole = "pilot";
     render(
       <AgentResultCard
@@ -469,12 +469,8 @@ describe("AgentResultCard", () => {
     );
     expect(screen.getByText(/better fit/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Career Advisor/).length).toBeGreaterThan(0);
-    await userEvent.click(screen.getByRole("button"));
-    expect(transferToRole).toHaveBeenCalledWith(
-      "insight",
-      "帮我分析这份简历和岗位的匹配度",
-      "c1",
-    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(transferToRole).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
   });
 

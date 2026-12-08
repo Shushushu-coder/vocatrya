@@ -33,7 +33,7 @@ it("shows authoritative tools and their individual approval rules", async () => 
   expect(screen.getByRole("option", { name: "Approve by rules (recommended)" })).toBeInTheDocument();
   expect(screen.getByRole("option", { name: "Full access (not recommended)" })).toBeInTheDocument();
   expect(screen.queryByTestId("agent-permission-full-warning")).not.toBeInTheDocument();
-  expect(mocks.read).toHaveBeenCalledWith({ conversationId: "owned", agentRole: "pilot" });
+  expect(mocks.read).toHaveBeenCalledWith({ conversationId: "owned" });
 });
 it("shows an unavailable state on read failure instead of inventing permissions", async () => {
   mocks.read.mockRejectedValue(new Error("offline"));
