@@ -20,10 +20,10 @@ import { localProposalInputHash } from "@/lib/agent/localProposalWrite";
 import { harnessRunnerTick } from "@/lib/harness/runner";
 import { log } from "@/lib/telemetry";
 import db from "@/lib/db";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const h = await import("./helpers/backupTestDb");
+  const h = await import("../helpers/backupTestDb");
   const d = h.makeTestDbUrl();
   h.pushSchema(d.url);
   return d;

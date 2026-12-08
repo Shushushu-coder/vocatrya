@@ -32,13 +32,13 @@ import {
   isSameFile,
   resolveE2EIsolationContext,
   type E2EDatabaseIsolationContext,
-} from "../e2e/support/isolation";
+} from "../../e2e/support/isolation";
 import {
   resolveE2EDatabase,
   resolveIsolatedE2EDatabase,
-} from "../e2e/support/database";
+} from "../../e2e/support/database";
 
-const WORKTREE = path.resolve(__dirname, "..");
+const WORKTREE = path.resolve(__dirname, "../..");
 const TS_NODE_BIN = path.join(WORKTREE, "node_modules", "ts-node", "dist", "bin.js");
 const PLAYWRIGHT_CLI = path.join(
   WORKTREE, "node_modules", "@playwright", "test", "cli.js",
@@ -1223,7 +1223,7 @@ describe("shared E2E database isolation contract", () => {
       }, 120_000);
 
       it("R3 fresh provisioning refuses before creating any file", async () => {
-        const { provisionR3FreshNativeSchema } = await import("../e2e/support/r3Harness");
+        const { provisionR3FreshNativeSchema } = await import("../../e2e/support/r3Harness");
         const before = snapshotDatabase(target);
         const freshDir = path.join(s4.checkout, "prisma", "r3-fresh");
         const fresh = path.join(freshDir, "fresh-native.db");

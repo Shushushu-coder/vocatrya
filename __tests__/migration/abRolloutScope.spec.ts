@@ -8,7 +8,7 @@ import {
 } from "@/lib/career/capabilities";
 import { AB_ROLLOUT_SCOPE_ENV } from "@/lib/career/identities";
 
-const REPO = path.resolve(__dirname, "..");
+const REPO = path.resolve(__dirname, "../..");
 const SCOPE_ENV = "VOCATRYA_AB_ROLLOUT_SCOPE";
 
 const SCAN_NAME = /\.(ts|tsx|js|mjs|yml|yaml|example|md)$/;

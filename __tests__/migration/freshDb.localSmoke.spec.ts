@@ -4,14 +4,14 @@
 // Reads the current machine's prisma/dev.db and assumes a pristine
 // NOT_STARTED development instance. This is not isolated automated
 // coverage. Isolated contracts live in:
-//   __tests__/freshActivation.phase7.spec.ts
-//   __tests__/careerRuntime.phase5.spec.ts
-//   __tests__/careerRuntime.phase7.spec.ts
-//   __tests__/backupFreshNative.phase7.spec.ts
+//   __tests__/migration/freshActivation.phase7.spec.ts
+//   __tests__/career/careerRuntime.phase5.spec.ts
+//   __tests__/career/careerRuntime.phase7.spec.ts
+//   __tests__/backup/backupFreshNative.phase7.spec.ts
 //
 // Default `vitest run` skips this file.
 // Opt in (read-only; does not write prisma/dev.db):
-//   VOCATRYA_RUN_LOCAL_DB_SMOKE=1 npx vitest run __tests__/freshDb.localSmoke.spec.ts
+//   VOCATRYA_RUN_LOCAL_DB_SMOKE=1 npx vitest run __tests__/migration/freshDb.localSmoke.spec.ts
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { describe, expect, it } from "vitest";

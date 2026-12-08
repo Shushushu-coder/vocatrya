@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { auth } from "@/auth";
-import { makeTestDbUrl, pushSchema, seedAccount } from "./helpers/backupTestDb";
+import { makeTestDbUrl, pushSchema, seedAccount } from "../helpers/backupTestDb";
 
 vi.mock("@/auth", () => ({
   auth: vi.fn(),

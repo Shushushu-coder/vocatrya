@@ -305,7 +305,7 @@ the app does not expose its database path. Do not reuse a server with an
 unknown database. Logging in separately in each fixture is test isolation;
 valid product sessions persist across reload/navigation/reopening saved storage.
 
-Setup integration tests in `__tests__/e2e-setup.spec.ts` apply existing
+Setup integration tests in `__tests__/migration/e2e-setup.spec.ts` apply existing
 migrations to disposable databases under the OS temp directory, never `prisma/dev.db`.
 
 ---
