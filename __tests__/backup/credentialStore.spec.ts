@@ -22,7 +22,7 @@ import {
 import { resolveByokCredential } from "@/lib/ai/byok";
 
 const require = createRequire(import.meta.url);
-const { startCredentialBroker } = require("../desktop/main/credential-broker.js");
+const { startCredentialBroker } = require("../../desktop/main/credential-broker.js");
 
 const TOKEN = "credential-store-spec-token";
 const LEGACY_SALT = "jobsync-api-key-encryption";

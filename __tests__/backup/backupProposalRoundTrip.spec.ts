@@ -11,12 +11,12 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { buildBackupZip } from "@/lib/backup/export";
 import { importBackup } from "@/lib/backup/import";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 import { compressHistory } from "@/lib/agent/historyCodec";
 import { permissionModeOfContext } from "@/lib/agent/preferences";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

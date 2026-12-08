@@ -21,7 +21,7 @@ import {
   EMAIL_ERROR,
   type EmailExtraction,
 } from "@/lib/extensions/email/types";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 process.env.ENCRYPTION_KEY = "isolated-gmail-sync-test";
 const CLIENT_ID =
@@ -39,7 +39,7 @@ vi.mock("@/lib/extensions/email/classify", async () => {
 const extractMock = vi.mocked(extractRecruitmentFacts);
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

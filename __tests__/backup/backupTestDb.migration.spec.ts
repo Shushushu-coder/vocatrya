@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getBinaryTargetForCurrentPlatform } from "@prisma/get-platform";
-import { makeTestDbUrl } from "./helpers/backupTestDb";
+import { makeTestDbUrl } from "../helpers/backupTestDb";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 describe("disposable migration database", () => {
   it("creates distinct empty files before a migration child starts", () => {

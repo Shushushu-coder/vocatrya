@@ -3,10 +3,10 @@ import { PrismaClient } from "@prisma/client";
 import JSZip from "jszip";
 import { buildBackupZip, collectBackupData } from "@/lib/backup/export";
 import { importBackup } from "@/lib/backup/import";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const ctx = helpers.makeTestDbUrl();
   helpers.pushSchema(ctx.url);
   return ctx;

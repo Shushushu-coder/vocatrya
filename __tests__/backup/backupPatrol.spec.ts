@@ -6,10 +6,10 @@ import { buildBackupZip, collectBackupData } from "@/lib/backup/export";
 import { importBackup } from "@/lib/backup/import";
 import { BackupDataSchema } from "@/lib/backup/schema";
 import { backupCoverageStatus } from "@/lib/backup/coverage";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
