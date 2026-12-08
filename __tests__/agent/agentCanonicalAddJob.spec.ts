@@ -470,7 +470,7 @@ describe("canonical add_job approval gate", () => {
           type: "tool-add_job",
           toolCallId: "call-approve",
           state: "approval-responded",
-          input: { company: "腾讯", jobTitle: "后端开发实习", location: "深圳" },
+          input: { company: "腾讯", jobTitle: "后端开发实习" },
           approval: { id: "ap-1", approved: true },
         },
       ],

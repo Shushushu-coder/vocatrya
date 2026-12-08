@@ -5,6 +5,17 @@ import type { PageContext } from "@/models/agent.model";
 import type { NestedGenerationGuard } from "@/lib/agent/nestedGeneration";
 import { effectiveAgentToolNames, isLowRiskOptimisticWriteInput, visibleAgentToolNames } from "../toolPermissions";
 import { optimisticUndoMetaOf } from "../optimisticUndo";
+import {
+  beforeWriteVerify,
+  captureGroundingToolOutput,
+  consumeBeforeWriteVerification,
+  createWriteGroundingState,
+  GROUNDED_WRITE_TOOLS,
+  hasDerivedGroundedEvidence,
+  peekBeforeWriteVerification,
+  rememberBeforeWriteVerification,
+  writeGroundingValidationPayload,
+} from "../beforeWriteVerify";
 import { buildAddJobTool } from "./addJob";
 import { buildUpdateJobTool } from "./updateJob";
 import { buildUpdateApplicationStatusTool } from "./updateApplicationStatus";
@@ -348,6 +359,7 @@ export function buildAgentTools(ctx: {
   userId: string;
   request?: ConversationRequest;
   pastedText?: string;
+  fileTexts?: readonly { name: string; text: string }[];
   pageContext?: PageContext;
   /**
    * This request's conversation messages. read_webpage derives the URLs the
@@ -430,6 +442,7 @@ export function buildAgentTools(ctx: {
   const nestedGuard: NestedGenerationGuard = { running: false };
 
   const canonicalJobs = ctx.executionPlan?.canonicalJobs ?? (ctx.canonicalJobs === true || ctx.freshNativeFull === true);
+  const groundingState = createWriteGroundingState();
   const tools: ToolSet = {
     add_job: buildAddJobTool(ctx.userId, ctx.pastedText, {
       canonical: canonicalJobs,
@@ -525,6 +538,22 @@ export function buildAgentTools(ctx: {
     }),
   };
 
+  // Same-turn grounding state: a read followed by a write in one model loop is
+  // not yet present in the persisted UIMessage history, so capture the small
+  // readback surfaces needed by beforeWriteVerify as those reads execute.
+  for (const name of ["get_job", "read_webpage"]) {
+    const definition = tools[name] as unknown as
+      | { execute?: (input: unknown, options: unknown) => Promise<unknown> | unknown }
+      | undefined;
+    const originalExecute = definition?.execute;
+    if (!definition || !originalExecute) continue;
+    definition.execute = (async (input: unknown, options: unknown) => {
+      const output = await originalExecute(input, options);
+      captureGroundingToolOutput(groundingState, name, output);
+      return output;
+    }) as never;
+  }
+
   if (ctx.freshNativeFull) {
     tools.match_job = buildCanonicalMatchJobTool({
       userId: ctx.userId,
@@ -618,6 +647,70 @@ export function buildAgentTools(ctx: {
           : output;
       }) as never;
     }
+  }
+
+  // AWG-S2 outermost write gate. Verification runs before any approval preview
+  // is minted; invalid evidence therefore becomes a same-turn validation
+  // receipt instead of a waste approval card. Successful verification is kept
+  // by toolCallId so the post-approval execute reuses the same stripped input.
+  for (const name of GROUNDED_WRITE_TOOLS) {
+    type MutableWriteTool = {
+      execute?: (input: unknown, options: unknown) => Promise<unknown> | unknown;
+      needsApproval?: boolean | ((input: unknown, options: unknown) => boolean | Promise<boolean>);
+    };
+    const definition = tools[name] as unknown as MutableWriteTool | undefined;
+    const originalExecute = definition?.execute;
+    if (!definition || !originalExecute) continue;
+    const originalNeedsApproval = definition.needsApproval;
+    const verify = (input: unknown) =>
+      beforeWriteVerify({
+        toolName: name,
+        input,
+        userId: ctx.userId,
+        messages: ctx.messages,
+        pastedText: ctx.pastedText,
+        fileTexts: ctx.fileTexts,
+        pageJobId: ctx.pageContext?.jobId,
+        runtimeState: groundingState,
+      });
+    definition.needsApproval = (async (input: unknown, options: unknown) => {
+      const verification = await verify(input);
+      const toolCallId =
+        options && typeof options === "object" && typeof (options as { toolCallId?: unknown }).toolCallId === "string"
+          ? (options as { toolCallId: string }).toolCallId
+          : "";
+      if (toolCallId) rememberBeforeWriteVerification(toolCallId, input, verification);
+      if (!verification.ok) return false;
+      const needsApproval =
+        typeof originalNeedsApproval === "function"
+          ? await originalNeedsApproval(verification.input, options)
+          : originalNeedsApproval === true;
+      return ctx.permissionMode === "rules" && hasDerivedGroundedEvidence(verification) ? true : needsApproval;
+    }) as never;
+    definition.execute = (async (input: unknown, options: unknown) => {
+      const toolCallId =
+        options && typeof options === "object" && typeof (options as { toolCallId?: unknown }).toolCallId === "string"
+          ? (options as { toolCallId: string }).toolCallId
+          : "";
+      const cached = toolCallId ? consumeBeforeWriteVerification(toolCallId, input) : undefined;
+      // Approval editing intentionally hides fieldEvidence from the business
+      // JSON. When the committed input differs only because that aid is absent,
+      // reattach the evidence accepted for this same toolCallId and verify the
+      // edited values again rather than trusting the original result blindly.
+      const prior = !cached && toolCallId ? peekBeforeWriteVerification(toolCallId) : undefined;
+      const inputForVerification =
+        prior?.ok &&
+        input &&
+        typeof input === "object" &&
+        !Array.isArray(input) &&
+        !("fieldEvidence" in (input as Record<string, unknown>)) &&
+        Object.keys(prior.evidence).length > 0
+          ? { ...(input as Record<string, unknown>), fieldEvidence: prior.evidence }
+          : input;
+      const verification = cached ?? (await verify(inputForVerification));
+      if (!verification.ok) return writeGroundingValidationPayload(name, input, verification.validationError);
+      return originalExecute(verification.input, options);
+    }) as never;
   }
   return tools;
 }

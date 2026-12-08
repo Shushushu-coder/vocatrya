@@ -48,6 +48,7 @@ import {
 import { buildAgentTools } from "./tools";
 import { measureTurnPrefix } from "./turnMetrics";
 import { peekWriteDiffPreview } from "./writeDiffPreview.server";
+import { peekBeforeWriteVerificationForDisplay } from "./beforeWriteVerify";
 import { visibleAgentToolNames } from "./toolPermissions";
 import { mergeToolGroupIds, normalizeToolGroupIds, toolGroupUnlockState as createToolGroupUnlockState } from "./toolGroups";
 import {
@@ -62,10 +63,12 @@ const MAX_TOOL_REPAIR_ATTEMPTS = 2;
 // these inputs are held briefly and flushed once the approval request (or a
 // terminal tool event) proves the preview computation has settled.
 const PRE_APPROVAL_DIFF_TOOLS = new Set([
+  "add_job",
   "update_job",
   "update_application_status",
   "interview_write",
   "task_write",
+  "reminder_write",
   "update_application_profile",
 ]);
 
@@ -291,6 +294,7 @@ export async function runNativeStreamingTurn(
           buildAgentTools({
             userId,
             pastedText: input.pastedText,
+            fileTexts: input.fileTexts,
             pageContext: input.pageContext,
             messages,
             model: resolvedModel,
@@ -617,11 +621,18 @@ export async function runNativeStreamingTurn(
     chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>,
     inputAvailableAtMs: number,
   ): UIMessageChunk => {
-    const writePreview = peekWriteDiffPreview(chunk.toolCallId, chunk.input);
-    const displayChunk = writePreview ? { ...chunk, input: writePreview.input } : chunk;
+    const grounding = peekBeforeWriteVerificationForDisplay(chunk.toolCallId, chunk.input);
+    const verifiedInput = grounding?.ok ? grounding.input : undefined;
+    const writePreview = peekWriteDiffPreview(chunk.toolCallId, verifiedInput ?? chunk.input);
+    const displayInput = writePreview?.input ?? verifiedInput ?? chunk.input;
+    const displayChunk = displayInput === chunk.input ? chunk : { ...chunk, input: displayInput };
+    const derivedEvidence = grounding?.ok && Object.keys(grounding.derivedEvidence).length > 0
+      ? grounding.derivedEvidence
+      : undefined;
     return withToolTiming(displayChunk, {
       inputAvailableAtMs,
       ...(writePreview?.fieldDiffs.length ? { fieldDiffs: writePreview.fieldDiffs } : {}),
+      ...(derivedEvidence ? { derivedEvidence } : {}),
     });
   };
 

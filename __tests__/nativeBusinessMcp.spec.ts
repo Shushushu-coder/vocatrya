@@ -991,6 +991,96 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
     expect(reloaded.reviewData).toContain('"overall":84');
   });
 
+  it('AWG-S2: relative-time add_job evidence downgrades rules direct write and stores display-only evidence', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'rules',
+    });
+    await db.chatConversation.update({
+      where: { id: conversation.id },
+      data: {
+        messages: JSON.stringify([
+          { id: 'u-awg', role: 'user', parts: [{ type: 'text', text: '这个岗位下周五前截止' }] },
+        ]),
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      allowedTools: ['add_job'],
+      permissionMode: 'rules',
+      agentRole: 'pilot',
+      canonicalJobs: true,
+    });
+    const before = await db.jobOpportunity.count({ where: { userId } });
+    const result = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'add_job',
+      args: {
+        company: 'Acme',
+        jobTitle: 'Engineer',
+        deadlineOn: '2026-01-16',
+        fieldEvidence: { deadlineOn: '下周五前截止' },
+      },
+      db: db as never,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const receipt = JSON.parse(result.content[0].text) as { status?: string; proposalId?: string };
+    expect(receipt.status).toBe('approval_required');
+    expect(await db.jobOpportunity.count({ where: { userId } })).toBe(before);
+    const proposal = await getOperationProposal(db, { userId, proposalId: receipt.proposalId! });
+    expect(proposal?.input).not.toHaveProperty('fieldEvidence');
+    expect(proposal?.derivedEvidence).toEqual({ deadlineOn: '下周五前截止' });
+  });
+
+  it('AWG-S2: literal add_job evidence keeps the rules direct-write path with no proposal or persisted evidence', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'rules',
+    });
+    await db.chatConversation.update({
+      where: { id: conversation.id },
+      data: {
+        messages: JSON.stringify([
+          { id: 'u-awg-literal', role: 'user', parts: [{ type: 'text', text: '截止：2026-01-10 23:59' }] },
+        ]),
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      allowedTools: ['add_job'],
+      permissionMode: 'rules',
+      agentRole: 'pilot',
+      canonicalJobs: false,
+    });
+    const result = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'add_job',
+      args: {
+        company: `AwgLiteral-${randomUUID()}`,
+        jobTitle: 'Engineer',
+        jobDescription: 'Own backend APIs, data pipelines, and production reliability for core services.',
+        dueDate: '2026-01-10T23:59:00+08:00',
+        fieldEvidence: { dueDate: '截止：2026-01-10 23:59' },
+      },
+      db: db as never,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const receipt = JSON.parse(result.content[0].text) as { created?: boolean; status?: string; jobId?: string };
+    if (!receipt.created) throw new Error(JSON.stringify(receipt));
+    expect(receipt.created).toBe(true);
+    expect(receipt.status).not.toBe('approval_required');
+    expect(await db.agentOperationProposal.count({ where: { conversationId: conversation.id } })).toBe(0);
+    const row = await db.job.findUniqueOrThrow({ where: { id: receipt.jobId! } });
+    expect(row.dueDate?.toISOString()).toBe('2026-01-10T15:59:00.000Z');
+    expect(JSON.stringify(row)).not.toContain('fieldEvidence');
+  });
+
   it('Path 2: add_job under ask mode creates non-blocking frozen proposal with zero side effects, executes on approve, and stays idempotent', async () => {
     const { conversation, requestId } = await createOwnedConversation({
       agentRole: 'pilot',

@@ -46,6 +46,7 @@ import {
   previewUpdateApplicationProfileWrite,
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
+import { stripFieldEvidence } from "../beforeWriteVerify";
 
 type RawInput = Record<string, unknown>;
 type WriteExecutor = (args: { userId: string; rawInput: RawInput; pageJobId?: string | null; db?: AgentBusinessDb }) => Promise<unknown>;
@@ -96,7 +97,7 @@ function writeTool<Schema extends z.ZodType>(args: {
           fieldDiffs: [],
         };
       }
-      const effectiveInput = writePreview?.input ?? input;
+      const effectiveInput = stripFieldEvidence(writePreview?.input ?? input);
       const run = (db?: AgentBusinessDb) => args.execute({ userId: args.userId, rawInput: effectiveInput, pageJobId: args.pageJobId, db });
       const withDiffs = (result: unknown) => writePreview && result && typeof result === "object" && !Array.isArray(result)
         ? { ...(result as Record<string, unknown>), fieldDiffs: writePreview.fieldDiffs }

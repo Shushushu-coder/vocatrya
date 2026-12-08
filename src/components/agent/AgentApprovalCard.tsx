@@ -83,14 +83,47 @@ export function AgentWriteFieldDiffList({ diffs }: { diffs: AgentWriteFieldDiff[
   );
 }
 
-export function toolPartWriteFieldDiffs(part: ToolUIPart): AgentWriteFieldDiff[] {
+export function AgentDerivedEvidenceList({ evidence }: { evidence: Record<string, string> }) {
+  const { t } = useI18n();
+  const entries = Object.entries(evidence).filter(([, quote]) => quote.trim().length > 0);
+  if (entries.length === 0) return null;
+  return (
+    <div className="mt-2 rounded-sm border border-amber-500/30 bg-amber-500/5 p-2" data-testid="agent-derived-evidence">
+      <p className="text-xs font-medium text-muted-foreground">{t("agent.writeEvidenceTitle")}</p>
+      <div className="mt-1 space-y-1">
+        {entries.map(([field, quote]) => (
+          <div key={field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
+            <span className="break-words font-medium">{field}</span>
+            {/* Plain text only: this quote is attacker-authorable source text. */}
+            <span className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">{quote}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function vocatryaToolMetadata(part: ToolUIPart): Record<string, unknown> | null {
   const metadata = part.toolMetadata && typeof part.toolMetadata === "object"
     ? (part.toolMetadata as Record<string, unknown>)
     : null;
-  const vocatrya = metadata?.vocatrya && typeof metadata.vocatrya === "object"
+  return metadata?.vocatrya && typeof metadata.vocatrya === "object"
     ? (metadata.vocatrya as Record<string, unknown>)
     : null;
-  return readAgentWriteFieldDiffs(vocatrya?.fieldDiffs);
+}
+
+export function toolPartWriteFieldDiffs(part: ToolUIPart): AgentWriteFieldDiff[] {
+  return readAgentWriteFieldDiffs(vocatryaToolMetadata(part)?.fieldDiffs);
+}
+
+export function toolPartDerivedEvidence(part: ToolUIPart): Record<string, string> {
+  const raw = vocatryaToolMetadata(part)?.derivedEvidence;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim().length > 0,
+    ),
+  );
 }
 
 function AddJobBody({
@@ -661,6 +694,7 @@ export function AgentApprovalCard({
         priorMessages={priorMessages}
       />
       <AgentWriteFieldDiffList diffs={toolPartWriteFieldDiffs(part)} />
+      <AgentDerivedEvidenceList evidence={toolPartDerivedEvidence(part)} />
     </>
   );
 

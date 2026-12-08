@@ -2927,6 +2927,7 @@
     "approvalInputEditHint": "Edit the complete JSON payload carefully. It is validated again before anything is written.",
     "approvalInputEditInvalid": "Parameters must be a valid JSON object.",
     "writeDiffTitle": "Authoritative data comparison",
+    "writeEvidenceTitle": "Original evidence (check before write)",
     "writeDiffEmpty": "(empty)",
     "writeDiffCleared": "(cleared)",
     "undoWrite": "Undo",

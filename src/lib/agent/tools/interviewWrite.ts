@@ -22,6 +22,7 @@ import {
   previewInterviewWrite,
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
+import { stripFieldEvidence } from "../beforeWriteVerify";
 
 const VALID_ACTIONS = new Set<string>(AGENT_INTERVIEW_WRITE_ACTIONS);
 
@@ -83,7 +84,7 @@ export function buildInterviewWriteTool(
           fieldDiffs: [],
         };
       }
-      const effectiveResolved = writePreview.input;
+      const effectiveResolved = stripFieldEvidence(writePreview.input);
       const timeZone = await getUserTimeZone(userId, db).catch(() => "UTC");
       try {
         const mutate = async (tx: Prisma.TransactionClient) => {

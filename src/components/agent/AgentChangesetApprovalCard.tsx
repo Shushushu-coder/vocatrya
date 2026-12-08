@@ -10,8 +10,10 @@ import { agentToolLabelKey } from "@/lib/agent/toolLabels";
 import { isNotionAgentToolName } from "@/lib/extensions/notion/constants";
 import { isFeishuAgentToolName } from "@/lib/extensions/feishu/constants";
 import {
+  AgentDerivedEvidenceList,
   AgentProposalInputBody,
   AgentWriteFieldDiffList,
+  toolPartDerivedEvidence,
   toolPartWriteFieldDiffs,
 } from "./AgentApprovalCard";
 
@@ -128,6 +130,7 @@ export function AgentChangesetApprovalCard({
                       priorMessages={priorMessages}
                     />
                     <AgentWriteFieldDiffList diffs={toolPartWriteFieldDiffs(part)} />
+                    <AgentDerivedEvidenceList evidence={toolPartDerivedEvidence(part)} />
                   </div>
                 </span>
               </label>

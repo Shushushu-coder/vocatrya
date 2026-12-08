@@ -24,6 +24,7 @@ import {
   previewUpdateJobWrite,
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
+import { stripFieldEvidence } from "../beforeWriteVerify";
 
 const SAVE_FAILED = "Updating the job failed. Try again, or edit it from the Jobs page.";
 const NO_JOB = "No job was specified, and no job is open on the current page. Call list_jobs and pass the id of the job the user means.";
@@ -94,7 +95,7 @@ export function buildUpdateJobTool(
           fieldDiffs: [],
         };
       }
-      const effectiveRaw = writePreview.input as typeof raw;
+      const effectiveRaw = stripFieldEvidence(writePreview.input) as typeof raw;
       const parsed = AgentUpdateJobParseSchema.safeParse(effectiveRaw ?? {});
       if (!parsed.success) {
         return failed(
@@ -103,7 +104,7 @@ export function buildUpdateJobTool(
             .join("; "),
         );
       }
-      const input = parsed.data;
+      const input = stripFieldEvidence(parsed.data);
       const jobId = input.jobId?.trim() || pageJobId;
       if (!jobId) return failed(NO_JOB);
       const started = Date.now();

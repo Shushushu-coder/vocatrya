@@ -85,6 +85,13 @@ export type AgentChatRequest = z.infer<typeof AgentChatRequestSchema>;
 // validation of what it returns, so the date transforms are deferred to
 // AgentAddJobParseSchema. status keeps its z.preprocess — that is what
 // keeps enum: [...] on the input side of the emitted JSON schema.
+const AgentFieldEvidenceSchema = z
+  .record(z.string(), z.string().min(2).max(120))
+  .optional()
+  .describe(
+    "Required whenever passing optional factual fields (such as deadlineOn, dueDate, salaryRange, scheduledAt, remindAt): map each supplied field name to the exact verbatim phrase (2-120 chars) from the current user message, pasted text, or target job/webpage text that states it. If no source text states the fact, omit both the field and its evidence.",
+  );
+
 export const AgentAddJobSchema = z
   .object(McpAddJobInputShape)
   .omit({ upsert: true, allowDuplicate: true })
@@ -114,6 +121,7 @@ export const AgentAddJobSchema = z
       .max(200)
       .optional()
       .describe("Fast verbatim-span alternative paired with jobDescriptionStart: an exact 10-30 character closing quote where that job's description ends."),
+    fieldEvidence: AgentFieldEvidenceSchema,
   });
 
 export const AgentAddJobInputShape = AgentAddJobSchema.shape;
@@ -389,6 +397,7 @@ export const AgentInterviewWriteSchema = z.object({
     .boolean()
     .optional()
     .describe("For save_reflection: true marks the debrief finished, false unmarks it, omitted keeps the current mark."),
+  fieldEvidence: AgentFieldEvidenceSchema,
 });
 
 export type AgentInterviewWriteInput = z.infer<typeof AgentInterviewWriteSchema>;
@@ -459,6 +468,7 @@ export const AgentUpdateJobSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional()
     .describe("New application deadline as a calendar date YYYY-MM-DD (the whole local day). Use instead of dueDate when the user only gives a day; never pass both."),
+  fieldEvidence: AgentFieldEvidenceSchema,
 });
 
 // Parsed inside execute, after the model's input has been validated — same
@@ -812,6 +822,7 @@ export const AgentTaskWriteSchema = z.strictObject({
   priority: z.number().int().min(1).max(9).optional(),
   percentComplete: z.number().int().min(0).max(100).optional(),
   dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  fieldEvidence: AgentFieldEvidenceSchema,
 });
 export type AgentTaskWriteInput = z.infer<typeof AgentTaskWriteSchema>;
 export const AgentListJobNotesSchema = z.strictObject({ jobId: z.string().min(1).optional(), limit: z.number().int().min(1).max(50).optional() });
@@ -825,7 +836,7 @@ export const AgentListRemindersSchema = z.strictObject({
 });
 export type AgentListRemindersInput = z.infer<typeof AgentListRemindersSchema>;
 export const AgentReminderWriteSchema = z.strictObject({
-  action: z.enum(["create", "cancel"]), reminderId: z.string().min(1).optional(), title: z.string().min(1).max(300).optional(), body: z.string().max(1000).optional(), remindAt: z.string().min(1).optional(), jobId: z.string().min(1).optional(),
+  action: z.enum(["create", "cancel"]), reminderId: z.string().min(1).optional(), title: z.string().min(1).max(300).optional(), body: z.string().max(1000).optional(), remindAt: z.string().min(1).optional(), jobId: z.string().min(1).optional(), fieldEvidence: AgentFieldEvidenceSchema,
 });
 export type AgentReminderWriteInput = z.infer<typeof AgentReminderWriteSchema>;
 export const AgentListContactsSchema = z.strictObject({ query: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), offset: z.number().int().min(0).optional() });
