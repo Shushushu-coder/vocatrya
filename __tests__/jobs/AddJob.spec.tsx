@@ -349,7 +349,7 @@ describe("AddJob Component", () => {
     });
     await user.click(selectedJobTitle);
 
-    const companyInput = screen.getByRole("combobox", { name: /company/i });
+    const companyInput = screen.getByRole("combobox", { name: /^company$/i });
     await user.click(companyInput);
     const selectedCompany = screen.getByRole("option", {
       name: "Amazon",
@@ -390,6 +390,7 @@ describe("AddJob Component", () => {
       expect(addJob).toHaveBeenCalledWith({
         title: "1xx",
         company: "2zz",
+        companySize: null,
         location: "1yy",
         type: "FT",
         workplaceType: "ONSITE",
@@ -511,7 +512,7 @@ describe("AddJob Component - Last Used Location/Source", () => {
       screen.getByRole("option", { name: "Full Stack Developer" }),
     );
 
-    await user.click(screen.getByRole("combobox", { name: /company/i }));
+    await user.click(screen.getByRole("combobox", { name: /^company$/i }));
     await user.click(screen.getByRole("option", { name: "Amazon" }));
 
     await user.click(
@@ -852,7 +853,7 @@ describe("AddJob Component - Error Handling", () => {
     await user.click(jobTitleInput);
     await user.click(screen.getByRole("option", { name: "Full Stack Developer" }));
 
-    const companyInput = screen.getByRole("combobox", { name: /company/i });
+    const companyInput = screen.getByRole("combobox", { name: /^company$/i });
     await user.click(companyInput);
     await user.click(screen.getByRole("option", { name: "Amazon" }));
 
@@ -909,7 +910,7 @@ describe("AddJob Component - Error Handling", () => {
     await user.click(screen.getByTestId("add-job-btn"));
     await user.click(screen.getByRole("combobox", { name: /job title/i }));
     await user.click(screen.getByRole("option", { name: "Full Stack Developer" }));
-    await user.click(screen.getByRole("combobox", { name: /company/i }));
+    await user.click(screen.getByRole("combobox", { name: /^company$/i }));
     await user.click(screen.getByRole("option", { name: "Amazon" }));
     await user.click(screen.getByRole("combobox", { name: /job location/i }));
     await user.click(screen.getByRole("option", { name: "Remote" }));
@@ -1063,7 +1064,7 @@ describe("AddJob inline basic-data creation (BD-INLINE)", () => {
     const { mockCompanies } = await renderAddJob();
 
     // Inline-create and immediately select the new company
-    await user.click(screen.getByRole("combobox", { name: /company/i }));
+    await user.click(screen.getByRole("combobox", { name: /^company$/i }));
     await user.type(
       screen.getByPlaceholderText("Create or Search Company"),
       "NewCo{Enter}",
@@ -1073,7 +1074,7 @@ describe("AddJob inline basic-data creation (BD-INLINE)", () => {
     );
     await waitFor(() =>
       expect(
-        screen.getByRole("combobox", { name: /company/i }),
+        screen.getByRole("combobox", { name: /^company$/i }),
       ).toHaveTextContent("NewCo"),
     );
 

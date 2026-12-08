@@ -35,6 +35,7 @@ describe("application profile AI no-regression", () => {
       path.join(REPO, "src", "lib", "agent", "agentRoles.ts"),
       path.join(REPO, "src", "lib", "agent", "toolPermissions.ts"),
       path.join(REPO, "src", "lib", "agent", "prompt.ts"),
+      path.join(REPO, "src", "lib", "agent", "writeDiffPreview.server.ts"),
     ]);
     const diffFiles = ["src/lib/ai", "src/lib/agent"];
     for (const rel of diffFiles) {

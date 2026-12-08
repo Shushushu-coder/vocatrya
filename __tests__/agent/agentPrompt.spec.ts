@@ -134,6 +134,8 @@ describe("agent chat system prompt", () => {
       "update_job_canonical",
       "update_application_status",
       "update_application_status_canonical",
+      "load_tool_group",
+      "load_skill",
       "list_jobs",
       "list_questions",
       "questions_write",

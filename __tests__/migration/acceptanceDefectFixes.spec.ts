@@ -106,6 +106,7 @@ describe("D-ABT-001: unified conversation native MCP proposal approval", () => {
       unified: true,
       permissionMode: "ask",
       allowedTools: ["questions_write"],
+      unlockedToolGroups: ["questions"],
       freshNativeFull: true,
       canonicalJobs: true,
     });

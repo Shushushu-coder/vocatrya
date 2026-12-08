@@ -6,6 +6,7 @@ import {
   setToolbarSkillEnabled,
 } from "@/lib/agent/skills/preferences";
 import { RESUME_EVIDENCE_SKILL_ID } from "@/lib/agent/skills/resumeEvidence/contract";
+import { BUILT_IN_SKILLS } from "@/lib/agent/skills/registry";
 
 const STORAGE_KEY = "vocatrya:agent-toolbar-skills:v1";
 
@@ -36,19 +37,21 @@ afterEach(() => {
 describe("toolbar skills desktop persistence", () => {
   it("persists toggles to the desktop bridge and survives an empty localStorage on a new port", () => {
     const bridge = installDesktopBridge(null);
+    const defaultEnabledIds = BUILT_IN_SKILLS.filter((s) => s.defaultToolbarEnabled).map((s) => s.id);
+    const withoutResumeEvidence = defaultEnabledIds.filter((id) => id !== RESUME_EVIDENCE_SKILL_ID);
 
     setToolbarSkillEnabled(RESUME_EVIDENCE_SKILL_ID, false);
-    expect(bridge.stored).toBe(JSON.stringify({ enabled: [] }));
+    expect(bridge.stored).toBe(JSON.stringify({ enabled: withoutResumeEvidence }));
     expect(isToolbarSkillEnabled(RESUME_EVIDENCE_SKILL_ID)).toBe(false);
 
     // Simulate a restart on a fresh ephemeral loopback port (empty localStorage).
     window.localStorage.removeItem(STORAGE_KEY);
     expect(isToolbarSkillEnabled(RESUME_EVIDENCE_SKILL_ID)).toBe(false);
-    expect(Array.from(readEnabledToolbarSkills())).toEqual([]);
+    expect(Array.from(readEnabledToolbarSkills())).toEqual(withoutResumeEvidence);
 
     resetToolbarSkillsPreference();
     expect(isToolbarSkillEnabled(RESUME_EVIDENCE_SKILL_ID)).toBe(true);
-    expect(bridge.stored).toBe(JSON.stringify({ enabled: [RESUME_EVIDENCE_SKILL_ID] }));
+    expect(bridge.stored).toBe(JSON.stringify({ enabled: defaultEnabledIds }));
   });
 
   it("migrates legacy localStorage preferences once into the desktop bridge", () => {

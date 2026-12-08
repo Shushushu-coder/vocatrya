@@ -322,7 +322,13 @@ describe("extensions tabs and skills", () => {
     openSkillMock.mockClear();
     render(await ExtensionsPage({ searchParams: Promise.resolve({ tab: "skills" }) }));
     expect(screen.getAllByTestId(/^extensions-skill-[a-zA-Z]+$/, { exact: false }).filter((el) => el.tagName !== "DIV" || el.getAttribute("data-testid") !== "extensions-skill-import")).toHaveLength(BUILT_IN_SKILLS.length);
-    expect(BUILT_IN_SKILLS.map((s) => s.i18nKey)).toEqual(["resumeEvidence"]);
+    expect(BUILT_IN_SKILLS.map((s) => s.i18nKey)).toEqual([
+      "careerAdvisor",
+      "actionPilot",
+      "interviewCoach",
+      "resumeEvidence",
+    ]);
+    const resumeEvidenceSkill = BUILT_IN_SKILLS.find((s) => s.i18nKey === "resumeEvidence")!;
     expect(screen.getByText("extensions.skills.items.resumeEvidence.name")).toBeInTheDocument();
     expect(screen.getByTestId("extensions-skill-resumeEvidence-status")).toHaveTextContent("extensions.skills.modes.draftOnly");
     expect(screen.queryByTestId("extensions-skill-resumeEvidence-host")).toBeNull();
@@ -332,11 +338,11 @@ describe("extensions tabs and skills", () => {
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute("data-state", "unchecked");
     expect(screen.getByTestId("extensions-skill-resumeEvidence-toolbar-state")).toHaveTextContent("extensions.skills.toolbarOff");
-    expect(isToolbarSkillEnabled(BUILT_IN_SKILLS[0].id)).toBe(false);
+    expect(isToolbarSkillEnabled(resumeEvidenceSkill.id)).toBe(false);
     const cta = screen.getByTestId("extensions-skill-resumeEvidence-cta");
     expect(cta).toBeEnabled();
     await userEvent.click(cta);
-    expect(openSkillMock).toHaveBeenCalledWith(BUILT_IN_SKILLS[0].id);
+    expect(openSkillMock).toHaveBeenCalledWith(resumeEvidenceSkill.id);
     cleanup();
     resetToolbarSkillsPreference();
   });

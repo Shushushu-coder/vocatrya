@@ -105,7 +105,7 @@ describe("multimodal media contract", () => {
     expect(parts[3]).toEqual({ type: "video_url", video_url: { url: MP4_URL } });
   });
 
-  it("accepts transient wire attachments on regenerate, reanswer, and retry_step schemas", () => {
+  it("accepts transient wire attachments on regenerate and retry_step schemas and rejects retired reanswer", () => {
     const base = { conversationId: "conv-1", expectedRevision: 2, requestId: "req-1" };
     expect(
       AgentChatRequestSchema.safeParse({
@@ -115,6 +115,7 @@ describe("multimodal media contract", () => {
         attachments: [ATTACHMENTS[0]],
       }).success,
     ).toBe(true);
+    // VOCA-S3 retired the 3-role reanswer operation from AgentChatRequestSchema.
     expect(
       AgentChatRequestSchema.safeParse({
         ...base,
@@ -123,7 +124,7 @@ describe("multimodal media contract", () => {
         role: "insight",
         attachments: [ATTACHMENTS[0]],
       }).success,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       AgentChatRequestSchema.safeParse({
         ...base,

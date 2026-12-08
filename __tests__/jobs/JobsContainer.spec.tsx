@@ -1384,7 +1384,7 @@ describe("JobsContainer add-job refresh", () => {
     await user.click(screen.getByTestId("add-job-btn"));
     await user.click(screen.getByRole("combobox", { name: /job title/i }));
     await user.click(screen.getByRole("option", { name: "Refresh Visible Role" }));
-    await user.click(screen.getByRole("combobox", { name: /company/i }));
+    await user.click(screen.getByRole("combobox", { name: /^company$/i }));
     await user.click(screen.getByRole("option", { name: "Amazon" }));
     await user.click(screen.getByRole("combobox", { name: /job location/i }));
     await user.click(screen.getByRole("option", { name: "Remote" }));
