@@ -2927,6 +2927,7 @@
     "approvalInputEditHint": "请谨慎编辑完整 JSON 参数；写入前仍会再次校验。",
     "approvalInputEditInvalid": "参数必须是有效的 JSON 对象。",
     "writeDiffTitle": "权威数据对比",
+    "writeEvidenceTitle": "依据原文（写入前核对）",
     "writeDiffEmpty": "（空）",
     "writeDiffCleared": "（清空）",
     "undoWrite": "撤销",

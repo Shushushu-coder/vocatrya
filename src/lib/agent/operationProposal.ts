@@ -1087,6 +1087,13 @@ export async function toProposalDTO(
   const material = parseJsonObject(row.materialJson);
   const userEdit = userEditOfMaterial(material);
   const fieldDiffs = readAgentWriteFieldDiffs(material.awgFieldDiffs);
+  const derivedEvidence = material.awgDerivedEvidence && typeof material.awgDerivedEvidence === "object" && !Array.isArray(material.awgDerivedEvidence)
+    ? Object.fromEntries(
+        Object.entries(material.awgDerivedEvidence as Record<string, unknown>)
+          .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim().length > 0)
+          .slice(0, 20),
+      )
+    : undefined;
   return {
     id: row.id,
     toolName: row.toolName,
@@ -1096,6 +1103,7 @@ export async function toProposalDTO(
     ...(userEdit.proposedInput ? { proposedInput: userEdit.proposedInput } : {}),
     ...(userEdit.userEditedFields ? { userEditedFields: userEdit.userEditedFields } : {}),
     ...(fieldDiffs.length ? { fieldDiffs } : {}),
+    ...(derivedEvidence && Object.keys(derivedEvidence).length ? { derivedEvidence } : {}),
     target: summary.target,
     contentSummary: summary.content,
     conversationId: row.conversationId,

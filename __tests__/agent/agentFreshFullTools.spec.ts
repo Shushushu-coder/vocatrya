@@ -22,6 +22,7 @@ describe("buildAgentTools under fresh + full", () => {
       "add_job",
       "list_jobs",
       "load_tool_group",
+      "load_skill",
       "list_questions",
       "get_job",
       "list_interviews",
@@ -66,7 +67,7 @@ describe("buildAgentTools under fresh + full", () => {
     }
   });
 
-  it("still de-gates only the legacy variants in rules and full modes", () => {
+  it("still de-gates only the legacy variants in rules and full modes", async () => {
     for (const permissionMode of ["rules", "full"] as const) {
       const tools = buildAgentTools({
         ...toolCtx,
@@ -74,11 +75,19 @@ describe("buildAgentTools under fresh + full", () => {
         permissionMode,
       });
       expect(tools.match_job.needsApproval).toBe(false);
-      expect(tools.add_job.needsApproval).toBe(false);
+      const addJobNeedsApproval = tools.add_job.needsApproval;
+      expect(typeof addJobNeedsApproval).toBe("function");
+      if (typeof addJobNeedsApproval !== "function") throw new Error("add_job grounding gate missing");
+      await expect(
+        addJobNeedsApproval(
+          { company: "腾讯", jobTitle: "后端开发实习" },
+          { toolCallId: `c-${permissionMode}`, messages: [] } as never,
+        ),
+      ).resolves.toBe(false);
     }
   });
 
-  it("keeps add_job canonical for migrated full without hiding match or cover letter", () => {
+  it("keeps add_job canonical for migrated full without hiding match or cover letter", async () => {
     const tools = buildAgentTools({
       ...toolCtx,
       freshNativeFull: false,
@@ -88,6 +97,7 @@ describe("buildAgentTools under fresh + full", () => {
       "add_job",
       "list_jobs",
       "load_tool_group",
+      "load_skill",
       "list_questions",
       "get_job",
       "list_interviews",
@@ -116,12 +126,12 @@ describe("buildAgentTools under fresh + full", () => {
     if (typeof needsApproval !== "function") {
       throw new Error("canonical add_job must gate on approval");
     }
-    expect(
+    await expect(
       needsApproval(
         { company: "腾讯", jobTitle: "后端开发实习" },
         { toolCallId: "c", messages: [] } as never,
       ),
-    ).toBe(true);
+    ).resolves.toBe(true);
   });
 
   it("keeps the full registry outside fresh + full", () => {
@@ -131,6 +141,7 @@ describe("buildAgentTools under fresh + full", () => {
         "add_job",
         "list_jobs",
         "load_tool_group",
+        "load_skill",
         "list_questions",
         "get_job",
         "list_interviews",

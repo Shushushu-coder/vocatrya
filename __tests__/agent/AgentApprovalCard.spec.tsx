@@ -76,6 +76,27 @@ describe("AgentApprovalCard", () => {
     expect(screen.getByText("(cleared)")).toBeInTheDocument();
   });
 
+  it("renders original evidence for derived grounded fields as plain text", () => {
+    const { container } = render(
+      <AgentApprovalCard
+        part={part({
+          input: { company: "Acme", jobTitle: "Engineer", deadlineOn: "2026-01-16" },
+          toolMetadata: {
+            vocatrya: {
+              derivedEvidence: { deadlineOn: "下周五前截止 <b>not markup</b>" },
+            },
+          },
+        })}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("agent-derived-evidence")).toBeInTheDocument();
+    expect(screen.getByText("Original evidence (check before write)")).toBeInTheDocument();
+    expect(screen.getByText("deadlineOn")).toBeInTheDocument();
+    expect(screen.getByText("下周五前截止 <b>not markup</b>")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+  });
+
   it("renders a model-supplied URL as text, never as an anchor", () => {
     const { container } = render(
       <AgentApprovalCard part={part()} onRespond={vi.fn()} />,

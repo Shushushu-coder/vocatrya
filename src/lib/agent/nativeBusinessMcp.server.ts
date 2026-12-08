@@ -137,6 +137,15 @@ import {
 } from "@/lib/agent/writeDiffPreview.server";
 import type { AgentWriteDiffPreview } from "@/lib/agent/writeDiffs";
 import {
+  beforeWriteVerify,
+  captureGroundingToolOutput,
+  createWriteGroundingState,
+  GROUNDED_WRITE_TOOLS,
+  hasDerivedGroundedEvidence,
+  type BeforeWriteVerifyResult,
+  type WriteGroundingRuntimeState,
+} from "@/lib/agent/beforeWriteVerify";
+import {
   contextWithActiveSkill,
   contextWithUnlockedToolGroups,
   parseConversationContext,
@@ -348,6 +357,8 @@ export interface NativeBusinessTicketRecord {
   longTermMemoryEnabled: boolean;
   /** Proposal IDs genuinely created by THIS turn's MCP calls — prevents spoofed approval cards. */
   mintedProposalIds: Set<string>;
+  /** Same-turn read_webpage/get_job evidence visible only to this ticket. */
+  writeGrounding?: WriteGroundingRuntimeState;
   expiresAt: number;
 }
 
@@ -474,6 +485,7 @@ export function mintNativeBusinessTicket(input: {
     pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
     longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
     mintedProposalIds: new Set<string>(),
+    writeGrounding: createWriteGroundingState(),
     expiresAt: now + NATIVE_BUSINESS_TICKET_TTL_MS,
   };
   store.tickets.set(record.token, record);
@@ -1246,6 +1258,7 @@ export async function executeNativeBusinessToolCall(input: {
           messages: [],
           abortSignal: undefined,
         });
+        captureGroundingToolOutput(record.writeGrounding, name, result);
         return okJson(result);
       } catch (error) {
         log.error("[native-mcp] core read tool failed", nativeMcpLogFields(record, name, error));
@@ -1292,11 +1305,35 @@ export async function executeNativeBusinessToolCall(input: {
   // Dynamic approval policy from toolPermissions.ts — never hardcoded here.
   const approvalPolicy = agentToolApproval(name, record.freshNativeFull, record.permissionMode);
 
+  // AWG-S2: the Codex bridge uses the exact same deterministic verifier as the
+  // API loop. Invalid/missing evidence is a tool-visible validation failure;
+  // verified input passed below is stripped of fieldEvidence before hashing,
+  // proposal persistence, or business execution.
+  let writeArgs = args ?? {};
+  let writeGrounding: BeforeWriteVerifyResult | undefined;
+  if ((GROUNDED_WRITE_TOOLS as readonly string[]).includes(name)) {
+    writeGrounding = await beforeWriteVerify({
+      toolName: name,
+      input: writeArgs,
+      userId: record.userId,
+      messages: await nativeWebpageMessages(record, db),
+      pageJobId: record.pageJobId,
+      runtimeState: record.writeGrounding,
+      db,
+    });
+    if (!writeGrounding.ok) return { ok: false, error: writeGrounding.validationError };
+    writeArgs = writeGrounding.input;
+  }
+  const writeDerivedEvidence = writeGrounding?.ok ? writeGrounding.derivedEvidence : {};
+  const writeDerivedMaterial = Object.keys(writeDerivedEvidence).length > 0
+    ? { awgDerivedEvidence: writeDerivedEvidence }
+    : {};
+
   // 0. P1/P2 aggregate business writes: always approval-gated durable local
   // proposals. The MCP call itself performs zero writes; the harness executes
   // the frozen proposal only after user approval.
   if (P1P2_AGGREGATE_WRITE_TOOLS.has(name)) {
-    const validated = validateLocalProposalInput(name as never, args ?? {});
+    const validated = validateLocalProposalInput(name as never, writeArgs ?? {});
     if (!validated.ok) {
       return { ok: false, error: `invalid input: ${validated.error}` };
     }
@@ -1323,6 +1360,7 @@ export async function executeNativeBusinessToolCall(input: {
         inputHash: localProposalInputHash(proposalInput),
         material: {
           pageJobId: record.pageJobId,
+          ...writeDerivedMaterial,
           ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
         },
         agentRole: record.agentRole,
@@ -1413,7 +1451,7 @@ export async function executeNativeBusinessToolCall(input: {
 
   // 2b. update_job / update_application_status (always non-blocking approval proposals)
   if (name === "update_job" || name === "update_application_status") {
-    const validated = validateLocalProposalInput(name, args ?? {}, {
+    const validated = validateLocalProposalInput(name, writeArgs ?? {}, {
       canonicalJobs: record.canonicalJobs,
     });
     if (!validated.ok) {
@@ -1443,6 +1481,7 @@ export async function executeNativeBusinessToolCall(input: {
             canonicalJobs: record.canonicalJobs,
             freshNativeFull: record.freshNativeFull,
             pageJobId: record.pageJobId,
+            ...writeDerivedMaterial,
             ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
           },
           agentRole: record.agentRole,
@@ -1546,13 +1585,16 @@ export async function executeNativeBusinessToolCall(input: {
 
   // 3. add_job (`ask` -> non-blocking proposal; `rules` / `full` -> direct execute)
   if (name === "add_job") {
-    const validated = validateLocalProposalInput("add_job", args ?? {}, {
+    const validated = validateLocalProposalInput("add_job", writeArgs ?? {}, {
       canonicalJobs: record.canonicalJobs,
     });
     if (!validated.ok) {
       return { ok: false, error: `invalid input: ${validated.error}` };
     }
-    const needsApproval = approvalPolicy === "always" || approvalPolicy === "conditional";
+    const needsApproval =
+      approvalPolicy === "always" ||
+      approvalPolicy === "conditional" ||
+      (record.permissionMode === "rules" && hasDerivedGroundedEvidence(writeGrounding));
     if (needsApproval) {
       try {
         const proposal = await createNativeOperationProposal(db, {
@@ -1562,7 +1604,7 @@ export async function executeNativeBusinessToolCall(input: {
           toolName: "add_job",
           validatedInput: validated.data,
           inputHash: localProposalInputHash(validated.data),
-          material: { canonicalJobs: record.canonicalJobs },
+          material: { canonicalJobs: record.canonicalJobs, ...writeDerivedMaterial },
           agentRole: record.agentRole,
         });
         record.mintedProposalIds.add(proposal.id);
@@ -1660,7 +1702,7 @@ export async function executeNativeBusinessToolCall(input: {
   //    approval policy resolves to "always", so this is proposal-path only;
   //    the direct branch stays for contract completeness).
   if (name === "interview_write") {
-    const validated = validateLocalProposalInput("interview_write", args ?? {}, {
+    const validated = validateLocalProposalInput("interview_write", writeArgs ?? {}, {
       pageJobId: record.pageJobId,
     });
     if (!validated.ok) {
@@ -1681,6 +1723,7 @@ export async function executeNativeBusinessToolCall(input: {
           inputHash: localProposalInputHash(proposalInput),
           material: {
             pageJobId: record.pageJobId,
+            ...writeDerivedMaterial,
             ...(writePreview.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
           },
           agentRole: record.agentRole,

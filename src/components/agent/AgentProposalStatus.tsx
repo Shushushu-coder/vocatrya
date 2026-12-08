@@ -65,6 +65,25 @@ function useT() {
   );
 }
 
+function DerivedEvidenceLines({ evidence }: { evidence?: Record<string, string> }) {
+  const { t } = useI18n();
+  const entries = Object.entries(evidence ?? {}).filter(([, quote]) => quote.trim().length > 0);
+  if (entries.length === 0) return null;
+  return (
+    <div className="mt-2 rounded-sm border border-amber-500/30 bg-amber-500/5 p-2" data-testid="agent-derived-evidence">
+      <p className="text-xs font-medium text-muted-foreground">{t("agent.writeEvidenceTitle")}</p>
+      <div className="mt-1 space-y-1">
+        {entries.map(([field, quote]) => (
+          <div key={field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
+            <span className="break-words font-medium">{field}</span>
+            <span className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">{quote}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 type ActionRes = {
   success: boolean;
   message?: string;
@@ -273,6 +292,7 @@ export function AgentProposalStatus({
           <div className="mt-1.5">{renderedInput}</div>
         )
       ) : null}
+      <DerivedEvidenceLines evidence={dto.derivedEvidence} />
 
       {outcomeReceiptLine ? (
         <p className="mt-1 text-foreground">{outcomeReceiptLine}</p>

@@ -214,6 +214,7 @@ describe("add_job agent tool", () => {
       "add_job",
       "list_jobs",
       "load_tool_group",
+      "load_skill",
       "list_questions",
       "get_job",
       "list_interviews",

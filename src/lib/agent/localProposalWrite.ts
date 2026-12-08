@@ -85,6 +85,7 @@ import {
   previewUpdateApplicationStatusWrite,
   previewUpdateJobWrite,
 } from "./writeDiffPreview.server";
+import { stripFieldEvidence } from "./beforeWriteVerify";
 
 /**
  * Local business write tools that can cross the durable AgentOperationProposal
@@ -137,11 +138,14 @@ export type LocalProposalMaterial = {
 
 export function validateLocalProposalInput(
   toolName: LocalProposalWriteToolName,
-  raw: unknown,
+  rawInput: unknown,
   material: LocalProposalMaterial = {},
 ):
   | { ok: true; data: Record<string, unknown> }
   | { ok: false; error: string } {
+  // fieldEvidence is a verification-side aid only. Proposals, hashes, edit
+  // commits, and every business executor see the same stripped write input.
+  const raw = stripFieldEvidence(rawInput);
   switch (toolName) {
     case "add_job": {
       const canonical = material.canonicalJobs === true;

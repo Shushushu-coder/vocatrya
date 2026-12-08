@@ -4,6 +4,7 @@ import { tool, type UIMessage } from "ai";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
 import { materializeAddJobSpanInput } from "@/lib/agent/jobDescriptionSpan";
+import { stripFieldEvidence } from "@/lib/agent/beforeWriteVerify";
 import { AgentAddJobParseSchema, AgentAddJobSchema } from "@/models/agent.schema";
 import { createAgentOpportunity, createAgentOpportunityInTransaction } from "@/lib/career/createAgentOpportunity";
 import { createJobFromNames, renderJobDescription } from "@/lib/jobs/createJobFromNames";
@@ -93,7 +94,7 @@ export function buildAddJobTool(
         );
       }
 
-      const input = parsed.data;
+      const input = stripFieldEvidence(parsed.data);
       const jobDescription = pastedText ?? input.jobDescription;
       if (!canonical && !jobDescription) {
         return failed(NO_DESCRIPTION, NO_DESCRIPTION_DISPLAY);
