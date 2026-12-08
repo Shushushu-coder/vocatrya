@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.5.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.5.0-rc...v1.5.0) (2026-12-08)
+
+
+### Features
+
+* implement AWG-S3 observed entity CAS, dual-path workspace-truth-delta, and long-text patch
+* implement AWG-S2 scoped fieldEvidence verification and optimistic downgrade
+* implement VOCA-S3 global Voca assistant, retire 3-role router, and preserve legacy compat
+* implement PATROL-UI-LOOP sidebar module, inbox, idempotent accept, and 12h auto-check
+* implement VOCA-S2 declarative inline skills and load_skill
+* implement VOCA-S1 core/deferred tool groups and load_tool_group
+* implement PATROL-MATCH-ENGINE keyword expansion and dual-tier matching
+* implement PATROL-DATA-FETCH tables, backup v18, and safe multi-tier fetcher
+* add optional company size
+* implement AWG-S1 approval edit receipts, summary anchors, and write diffs
+* implement EXT-EMAIL S4 product hardening
+* add ephemeral hidden BrowserWindow SPA render-extract for smart patrol
+
+### Bug Fixes
+
+* fix Voca UNIFIED proposal auth, Electron 44 patrol WebRTC policy, and skill metadata wire schema
+* restore pre-approval fieldDiffs, user_memory undo card, and execute diagnostics
+* clarify permission setup and chat tool availability
+* resolve unified proposal role and USER_ABORTED error classification
+* show mailbox verification feedback inline
+* avoid repeating structured headings
+* avoid false phone conflicts
+
+### Other Changes
+
+* add bilingual release notes for 1.5.0
+* align remaining VOCA-S3 and AWG-S2 baseline assertions
+* align outdated baseline assertions with VOCA, AWG, and companySize contracts
+* group migration and ui specs into subdirectories
+* group settings, tasks, dashboard, auth, questions, and remaining domain specs
+* group backup, extensions, and automations specs into subdirectories
+* group ai and conversation specs into subdirectories
+* group applications and career specs into subdirectories
+* group jobs, companies, contacts, and match specs into __tests__/jobs
+* group agent specs into __tests__/agent
+* group resume and cover-letter specs into __tests__/resume
+* group interview, mcp, and dictation specs into subdirectories
+
+
 ## [1.4.5](https://github.com/Shushushu-coder/vocatrya/compare/v1.4.4...v1.4.5) (2026-12-02)
 
 
