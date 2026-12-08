@@ -2966,7 +2966,8 @@
       }
     },
     "vocaName": "Voca",
-    "emptyVocaTagline": "一个全能助手，陪你准备、推进和复盘。"
+    "emptyVocaTagline": "一个全能助手，陪你准备、推进和复盘。",
+    "writeDiffUserConfirmed": "将覆盖你此前确认的值"
   },
   "errors": {
     "generic": "操作遇到问题，请重试",

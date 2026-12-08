@@ -86,6 +86,7 @@ import {
   previewUpdateJobWrite,
 } from "./writeDiffPreview.server";
 import { stripFieldEvidence } from "./beforeWriteVerify";
+import type { AgentConversationContextV1 } from "./conversationContext";
 
 /**
  * Local business write tools that can cross the durable AgentOperationProposal
@@ -692,6 +693,7 @@ export async function executeUpdateJobWrite(input: {
   rawInput: unknown;
   canonicalJobs: boolean;
   db?: PrismaClient;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
 }): Promise<AgentUpdateJobResult> {
   const db = input.db ?? prisma;
   const canonical = input.canonicalJobs === true;
@@ -705,6 +707,7 @@ export async function executeUpdateJobWrite(input: {
     rawInput,
     canonicalJobs: canonical,
     db,
+    observedEntityState: input.observedEntityState,
   });
   const previewJobId = typeof rawInput.jobId === "string" && rawInput.jobId.trim() ? rawInput.jobId.trim() : input.pageJobId ?? undefined;
   if (writePreview.noChanges) {
@@ -770,6 +773,7 @@ export async function executeUpdateApplicationStatusWrite(input: {
   rawInput: unknown;
   canonicalJobs: boolean;
   db?: PrismaClient;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
 }): Promise<AgentUpdateApplicationStatusResult> {
   const db = input.db ?? prisma;
   const rawInput = (input.rawInput ?? {}) as Record<string, unknown>;
@@ -779,6 +783,7 @@ export async function executeUpdateApplicationStatusWrite(input: {
     rawInput,
     canonicalJobs: input.canonicalJobs === true,
     db,
+    observedEntityState: input.observedEntityState,
   });
   const previewJobId = typeof rawInput.jobId === "string" && rawInput.jobId.trim() ? rawInput.jobId.trim() : input.pageJobId ?? undefined;
   if (writePreview.noChanges) {
@@ -1170,12 +1175,13 @@ export async function executeP1P2WriteOperation(input: {
   rawInput: unknown;
   pageJobId?: string | null;
   db?: PrismaClient;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
 }): Promise<Record<string, unknown>> {
   const requestedInput = (input.rawInput ?? {}) as Record<string, unknown>;
   const writePreview = input.toolName === "task_write"
-    ? await previewTaskWrite({ userId: input.userId, rawInput: requestedInput, db: input.db })
+    ? await previewTaskWrite({ userId: input.userId, rawInput: requestedInput, db: input.db, observedEntityState: input.observedEntityState })
     : input.toolName === "update_application_profile"
-      ? await previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: requestedInput, db: input.db })
+      ? await previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: requestedInput, db: input.db, observedEntityState: input.observedEntityState })
       : null;
   if (writePreview?.noChanges) {
     return {

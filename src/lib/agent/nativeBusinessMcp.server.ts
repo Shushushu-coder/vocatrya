@@ -140,6 +140,7 @@ import {
   beforeWriteVerify,
   captureGroundingToolOutput,
   createWriteGroundingState,
+  writeCasConflictPayload,
   GROUNDED_WRITE_TOOLS,
   hasDerivedGroundedEvidence,
   type BeforeWriteVerifyResult,
@@ -147,9 +148,12 @@ import {
 } from "@/lib/agent/beforeWriteVerify";
 import {
   contextWithActiveSkill,
+  contextWithObservedCaptures,
   contextWithUnlockedToolGroups,
+  observedEntityCapturesFromToolOutput,
   parseConversationContext,
   serializeConversationContext,
+  type AgentConversationContextV1,
 } from "@/lib/agent/conversationContext";
 import {
   AgentLoadToolGroupSchema,
@@ -855,6 +859,7 @@ async function previewNativeWriteDiff(input: {
   canonicalJobs: boolean;
   pageJobId?: string | null;
   db: PrismaClient;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
 }): Promise<AgentWriteDiffPreview | null> {
   if (input.toolName === "update_job") {
     return previewUpdateJobWrite({
@@ -863,6 +868,7 @@ async function previewNativeWriteDiff(input: {
       rawInput: input.rawInput,
       canonicalJobs: input.canonicalJobs,
       db: input.db,
+      observedEntityState: input.observedEntityState,
     });
   }
   if (input.toolName === "update_application_status") {
@@ -872,16 +878,17 @@ async function previewNativeWriteDiff(input: {
       rawInput: input.rawInput,
       canonicalJobs: input.canonicalJobs,
       db: input.db,
+      observedEntityState: input.observedEntityState,
     });
   }
   if (input.toolName === "interview_write") {
-    return previewInterviewWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+    return previewInterviewWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db, observedEntityState: input.observedEntityState });
   }
   if (input.toolName === "task_write") {
-    return previewTaskWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+    return previewTaskWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db, observedEntityState: input.observedEntityState });
   }
   if (input.toolName === "update_application_profile") {
-    return previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+    return previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db, observedEntityState: input.observedEntityState });
   }
   return null;
 }
@@ -1134,6 +1141,35 @@ async function executeNativeLoadSkill(input: {
   }));
 }
 
+
+async function persistNativeObservedCaptures(input: {
+  db: PrismaClient;
+  userId: string;
+  conversationId: string;
+  contextRaw: string | null;
+  captures: ReturnType<typeof observedEntityCapturesFromToolOutput>;
+}): Promise<void> {
+  if (input.captures.length === 0) return;
+  // Re-read the live context: a same-turn read/write sequence may already have
+  // advanced the watermark since the ticket ownership probe loaded it.
+  const current = await input.db.chatConversation.findFirst({
+    where: { id: input.conversationId, userId: input.userId },
+    select: { context: true },
+  }).catch(() => null);
+  const contextRaw = current ? current.context : input.contextRaw;
+  const context = contextWithObservedCaptures(
+    parseConversationContext(contextRaw),
+    input.captures,
+    "OBSERVED",
+  );
+  const serialized = serializeConversationContext(context);
+  if (serialized === (contextRaw ?? "")) return;
+  await input.db.chatConversation.updateMany({
+    where: { id: input.conversationId, userId: input.userId, context: contextRaw },
+    data: { context: serialized },
+  }).catch(() => ({ count: 0 }));
+}
+
 /**
  * Executes one tools/call after validating ticket → allowlist → ownership →
  * live role/capability → dynamic approval gate.
@@ -1167,6 +1203,7 @@ export async function executeNativeBusinessToolCall(input: {
     select: { id: true, agentRole: true, context: true },
   });
   if (!owned) return { ok: false, error: "ticket context revoked" };
+  const conversationContext = parseConversationContext(owned.context);
   if (!record.allowedTools.includes(name) || !NATIVE_BUSINESS_TOOLS.has(name)) {
     return { ok: false, error: "tool not allowed for this turn" };
   }
@@ -1259,6 +1296,13 @@ export async function executeNativeBusinessToolCall(input: {
           abortSignal: undefined,
         });
         captureGroundingToolOutput(record.writeGrounding, name, result);
+        await persistNativeObservedCaptures({
+          db,
+          userId: record.userId,
+          conversationId: record.conversationId,
+          contextRaw: owned.context,
+          captures: observedEntityCapturesFromToolOutput(name, parsed.data, result),
+        });
         return okJson(result);
       } catch (error) {
         log.error("[native-mcp] core read tool failed", nativeMcpLogFields(record, name, error));
@@ -1347,7 +1391,9 @@ export async function executeNativeBusinessToolCall(input: {
       canonicalJobs: record.canonicalJobs,
       pageJobId: record.pageJobId,
       db,
+      observedEntityState: conversationContext.observedEntityState,
     });
+    if (writePreview?.casConflict) return okJson(writeCasConflictPayload(name, validated.data, writePreview.casConflict));
     if (writePreview?.noChanges) return okJson(noChangesPayload(name, validated.data));
     const proposalInput = writePreview?.input ?? validated.data;
     try {
@@ -1466,7 +1512,9 @@ export async function executeNativeBusinessToolCall(input: {
         canonicalJobs: record.canonicalJobs,
         pageJobId: record.pageJobId,
         db,
+        observedEntityState: conversationContext.observedEntityState,
       });
+      if (writePreview?.casConflict) return okJson(writeCasConflictPayload(name, validated.data, writePreview.casConflict));
       if (writePreview?.noChanges) return okJson(noChangesPayload(name, validated.data));
       const proposalInput = writePreview?.input ?? validated.data;
       try {
@@ -1509,6 +1557,7 @@ export async function executeNativeBusinessToolCall(input: {
             rawInput: validated.data,
             canonicalJobs: record.canonicalJobs,
             db,
+            observedEntityState: conversationContext.observedEntityState,
           })
         : await executeUpdateApplicationStatusWrite({
             userId: record.userId,
@@ -1516,7 +1565,15 @@ export async function executeNativeBusinessToolCall(input: {
             rawInput: validated.data,
             canonicalJobs: record.canonicalJobs,
             db,
+            observedEntityState: conversationContext.observedEntityState,
           });
+      await persistNativeObservedCaptures({
+        db,
+        userId: record.userId,
+        conversationId: record.conversationId,
+        contextRaw: owned.context ?? null,
+        captures: observedEntityCapturesFromToolOutput(name, validated.data, result),
+      });
       return okJson(result);
     } catch (error) {
       log.error("[native-mcp] job progress direct write failed", nativeMcpLogFields(record, name, error));
@@ -1710,7 +1767,7 @@ export async function executeNativeBusinessToolCall(input: {
     }
     const needsApproval = approvalPolicy === "always" || approvalPolicy === "conditional";
     if (needsApproval) {
-      const writePreview = await previewInterviewWrite({ userId: record.userId, rawInput: validated.data, db });
+      const writePreview = await previewInterviewWrite({ userId: record.userId, rawInput: validated.data, db, observedEntityState: conversationContext.observedEntityState });
       if (writePreview.noChanges) return okJson(noChangesPayload("interview_write", validated.data));
       const proposalInput = writePreview.input;
       try {
@@ -1750,6 +1807,14 @@ export async function executeNativeBusinessToolCall(input: {
         pageJobId: record.pageJobId,
         timeZone: await getUserTimeZone(record.userId, db).catch(() => undefined),
         db,
+        observedEntityState: conversationContext.observedEntityState,
+      });
+      await persistNativeObservedCaptures({
+        db,
+        userId: record.userId,
+        conversationId: record.conversationId,
+        contextRaw: owned.context ?? null,
+        captures: observedEntityCapturesFromToolOutput("interview_write", validated.data, result),
       });
       return okJson(result);
     } catch (error) {

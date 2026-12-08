@@ -19,6 +19,8 @@ import {
   type DetailFieldKind,
 } from "@/lib/career/careerMaterialInput";
 import type { AgentWriteDiffPreview, AgentWriteFieldDiff } from "./writeDiffs";
+import { applyObservedEntityCas } from "./beforeWriteVerify";
+import type { AgentConversationContextV1 } from "./conversationContext";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 type Raw = Record<string, unknown>;
@@ -152,6 +154,7 @@ export async function previewUpdateJobWrite(args: {
   rawInput: Raw;
   canonicalJobs: boolean;
   db?: Db;
+  observedEntityState?: AgentConversationContextV1['observedEntityState'];
 }): Promise<AgentWriteDiffPreview> {
   const db = args.db ?? prisma;
   const raw = args.rawInput;
@@ -232,7 +235,7 @@ export async function previewUpdateJobWrite(args: {
       if (!changed) delete input.jobDescription;
       else diffs.push(diff("jobDescription", row.currentJdVersion?.rawContent ?? null, raw.jobDescription));
     }
-    return finishMutable(input, diffs, UPDATE_JOB_MUTABLE_KEYS);
+    return applyObservedEntityCas({ entityKey: `job:${jobId}`, preview: finishMutable(input, diffs, UPDATE_JOB_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
   }
 
   const row = await db.job.findFirst({
@@ -298,7 +301,7 @@ export async function previewUpdateJobWrite(args: {
     if (rendered === row.description) delete input.jobDescription;
     else diffs.push(diff("jobDescription", row.description, raw.jobDescription));
   }
-  return finishMutable(input, diffs, UPDATE_JOB_MUTABLE_KEYS);
+  return applyObservedEntityCas({ entityKey: `job:${jobId}`, preview: finishMutable(input, diffs, UPDATE_JOB_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
 }
 
 function stepKey(label: string): string {
@@ -311,6 +314,7 @@ export async function previewUpdateApplicationStatusWrite(args: {
   rawInput: Raw;
   canonicalJobs: boolean;
   db?: Db;
+  observedEntityState?: AgentConversationContextV1['observedEntityState'];
 }): Promise<AgentWriteDiffPreview> {
   const db = args.db ?? prisma;
   const raw = args.rawInput;
@@ -337,7 +341,7 @@ export async function previewUpdateApplicationStatusWrite(args: {
     if (input.appliedDate !== undefined && input.status === undefined && raw.status === "applied") {
       input.status = raw.status;
     }
-    return finishMutable(input, diffs, APPLICATION_STATUS_MUTABLE_KEYS);
+    return applyObservedEntityCas({ entityKey: `job:${jobId}`, preview: finishMutable(input, diffs, APPLICATION_STATUS_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
   }
 
   const opportunity = await db.jobOpportunity.findFirst({
@@ -406,13 +410,14 @@ export async function previewUpdateApplicationStatusWrite(args: {
       else input.step = stepInput;
     }
   }
-  return finishMutable(input, diffs, APPLICATION_STATUS_MUTABLE_KEYS);
+  return applyObservedEntityCas({ entityKey: `job:${jobId}`, preview: finishMutable(input, diffs, APPLICATION_STATUS_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
 }
 
 export async function previewInterviewWrite(args: {
   userId: string;
   rawInput: Raw;
   db?: Db;
+  observedEntityState?: AgentConversationContextV1['observedEntityState'];
 }): Promise<AgentWriteDiffPreview> {
   const db = args.db ?? prisma;
   const raw = args.rawInput;
@@ -495,13 +500,14 @@ export async function previewInterviewWrite(args: {
     stepId: typeof raw.stepId === "string" ? raw.stepId.trim() : undefined,
     jobId: step.applicationAttempt.jobOpportunityId,
   };
-  return completed;
+  return applyObservedEntityCas({ entityKey: completed.target?.stepId ? `interview:${completed.target.stepId}` : null, preview: completed, observedEntityState: args.observedEntityState });
 }
 
 export async function previewTaskWrite(args: {
   userId: string;
   rawInput: Raw;
   db?: Db;
+  observedEntityState?: AgentConversationContextV1['observedEntityState'];
 }): Promise<AgentWriteDiffPreview> {
   const db = args.db ?? prisma;
   const raw = args.rawInput;
@@ -538,7 +544,7 @@ export async function previewTaskWrite(args: {
     const after = raw.dueOn === null ? null : text(raw.dueOn) ?? null;
     considerScalar(input, "dueOn", row.dueOn, after, after === row.dueOn, diffs);
   }
-  return finishMutable(input, diffs, TASK_MUTABLE_KEYS);
+  return applyObservedEntityCas({ entityKey: `task:${raw.taskId}`, preview: finishMutable(input, diffs, TASK_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
 }
 
 const PROFILE_FIELDS: Record<string, string[]> = {
@@ -598,6 +604,7 @@ export async function previewUpdateApplicationProfileWrite(args: {
   userId: string;
   rawInput: Raw;
   db?: Db;
+  observedEntityState?: AgentConversationContextV1['observedEntityState'];
 }): Promise<AgentWriteDiffPreview> {
   const db = args.db ?? prisma;
   const raw = args.rawInput;
@@ -614,7 +621,7 @@ export async function previewUpdateApplicationProfileWrite(args: {
       const before = row ? (row as Record<string, unknown>)[field] ?? null : null;
       considerScalar(input, field, before, after, after === before, diffs);
     }
-    return finishMutable(input, diffs, PROFILE_FIELDS[section] ?? []);
+    return applyObservedEntityCas({ entityKey: `profile:${section}`, preview: finishMutable(input, diffs, PROFILE_FIELDS[section] ?? []), observedEntityState: args.observedEntityState });
   }
   if (section !== "material" || typeof raw.materialId !== "string") return blank(raw);
   const row = await db.careerMaterialItem.findFirst({
@@ -710,5 +717,5 @@ export async function previewUpdateApplicationProfileWrite(args: {
       if (nextTitle !== row.title) diffs.push(diff("title", row.title, nextTitle));
     } catch { /* invalid detail remains for execute-time validation */ }
   }
-  return finishMutable(input, diffs, PROFILE_MATERIAL_MUTABLE_KEYS);
+  return applyObservedEntityCas({ entityKey: `material:${raw.materialId}`, preview: finishMutable(input, diffs, PROFILE_MATERIAL_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
 }

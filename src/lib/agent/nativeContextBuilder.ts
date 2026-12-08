@@ -23,7 +23,18 @@ import {
   type CareerDialogueContextInput,
   type CareerDialogueContextSize,
 } from "./contextBudget";
-import type { AgentConversationContextV1 } from "./conversationContext";
+import {
+  contextWithObservedEntityFields,
+  contextWithWorkspaceTruthDelta,
+  normalizeObservedEntityState,
+  observedValuesEqual,
+  serializeConversationContext,
+  workspaceTruthDeltaForPath,
+  type AgentConversationContextV1,
+  type WorkspaceTruthPath,
+} from "./conversationContext";
+import prisma from "@/lib/db";
+import type { PrismaClient } from "@prisma/client";
 import { admittedApprovalToolCallIds, type ConversationRequest } from "./conversationRequest";
 import { truncateForModel } from "./paste.server";
 import {
@@ -441,6 +452,187 @@ function appendMediaToLastUserMessage(
   }
 }
 
+
+type DbLike = PrismaClient;
+
+function compactDeltaValue(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "null";
+  const raw = typeof value === "string" ? value : JSON.stringify(value);
+  const flat = String(raw).replace(/\s+/g, " ").trim();
+  return flat.length > 80 ? `${flat.slice(0, 79)}…` : flat;
+}
+
+async function currentWorkspaceObservedFields(
+  db: DbLike,
+  userId: string,
+  entityKey: string,
+  observedFields: readonly string[],
+): Promise<Record<string, unknown> | null> {
+  const [kind, id] = entityKey.split(/:(.*)/);
+  if (!id) return null;
+  if (kind === "job") {
+    const canonical = await db.jobOpportunity.findFirst({
+      where: { id, userId, archivedAt: null },
+      select: {
+        title: true,
+        locationText: true,
+        employmentType: true,
+        workplaceType: true,
+        sourceLabel: true,
+        sourceUrl: true,
+        deadline: true,
+        deadlineOn: true,
+        salaryText: true,
+        company: { select: { label: true } },
+      },
+    }).catch(() => null);
+    if (canonical) {
+      return {
+        company: canonical.company.label,
+        jobTitle: canonical.title,
+        location: canonical.locationText,
+        source: canonical.sourceLabel,
+        jobType: canonical.employmentType,
+        workplaceType: canonical.workplaceType,
+        jobUrl: canonical.sourceUrl,
+        salaryRange: canonical.salaryText,
+        deadlineOn: canonical.deadlineOn,
+        dueDate: canonical.deadline?.toISOString() ?? null,
+      };
+    }
+    const legacy = await db.job.findFirst({
+      where: { id, userId, Status: { isNot: { value: "archived" } } },
+      select: {
+        jobType: true,
+        workplaceType: true,
+        salaryRange: true,
+        dueDate: true,
+        jobUrl: true,
+        Company: { select: { label: true } },
+        JobTitle: { select: { label: true } },
+        Location: { select: { label: true } },
+        JobSource: { select: { label: true } },
+      },
+    }).catch(() => null);
+    if (!legacy) return null;
+    return {
+      company: legacy.Company?.label ?? null,
+      jobTitle: legacy.JobTitle?.label ?? null,
+      location: legacy.Location?.label ?? null,
+      source: legacy.JobSource?.label ?? null,
+      jobType: legacy.jobType,
+      workplaceType: legacy.workplaceType,
+      jobUrl: legacy.jobUrl,
+      salaryRange: legacy.salaryRange,
+      dueDate: legacy.dueDate?.toISOString() ?? null,
+    };
+  }
+  if (kind === "task") {
+    const row = await db.task.findFirst({
+      where: { id, userId },
+      select: { title: true, description: true, status: true, priority: true, percentComplete: true, dueOn: true },
+    }).catch(() => null);
+    return row ? { ...row } : null;
+  }
+  if (kind === "interview") {
+    const row = await db.applicationProcessStep.findFirst({
+      where: { id, applicationAttempt: { userId } },
+      select: { label: true, status: true, scheduledAt: true, result: true, interviewDetail: { select: { interviewFormat: true } } },
+    }).catch(() => null);
+    return row
+      ? {
+          label: row.label,
+          status: row.status,
+          scheduledAt: row.scheduledAt?.toISOString() ?? null,
+          result: row.result,
+          format: row.interviewDetail?.interviewFormat ?? null,
+        }
+      : null;
+  }
+  if (kind === "profile") {
+    const row = id === "candidate_profile"
+      ? await db.candidateProfile.findUnique({ where: { userId } }).catch(() => null)
+      : id === "job_search_preference"
+        ? await db.jobSearchPreference.findUnique({ where: { userId } }).catch(() => null)
+        : null;
+    if (!row) return null;
+    const out: Record<string, unknown> = {};
+    for (const field of observedFields) {
+      const value = (row as Record<string, unknown>)[field];
+      if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") out[field] = value;
+    }
+    return out;
+  }
+  return null;
+}
+
+/** AWG-S3 one-shot tail truth delta. Detection is deterministic: compare the
+ * persisted watermark with current SQLite rows, advance the watermark to the
+ * authoritative value, and mark this exact path as notified in the same
+ * conversation-context update. History bytes and the system prompt are never
+ * rewritten. */
+export async function prepareWorkspaceTruthDelta(input: {
+  userId: string;
+  conversationId?: string;
+  conversationContext?: AgentConversationContextV1;
+  path: WorkspaceTruthPath;
+  db?: DbLike;
+}): Promise<{ block?: string; context?: AgentConversationContextV1 }> {
+  const state = normalizeObservedEntityState(input.conversationContext?.observedEntityState);
+  if (!input.conversationContext || !state) return {};
+  const db = input.db ?? prisma;
+  let context = input.conversationContext;
+  const changedByEntity = new Map<string, Record<string, { before: unknown; after: unknown }>>();
+
+  for (const [entityKey, fields] of Object.entries(state.observedFields).slice(0, 24)) {
+    const current = await currentWorkspaceObservedFields(db, input.userId, entityKey, Object.keys(fields)).catch(() => null);
+    if (!current) continue;
+    const changes: Record<string, { before: unknown; after: unknown }> = {};
+    const authoritative: Record<string, unknown> = {};
+    for (const [field, observed] of Object.entries(fields).slice(0, 32)) {
+      if (!(field in current)) continue;
+      const nextValue = current[field];
+      if (observedValuesEqual(observed.value, nextValue)) continue;
+      changes[field] = { before: observed.value, after: nextValue };
+      authoritative[field] = nextValue;
+    }
+    if (Object.keys(changes).length === 0) continue;
+    context = contextWithObservedEntityFields({
+      context,
+      entityKey,
+      fields: authoritative,
+      authority: "USER_CONFIRMED",
+    });
+    context = contextWithWorkspaceTruthDelta({
+      context,
+      entityKey,
+      source: "user_edit",
+      updatedFields: changes,
+    });
+    changedByEntity.set(entityKey, changes);
+  }
+
+  const consumed = workspaceTruthDeltaForPath(context, input.path);
+  context = consumed.context;
+  if (consumed.entries.length === 0) return { context };
+  const blocks = consumed.entries.slice(0, 4).map(([entityKey, entry]) => {
+    const updated = Object.entries(entry.updatedFields)
+      .slice(0, 12)
+      .map(([field, change]) => `${field}=${compactDeltaValue(change.after)}`)
+      .join(",");
+    const idAttr = entry.entityId ? ` jobId="${escapeXmlAttr(entry.entityId)}"` : "";
+    return `<workspace-truth-delta entity="${escapeXmlAttr(entry.entity)}"${idAttr} updatedFields="${escapeXmlAttr(updated)}" source="${entry.source}" />`;
+  });
+  if (input.conversationId) {
+    const serialized = serializeConversationContext(context);
+    await db.chatConversation.updateMany({
+      where: { id: input.conversationId, userId: input.userId },
+      data: { context: serialized },
+    }).catch(() => ({ count: 0 }));
+  }
+  return { block: blocks.join("\n"), context };
+}
+
 export async function buildNativeModelMessages(input: {
   systemPrompt: string;
   messages: UIMessage[];
@@ -455,6 +647,7 @@ export async function buildNativeModelMessages(input: {
   businessAnchorLine?: string;
   longTermMemoryLine?: string;
   handoffLine?: string;
+  workspaceTruthDeltaBlock?: string;
   agentTaskId?: string | null;
   budgets?: Partial<CareerDialogueContextBudgets>;
   autoCompactTriggerTokens?: number;
@@ -569,6 +762,10 @@ export async function buildNativeModelMessages(input: {
   });
   if (lastIsUser && pointer.block) {
     modelMessages.push({ role: "user", content: pointer.block });
+  }
+
+  if (lastIsUser && input.workspaceTruthDeltaBlock?.trim()) {
+    modelMessages.push({ role: "user", content: input.workspaceTruthDeltaBlock.trim() });
   }
 
   const latestSkillActivation = lastIsUser

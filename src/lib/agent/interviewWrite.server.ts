@@ -32,6 +32,8 @@ import { AgentInterviewWriteSchema } from "@/models/agent.schema";
 import type { AgentInterviewWriteResult } from "@/models/agent.model";
 import { log } from "@/lib/telemetry";
 import { previewInterviewWrite } from "./writeDiffPreview.server";
+import { applyExactTextPatch } from "./writeDiffs";
+import type { AgentConversationContextV1 } from "./conversationContext";
 
 // The write module runs inside the caller's transaction (conversation
 // checkpoint, harness dispatch, or its own db.$transaction for the native
@@ -540,6 +542,7 @@ async function applySaveReflection(
   input: {
     stepId?: string;
     reflectionText?: string;
+    reflectionTextPatch?: { oldText: string; newText: string };
     reflectionItems?: { questionText: string; answerNotes?: string }[];
     reflectionCompleted?: boolean;
   },
@@ -552,15 +555,37 @@ async function applySaveReflection(
   }
   const step = await requireOwnedStep(tx, ctx.userId, input.stepId);
   assertInterviewReflectionStep(step.category);
-  const textProvided = input.reflectionText !== undefined;
+  let effectiveReflectionText = input.reflectionText;
+  if (input.reflectionTextPatch) {
+    if (input.reflectionText !== undefined) {
+      throw new CareerRuntimeError(
+        "INTERVIEW_REFLECTION_PATCH_CONFLICT",
+        "Pass either reflectionText for a full replacement or reflectionTextPatch for a local edit, not both.",
+      );
+    }
+    const detailForPatch = await tx.applicationInterviewDetail.findUnique({
+      where: { applicationProcessStepId: step.id },
+      select: { reflectionText: true },
+    });
+    const patched = applyExactTextPatch({
+      currentText: detailForPatch?.reflectionText ?? "",
+      oldText: input.reflectionTextPatch.oldText,
+      newText: input.reflectionTextPatch.newText,
+    });
+    if (!patched.ok) {
+      throw new CareerRuntimeError("INTERVIEW_REFLECTION_PATCH_MISMATCH", patched.error);
+    }
+    effectiveReflectionText = patched.text;
+  }
+  const textProvided = effectiveReflectionText !== undefined;
   const itemsProvided = input.reflectionItems !== undefined;
   if (!textProvided && !itemsProvided && input.reflectionCompleted === undefined) {
     throw new CareerRuntimeError(
       "INTERVIEW_REFLECTION_INPUT_REQUIRED",
-      "save_reflection needs reflectionText, reflectionItems, or reflectionCompleted",
+      "save_reflection needs reflectionText, reflectionTextPatch, reflectionItems, or reflectionCompleted",
     );
   }
-  const reflectionText = normalizeReflectionText(input.reflectionText);
+  const reflectionText = normalizeReflectionText(effectiveReflectionText);
   const items = normalizeSaveInterviewReflectionItems(
     (input.reflectionItems ?? []).map((item) => ({
       questionText: item.questionText,
@@ -684,6 +709,7 @@ export async function executeInterviewWrite(input: {
   timeZone?: string;
   db?: PrismaClient;
   env?: NodeJS.ProcessEnv;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
 }): Promise<AgentInterviewWriteResult> {
   const db = input.db ?? prisma;
   const parsed = AgentInterviewWriteSchema.safeParse(input.rawInput ?? {});
@@ -706,6 +732,7 @@ export async function executeInterviewWrite(input: {
     userId: input.userId,
     rawInput: raw,
     db,
+    observedEntityState: input.observedEntityState,
   });
   if (writePreview.noChanges) {
     return {

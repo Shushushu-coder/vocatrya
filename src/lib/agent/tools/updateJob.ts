@@ -24,7 +24,8 @@ import {
   previewUpdateJobWrite,
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
-import { stripFieldEvidence } from "../beforeWriteVerify";
+import { stripFieldEvidence, writeCasConflictPayload } from "../beforeWriteVerify";
+import type { AgentConversationContextV1 } from "../conversationContext";
 
 const SAVE_FAILED = "Updating the job failed. Try again, or edit it from the Jobs page.";
 const NO_JOB = "No job was specified, and no job is open on the current page. Call list_jobs and pass the id of the job the user means.";
@@ -48,7 +49,7 @@ function outcomeError(kind: string, id: string): AgentUpdateJobResult {
 export function buildUpdateJobTool(
   userId: string,
   pageJobId?: string,
-  options?: { canonical?: boolean; request?: ConversationRequest },
+  options?: { canonical?: boolean; request?: ConversationRequest; observedEntityState?: AgentConversationContextV1["observedEntityState"] },
 ) {
   const canonical = options?.canonical === true;
   return tool({
@@ -64,9 +65,10 @@ export function buildUpdateJobTool(
         pageJobId,
         rawInput: (raw ?? {}) as Record<string, unknown>,
         canonicalJobs: canonical,
+        observedEntityState: options?.observedEntityState,
       });
       rememberWriteDiffPreview(approval.toolCallId, raw ?? {}, preview);
-      return !preview.noChanges;
+      return !preview.noChanges && !preview.casConflict;
     },
     execute: async (raw, exec): Promise<AgentUpdateJobResult> => {
       if (!canonical && raw && typeof raw === "object" && "deadlineOn" in raw) {
@@ -80,12 +82,16 @@ export function buildUpdateJobTool(
         pageJobId,
         rawInput: (raw ?? {}) as Record<string, unknown>,
         canonicalJobs: canonical,
+        observedEntityState: options?.observedEntityState,
       });
       const previewJobId =
         typeof (raw as { jobId?: unknown } | undefined)?.jobId === "string" &&
           ((raw as { jobId: string }).jobId.trim())
           ? (raw as { jobId: string }).jobId.trim()
           : pageJobId;
+      if (writePreview.casConflict) {
+        return writeCasConflictPayload("update_job", raw ?? {}, writePreview.casConflict) as AgentUpdateJobResult;
+      }
       if (writePreview.noChanges) {
         return {
           updated: true,

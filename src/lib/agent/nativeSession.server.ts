@@ -6,6 +6,8 @@ import { AIBusinessError, classifyAIConnection } from "@/lib/ai/connections";
 import { mintConnectionTicket } from "@/lib/ai/connection-tickets";
 import { fetchAccountRuntimeState, type AccountRuntimeState } from "@/lib/ai/streaming-execution";
 import type { ConversationRequest } from "./conversationRequest";
+import { parseConversationContext } from "./conversationContext";
+import { prepareWorkspaceTruthDelta } from "./nativeContextBuilder";
 import type {
   AgentNativeSearchActionType,
   AgentNativeSearchSource,
@@ -560,10 +562,26 @@ export async function* executeNativeTurn(input: {
   forceTodayPlanSuggestOnly?: boolean;
   lastSyncedMessageId?: string | null;
 }): AsyncGenerator<NativeTextEvent> {
-  const { request, connectionId, model, prompt, instructions, signal } = input;
+  const { request, connectionId, model, prompt: basePrompt, instructions, signal } = input;
   const roleKey = input.roleKey ?? (input.unified && input.agentRole ? input.agentRole : LEGACY_NATIVE_ROLE_KEY);
   const unified = input.unified === true;
   const readiness = await nativeReadiness(request.userId, connectionId, model);
+  let prompt = basePrompt;
+  const conversation = await prisma.chatConversation.findFirst({
+    where: { id: request.conversationId, userId: request.userId },
+    select: { context: true },
+  }).catch(() => null);
+  const conversationContext = parseConversationContext(conversation?.context);
+  if (conversationContext.observedEntityState) {
+    const truthDelta = await prepareWorkspaceTruthDelta({
+      userId: request.userId,
+      conversationId: request.conversationId,
+      conversationContext,
+      path: "codex",
+      db: prisma,
+    }).catch(() => null);
+    if (truthDelta?.block) prompt = `${basePrompt}\n\n${truthDelta.block}`;
+  }
   const base = process.env.VOCATRYA_DESKTOP_EXEC_URL;
   const token = process.env.VOCATRYA_DESKTOP_INTERNAL_TOKEN;
   if (!base || !token) throw unavailable();

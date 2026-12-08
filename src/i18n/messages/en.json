@@ -2966,7 +2966,8 @@
       }
     },
     "vocaName": "Voca",
-    "emptyVocaTagline": "One assistant for preparation, action, and reflection."
+    "emptyVocaTagline": "One assistant for preparation, action, and reflection.",
+    "writeDiffUserConfirmed": "Overwrites a value you previously confirmed"
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",
