@@ -416,7 +416,7 @@ export function isAIConnectionOperation(
 
 // The consolidated ACCOUNT_LOGIN error taxonomy — exact parity with
 // CONNECTION_OP_CODES in desktop/main/runtime/connection-service.js
-// (pinned by __tests__/aiConnectionConsolidation.spec.ts). Provider-
+// (pinned by __tests__/ai/aiConnectionConsolidation.spec.ts). Provider-
 // specific detail belongs in diagnostic metadata, not new codes.
 export const AI_CONNECTION_OP_ERROR_CODES = {
   RUNTIME_NOT_INSTALLED: "RUNTIME_NOT_INSTALLED",
