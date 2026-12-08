@@ -6,12 +6,12 @@ import { APP_CONSTANTS, CONTACT_ROLES } from "@/lib/constants";
 import { buildBackupZip } from "@/lib/backup/export";
 import { importBackup } from "@/lib/backup/import";
 import { listSnapshots, readSnapshot } from "@/lib/backup/snapshot";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 // Async so the helper can be pulled in with a dynamic import — `require` is
 // not defined in a Vite-transformed ESM test file.
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

@@ -10,7 +10,7 @@ import { BackupError, buildManifest } from "@/lib/backup/manifest";
 import { BACKUP_FORMAT_VERSION, BackupDataSchema } from "@/lib/backup/schema";
 import { ResumeVariantService } from "@/lib/career/resumeVariantService";
 import { projectResumeVariantText } from "@/lib/career/resumeVariantText";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 import {
   LEGACY,
   PHASE3_MIGRATION_VERSION,
@@ -25,10 +25,10 @@ import {
   resolveCareerRuntimeMode,
 } from "@/lib/career";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

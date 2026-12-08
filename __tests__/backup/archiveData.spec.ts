@@ -8,14 +8,14 @@ import { PrismaClient } from "@prisma/client";
 import type { UIMessage } from "ai";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   process.env.DATABASE_URL = url;
   return { url, dir };
 });
 
-import { seedAccount, resetDisposableDb } from "./helpers/backupTestDb";
+import { seedAccount, resetDisposableDb } from "../helpers/backupTestDb";
 import {
   archiveOwnedChatConversation,
   ChatConversationArchivedError,
@@ -114,7 +114,7 @@ async function createOpportunityWithStep() {
 
 describe("archive migration", () => {
   it("appends archivedAt and per-user indexes without touching executed migrations", () => {
-    const root = path.resolve(__dirname, "..");
+    const root = path.resolve(__dirname, "../..");
     const dir = fs
       .readdirSync(path.join(root, "prisma", "migrations"))
       .find((name) => name.endsWith("archive_data"));

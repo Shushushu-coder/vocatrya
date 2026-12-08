@@ -21,10 +21,10 @@ import { expandPatrolKeywordsLocally } from "@/lib/patrol/matcher/localDictionar
 import { compactPatrolText } from "@/lib/patrol/matcher/text";
 import { parsePatrolStringArray } from "@/lib/patrol/matcher/terms";
 import type { PatrolStructuredExecutor } from "@/lib/patrol/matcher/types";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

@@ -25,7 +25,7 @@ import {
 } from "@/lib/backup/normalize";
 import { LEGACY, TARGET } from "@/lib/legacy-migration/identities";
 
-const SCHEMA_PATH = path.resolve(__dirname, "../prisma/schema.prisma");
+const SCHEMA_PATH = path.resolve(__dirname, "../../prisma/schema.prisma");
 
 describe("Phase 4 backup contract", () => {
   it("writes formatVersion 18 and still reads v1-v17", () => {

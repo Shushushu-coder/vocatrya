@@ -58,10 +58,10 @@ import {
   TRANSCRIPT_REVISION_AUTHOR_POLICY,
 } from "@/lib/backup/ordering";
 import { BackupDataSchema } from "@/lib/backup/schema";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
@@ -506,7 +506,7 @@ describe("interview backup export", () => {
   }, 120_000);
 
   it("never wires an AI provider into the backup restore path", async () => {
-    const dir = path.resolve(__dirname, "../src/lib/backup");
+    const dir = path.resolve(__dirname, "../../src/lib/backup");
     const names = fs.readdirSync(dir).filter((n) => n.endsWith(".ts"));
     const banned = ["getModel(", "OpenRouter", "openrouter", "generateText", "streamText"];
     for (const name of names) {
@@ -763,7 +763,7 @@ describe("interview spec identity (spec v1)", () => {
 
   it("enforces Question.createdBy as user-owned Restrict (spec v1 §17)", async () => {
     const schema = fs.readFileSync(
-      path.resolve(__dirname, "../prisma/schema.prisma"),
+      path.resolve(__dirname, "../../prisma/schema.prisma"),
       "utf8",
     );
     const questionBlock = schema.slice(
@@ -779,7 +779,7 @@ describe("interview spec identity (spec v1)", () => {
     const migration = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../prisma/migrations/20260305175020_add_question_model/migration.sql",
+        "../../prisma/migrations/20260305175020_add_question_model/migration.sql",
       ),
       "utf8",
     );

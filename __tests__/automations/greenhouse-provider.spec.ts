@@ -1,5 +1,5 @@
 import { fetchBoardJobs, searchGreenhouseJobs } from "@/lib/scraper/greenhouse";
-import fixture from "./fixtures/greenhouse-anthropic.json";
+import fixture from "../fixtures/greenhouse-anthropic.json";
 
 describe("fetchBoardJobs", () => {
   afterEach(() => {

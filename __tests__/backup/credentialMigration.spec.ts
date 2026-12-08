@@ -30,13 +30,13 @@ import {
 import { resolveByokCredential } from "@/lib/ai/byok";
 import { saveApiKey, getUserApiKeys } from "@/actions/apiKey.actions";
 import { getCurrentUser } from "@/utils/user.utils";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 vi.mock("@/utils/user.utils", () => ({ getCurrentUser: vi.fn() }));
 const mockedGetCurrentUser = vi.mocked(getCurrentUser);
 
 const require = createRequire(import.meta.url);
-const { startCredentialBroker } = require("../desktop/main/credential-broker.js");
+const { startCredentialBroker } = require("../../desktop/main/credential-broker.js");
 
 const TOKEN = "credential-migration-spec-token";
 const LEGACY_SALT = "jobsync-api-key-encryption";
@@ -44,7 +44,7 @@ const ENC_KEY = "credential-migration-spec-key";
 const JOURNAL_FILE = "credential-migration-recovery.jsonl";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

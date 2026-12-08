@@ -30,10 +30,10 @@ import {
 import type { PatrolStructuredExecutor } from "@/lib/patrol/matcher/types";
 import type { PatrolPostingCandidate } from "@/lib/patrol/fetcher/types";
 import { manualFailure } from "@/lib/patrol/fetcher/types";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };
