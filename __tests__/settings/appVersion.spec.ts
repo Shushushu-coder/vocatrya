@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import packageJson from "../package.json";
+import packageJson from "../../package.json";
 import { resolveAppVersion, resolveBuildFacts } from "@/lib/appVersion";
 
 afterEach(() => {

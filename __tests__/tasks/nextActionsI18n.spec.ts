@@ -6,8 +6,8 @@
 // the two components reference.
 import fs from "node:fs";
 import path from "node:path";
-import zhMessages from "../src/i18n/messages/zh-CN.json";
-import enMessages from "../src/i18n/messages/en.json";
+import zhMessages from "../../src/i18n/messages/zh-CN.json";
+import enMessages from "../../src/i18n/messages/en.json";
 
 function flatten(
   node: Record<string, unknown>,

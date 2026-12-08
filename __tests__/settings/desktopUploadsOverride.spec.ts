@@ -63,7 +63,7 @@ describe("desktop uploads override contract", () => {
   });
 
   it("keeps backend sources free of Electron imports", () => {
-    const candidates = [path.resolve(__dirname, "../src/lib/constants.ts")];
+    const candidates = [path.resolve(__dirname, "../../src/lib/constants.ts")];
     for (const file of candidates) {
       const content = fs.readFileSync(file, "utf8");
       expect(content).not.toContain('from "electron"');

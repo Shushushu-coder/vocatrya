@@ -15,10 +15,10 @@ import { processPatrolSourceCandidates } from "@/lib/patrol/matcher/pipeline";
 import type { PatrolMatchPipelineSummary } from "@/lib/patrol/matcher/pipeline";
 import { computePatrolFingerprint } from "@/lib/patrol/matcher/fingerprint";
 import { activateFreshAbNative, AB_ROLLOUT_SCOPE_ENV, AB_RUNTIME_FEATURE_ENV } from "@/lib/career";
-import { seedAccount } from "./helpers/backupTestDb";
+import { seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir };

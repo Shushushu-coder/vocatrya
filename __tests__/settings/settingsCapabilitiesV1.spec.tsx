@@ -344,7 +344,7 @@ describe("rendered DOM evidence", () => {
   it("writes the three page fragments to the runtime evidence dir", async () => {
     const dir = path.resolve(
       __dirname,
-      "..",
+      "../..",
       ".wave1-runtime",
       "evidence",
       "set08-dom",

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import type { LanguageModel } from 'ai';
-import { seedAccount } from './helpers/backupTestDb';
+import { seedAccount } from '../helpers/backupTestDb';
 import {
   mintNativeBusinessTicket,
   resolveNativeBusinessTicket,
@@ -27,7 +27,7 @@ import { FEISHU_CAPABILITY, FEISHU_TOOL } from '@/lib/extensions/feishu/constant
 import db from '@/lib/db';
 
 const ctx = await vi.hoisted(async () => {
-  const h = await import('./helpers/backupTestDb');
+  const h = await import('../helpers/backupTestDb');
   const d = h.makeTestDbUrl();
   h.pushSchema(d.url);
   return d;

@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const c = helpers.makeTestDbUrl();
   helpers.pushSchema(c.url);
   return c;

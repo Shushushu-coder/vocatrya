@@ -22,10 +22,10 @@ import {
   PROCESS_STEP_STATUS,
   writeInstanceMigrationState,
 } from "@/lib/career";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const ctx = helpers.makeTestDbUrl();
   helpers.pushSchema(ctx.url);
   return ctx;

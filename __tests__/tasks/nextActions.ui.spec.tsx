@@ -14,7 +14,7 @@ import {
   type NextActionItem,
 } from "@/lib/career/nextActionsContract";
 import type { NextActionsData } from "@/actions/dashboard/nextActions";
-import enMessages from "../src/i18n/messages/en.json";
+import enMessages from "../../src/i18n/messages/en.json";
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),

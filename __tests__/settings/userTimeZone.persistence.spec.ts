@@ -12,11 +12,11 @@ import {
   makeTestDbUrl,
   pushSchema,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 import { parseSettingsDocument } from "@/lib/userSettings/patch";
 
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const { url, dir } = helpers.makeTestDbUrl();
   helpers.pushSchema(url);
   return { url, dir, client: null as PrismaClient | null, userId: "" };

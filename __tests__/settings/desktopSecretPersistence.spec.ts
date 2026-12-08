@@ -40,8 +40,8 @@ type DesktopLocalDataModule = {
   ensureDesktopLayout: <T>(layout: T) => T;
 };
 
-const secrets = require("../desktop/main/secrets.js") as DesktopSecretsModule;
-const localData = require("../desktop/main/local-data.js") as DesktopLocalDataModule;
+const secrets = require("../../desktop/main/secrets.js") as DesktopSecretsModule;
+const localData = require("../../desktop/main/local-data.js") as DesktopLocalDataModule;
 
 function createFakeSafeStorage() {
   return {
