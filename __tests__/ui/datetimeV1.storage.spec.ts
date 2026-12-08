@@ -12,7 +12,7 @@ import {
   makeTestDbUrl,
   pushSchema,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
 const ctx = makeTestDbUrl();
 const prisma = new PrismaClient({ datasources: { db: { url: ctx.url } } });

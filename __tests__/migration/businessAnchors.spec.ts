@@ -7,8 +7,8 @@ import { PrismaClient } from "@prisma/client";
 import { resolveVerifiedBusinessAnchors } from "@/lib/agent/businessAnchors.server";
 import type { AgentConversationContextV1 } from "@/lib/agent/conversationContext";
 import { FRESH_NATIVE_KEY } from "@/lib/career/identities";
-import { makeAbTestDbUrl, migrateDeploy, preparePrismaProject } from "./helpers/abSchemaTestDb";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { makeAbTestDbUrl, migrateDeploy, preparePrismaProject } from "../helpers/abSchemaTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const ctx = makeAbTestDbUrl();
 const db = new PrismaClient({ datasourceUrl: ctx.url });

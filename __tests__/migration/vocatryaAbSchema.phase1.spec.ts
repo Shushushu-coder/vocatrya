@@ -8,7 +8,7 @@ import {
   migrateDeploy,
   preparePrismaProject,
   preparePrismaProjectThrough,
-} from "./helpers/abSchemaTestDb";
+} from "../helpers/abSchemaTestDb";
 
 // Last migration before the A+B foundation; the "legacy" database state.
 const LEGACY_CUTOFF_MIGRATION = "contact_default_role";

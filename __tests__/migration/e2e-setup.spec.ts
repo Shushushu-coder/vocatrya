@@ -6,11 +6,11 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONTACT_ROLES, JOB_SOURCES, JOB_STATUSES } from "../src/lib/constants";
-import { setupTestUser } from "../e2e/support/setupTestUser";
-import { E2E_TEST_USER } from "../e2e/support/testUser";
-import { resolveE2EDatabase } from "../e2e/support/database";
-import { AiProvider, OllamaModel } from "../src/models/ai.model";
+import { CONTACT_ROLES, JOB_SOURCES, JOB_STATUSES } from "../../src/lib/constants";
+import { setupTestUser } from "../../e2e/support/setupTestUser";
+import { E2E_TEST_USER } from "../../e2e/support/testUser";
+import { resolveE2EDatabase } from "../../e2e/support/database";
+import { AiProvider, OllamaModel } from "../../src/models/ai.model";
 
 describe("E2E test user setup (disposable migrated SQLite)", () => {
   let directory: string;

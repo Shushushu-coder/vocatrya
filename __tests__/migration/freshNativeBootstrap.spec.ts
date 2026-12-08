@@ -22,9 +22,9 @@ import {
   makeTestDbUrl,
   resetDisposableDb,
   seedAccount,
-} from "./helpers/backupTestDb";
+} from "../helpers/backupTestDb";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 const DISABLED_ENV = {
   NODE_ENV: "test",
   VOCATRYA_AB_RUNTIME_ENABLED: "",

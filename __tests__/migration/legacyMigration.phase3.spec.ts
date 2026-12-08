@@ -4,7 +4,7 @@ import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { JOB_STATUSES } from "@/lib/constants";
 import { SectionType } from "@/models/profile.model";
-import { makeTestDbUrl, pushSchema, seedAccount } from "./helpers/backupTestDb";
+import { makeTestDbUrl, pushSchema, seedAccount } from "../helpers/backupTestDb";
 import {
   executeLegacyMigrationCommand,
   parseLegacyMigrationArgs,
@@ -22,7 +22,7 @@ import { runLegacyMigration } from "@/lib/legacy-migration/migrator";
 import { classifyWritableTarget } from "@/lib/legacy-migration/safety";
 import { JOB_RESUME_ID_CLASSIFICATION } from "@/lib/legacy-migration/phase2Auditor";
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 const ENCRYPTION_SRC = path.resolve(REPO_ROOT, "src/lib/encryption.ts");
 
 type SeedIds = {

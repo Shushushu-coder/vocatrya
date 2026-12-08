@@ -20,7 +20,7 @@ import {
 
 const AUDITOR_SRC = path.resolve(
   __dirname,
-  "../src/lib/legacy-migration/phase2Auditor.ts",
+  "../../src/lib/legacy-migration/phase2Auditor.ts",
 );
 
 function makeDisposableDb(): { dir: string; dbPath: string } {
@@ -307,7 +307,7 @@ describe("Phase 2 dry-run auditor", () => {
     db.close();
 
     const report = runPhase2DryRun({
-      repoRoot: path.resolve(__dirname, ".."),
+      repoRoot: path.resolve(__dirname, "../.."),
       disposableDbPath: dbPath,
       git: {
         branch: "test",

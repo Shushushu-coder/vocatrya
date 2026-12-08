@@ -19,13 +19,13 @@ import {
   TARGET,
 } from "@/lib/legacy-migration/identities";
 import { JOB_SOURCES } from "@/lib/constants";
-import { resetDisposableDb, seedAccount } from "./helpers/backupTestDb";
+import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 // The dictionary actions import the prisma singleton before module body env
 // assignment. Bind the disposable database explicitly so a worktree needs no
 // production .env.
 const ctx = await vi.hoisted(async () => {
-  const helpers = await import("./helpers/backupTestDb");
+  const helpers = await import("../helpers/backupTestDb");
   const ctx = helpers.makeTestDbUrl();
   helpers.pushSchema(ctx.url);
   return ctx;
