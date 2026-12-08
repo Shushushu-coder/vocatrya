@@ -132,6 +132,27 @@ function parseMaterialAgentRole(materialJson: string | null | undefined): AgentR
  *   `material.agentRole`, falling back to `conversation.activeRole` for
  *   pre-existing unified proposals created before role stamping.
  */
+export function resolveProposalApprovalSurface(
+  conversation: {
+    chatMode?: string | null;
+    agentRole: string | null;
+    activeRole?: string | null;
+  },
+  materialJson?: string | null,
+): { agentRole: AgentRole | null; voca: boolean } {
+  if (conversation.chatMode !== "UNIFIED") {
+    return { agentRole: normalizeAgentRole(conversation.agentRole), voca: false };
+  }
+  const stampedRole =
+    parseMaterialAgentRole(materialJson) ??
+    normalizeAgentRole(conversation.activeRole);
+  // VOCA-S3 unified conversations use global Voca (agentRole=null, activeRole=null)
+  // unless a historical unified proposal/conversation carries an explicit named role.
+  return stampedRole
+    ? { agentRole: stampedRole, voca: false }
+    : { agentRole: null, voca: true };
+}
+
 export function resolveProposalApprovalRole(
   conversation: {
     chatMode?: string | null;
@@ -140,13 +161,7 @@ export function resolveProposalApprovalRole(
   },
   materialJson?: string | null,
 ): AgentRole | null {
-  if (conversation.chatMode !== "UNIFIED") {
-    return normalizeAgentRole(conversation.agentRole);
-  }
-  return (
-    parseMaterialAgentRole(materialJson) ??
-    normalizeAgentRole(conversation.activeRole)
-  );
+  return resolveProposalApprovalSurface(conversation, materialJson).agentRole;
 }
 
 // ---------------------------------------------------------------------------
@@ -608,9 +623,10 @@ export async function decideOperationProposalInTx(
     // against the proposal's stamped role (or activeRole fallback).
     const isLocal = isLocalProposalWriteTool(row.toolName);
     const provider = isLocal ? null : detachedProviderOf(row.toolName);
-    const effectiveRole = resolveProposalApprovalRole(conversation, row.materialJson);
+    const approvalSurface = resolveProposalApprovalSurface(conversation, row.materialJson);
     const effective = effectiveAgentToolNames({
-      agentRole: effectiveRole,
+      agentRole: approvalSurface.agentRole,
+      voca: approvalSurface.voca,
       ...(provider === "feishu"
         ? { feishuTools: [row.toolName] }
         : provider === "notion"

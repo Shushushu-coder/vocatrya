@@ -3,6 +3,14 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import { McpAddJobInputShape } from "@/models/mcp.schema";
 import { parseDateOnly } from "@/lib/datetime/dateOnly";
 
+// Keep agent.schema.ts dependency-light (imported across client/server/tools);
+// declarativeSkills.spec.ts locks these literals to registry.ts.
+const newUserMessageMetadata = z.object({
+  vocatryaActiveSkill: z.object({
+    skillId: z.enum(["career-advisor", "action-pilot", "interview-coach"]).nullable(),
+  }).strict().optional(),
+}).strict();
+
 const chatRequestBase = {
   conversationId: z.string().min(1),
   expectedRevision: z.number().int().nonnegative(),
@@ -37,6 +45,7 @@ const newUserMessage = z.object({
       dataUrl: z.string().optional(),
     }).strict() }).strict(),
   ])),
+  metadata: newUserMessageMetadata.optional(),
 }).strict();
 const wireMediaAttachment = z.object({
   type: z.enum(["image", "audio", "video"]),

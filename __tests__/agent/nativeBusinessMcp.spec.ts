@@ -1593,6 +1593,111 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
       code: 'DISPATCH_OUTCOME_UNKNOWN',
     });
   });
+
+  it('Path 2 (VOCA-S3 D-ABT-001): approves and executes questions_write on UNIFIED global Voca (agentRole=null, activeRole=null) while keeping legacy NULL and historical insight stamped proposals forbidden', async () => {
+    const expires = new Date(Date.now() + 60_000);
+    const unifiedConvo = await db.chatConversation.create({
+      data: {
+        userId,
+        chatMode: 'UNIFIED',
+        agentRole: null,
+        activeRole: null,
+        messages: '[]',
+        activeRequestId: 'req-voca-q-1',
+        activeRequestExpiresAt: expires,
+      },
+    });
+    const vocaTicket = mintNativeBusinessTicket({
+      userId,
+      conversationId: unifiedConvo.id,
+      requestId: 'req-voca-q-1',
+      turnKey: 'turn-voca-q-1',
+      permissionMode: 'ask',
+      agentRole: null,
+      voca: true,
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: vocaTicket,
+      name: 'questions_write',
+      args: {
+        action: 'create',
+        items: [{ question: '解释一下 Go 的 GMP 调度模型？', tags: ['Go'] }],
+      },
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const payload = JSON.parse(res.ok ? res.content[0].text : '{}') as { proposalId: string; status: string };
+    expect(payload.status).toBe('approval_required');
+
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: payload.proposalId,
+      decision: 'approve',
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+    const settled = await getOperationProposal(db, { userId, proposalId: payload.proposalId });
+    expect(settled?.derived).toBe('succeeded');
+    expect(settled?.outcomeStatus).toBe('SUCCEEDED');
+    const saved = await db.question.findFirst({
+      where: { createdBy: userId, question: '解释一下 Go 的 GMP 调度模型？' },
+    });
+    expect(saved).not.toBeNull();
+
+    // Legacy non-unified NULL conversation must still fail closed with PROPOSAL_TOOL_FORBIDDEN.
+    const legacyNullConvo = await db.chatConversation.create({
+      data: {
+        userId,
+        chatMode: 'LEGACY_ROLE_BOUND',
+        agentRole: null,
+        activeRole: null,
+        messages: '[]',
+        activeRequestId: 'req-legacy-null-1',
+        activeRequestExpiresAt: expires,
+      },
+    });
+    const legacyProposal = await db.agentOperationProposal.create({
+      data: {
+        userId,
+        conversationId: legacyNullConvo.id,
+        turnKey: 'turn-legacy-null-1',
+        toolCallId: 'call-legacy-null-1',
+        approvalId: 'appr-legacy-null-1',
+        toolName: 'questions_write',
+        inputJson: JSON.stringify({ action: 'create', items: [{ question: 'Legacy null forbidden?' }] }),
+        inputHash: 'hash-legacy-null-1',
+        materialJson: JSON.stringify({}),
+        status: 'PROPOSED',
+        expiresAt: expires,
+      },
+    });
+    await expect(
+      decideOperationProposal(db, { userId, proposalId: legacyProposal.id, decision: 'approve' }),
+    ).rejects.toMatchObject({ code: 'PROPOSAL_TOOL_FORBIDDEN' });
+
+    // Historical UNIFIED proposal explicitly stamped with insight role must remain forbidden.
+    const insightProposal = await db.agentOperationProposal.create({
+      data: {
+        userId,
+        conversationId: unifiedConvo.id,
+        turnKey: 'turn-unified-insight-1',
+        toolCallId: 'call-unified-insight-1',
+        approvalId: 'appr-unified-insight-1',
+        toolName: 'questions_write',
+        inputJson: JSON.stringify({ action: 'create', items: [{ question: 'Insight stamped forbidden?' }] }),
+        inputHash: 'hash-unified-insight-1',
+        materialJson: JSON.stringify({ agentRole: 'insight' }),
+        status: 'PROPOSED',
+        expiresAt: expires,
+      },
+    });
+    await expect(
+      decideOperationProposal(db, { userId, proposalId: insightProposal.id, decision: 'approve' }),
+    ).rejects.toMatchObject({ code: 'PROPOSAL_TOOL_FORBIDDEN' });
+  });
 });
 
 describe('internal MCP route', () => {

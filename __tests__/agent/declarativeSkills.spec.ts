@@ -21,6 +21,7 @@ import {
   buildCareerDialogueSummaryPrompt,
   projectConversationSummaryInput,
 } from "@/lib/agent/conversationSummaryPrompt";
+import { AgentChatRequestSchema } from "@/models/agent.schema";
 
 function userMessage(text: string, metadata?: Record<string, unknown>): UIMessage {
   return {
@@ -203,5 +204,73 @@ describe("summary compaction projection", () => {
     ];
     expect(projectConversationSummaryInput(messages)).toContain("Active inline skill: none (cleared by the user).");
     expect(activeSkillActivationFromMessages(messages)).toEqual({ skillId: null });
+  });
+});
+
+describe("AgentChatRequestSchema active-skill metadata wire contract", () => {
+  const baseRequest = {
+    conversationId: "conv-1",
+    expectedRevision: 0,
+    requestId: "req-1",
+    operation: "send" as const,
+  };
+
+  it("accepts send requests carrying valid vocatryaActiveSkill mount or clear metadata", () => {
+    for (const skill of DECLARATIVE_SKILLS) {
+      const mounted = AgentChatRequestSchema.safeParse({
+        ...baseRequest,
+        newMessage: {
+          id: `u-${skill.id}`,
+          role: "user",
+          parts: [{ type: "text", text: "帮我看一下这份简历" }],
+          metadata: {
+            [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: skill.id },
+          },
+        },
+      });
+      expect(mounted.success, skill.id).toBe(true);
+    }
+
+    const cleared = AgentChatRequestSchema.safeParse({
+      ...baseRequest,
+      newMessage: {
+        id: "u-2",
+        role: "user",
+        parts: [{ type: "text", text: "普通对话" }],
+        metadata: {
+          [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: null },
+        },
+      },
+    });
+    expect(cleared.success).toBe(true);
+  });
+
+  it("rejects unknown skill IDs and arbitrary extra metadata keys fail-closed", () => {
+    const unknownSkill = AgentChatRequestSchema.safeParse({
+      ...baseRequest,
+      newMessage: {
+        id: "u-3",
+        role: "user",
+        parts: [{ type: "text", text: "hi" }],
+        metadata: {
+          [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: "resumeEvidence" },
+        },
+      },
+    });
+    expect(unknownSkill.success).toBe(false);
+
+    const extraKey = AgentChatRequestSchema.safeParse({
+      ...baseRequest,
+      newMessage: {
+        id: "u-4",
+        role: "user",
+        parts: [{ type: "text", text: "hi" }],
+        metadata: {
+          [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: "action-pilot" },
+          unexpected: true,
+        },
+      },
+    });
+    expect(extraKey.success).toBe(false);
   });
 });

@@ -455,6 +455,55 @@ describe("patrol render service", () => {
       expect(isBlockedAddress(address), address).toBe(false);
     }
   });
+
+  it("uses webContents.setWebRTCIPHandlingPolicy and succeeds when session lacks it (Electron 44)", async () => {
+    const webContentsWebRtc = vi.fn();
+    class Electron44Window extends EventEmitter {
+      constructor(options) {
+        super();
+        this.options = options;
+        this.destroyed = false;
+        this.url = "";
+        const webRequest = createWebRequest();
+        this.session = {
+          webRequest,
+          setProxy: vi.fn(() => Promise.resolve()),
+          setPermissionRequestHandler: vi.fn(),
+          setPermissionCheckHandler: vi.fn(),
+          clearCache: vi.fn(() => Promise.resolve()),
+          clearStorageData: vi.fn(() => Promise.resolve()),
+        };
+        this.webContents = Object.assign(new EventEmitter(), {
+          session: this.session,
+          setWebRTCIPHandlingPolicy: webContentsWebRtc,
+          setWindowOpenHandler: vi.fn(),
+          stop: vi.fn(),
+          getURL: vi.fn(() => this.url),
+          executeJavaScript: vi.fn(async (script) => {
+            if (script.includes("MutationObserver")) return { stable: true, elapsedMs: 0 };
+            return extraction({ finalUrl: this.url });
+          }),
+        });
+        this.loadURL = vi.fn(async (url) => {
+          this.url = url;
+        });
+        this.destroy = vi.fn(() => {
+          this.destroyed = true;
+        });
+      }
+      isDestroyed() { return this.destroyed; }
+    }
+
+    const service = createPatrolRenderService({
+      BrowserWindow: Electron44Window,
+      resolveHost: publicResolver(),
+      timeoutMs: 1_000,
+    });
+    const result = await service.extract(ENTRY_URL);
+    expect(result.ok).toBe(true);
+    expect(result.code).toBe(CODES.OK);
+    expect(webContentsWebRtc).toHaveBeenCalledWith("disable_non_proxied_udp");
+  });
 });
 
 describe("patrol render transport", () => {

@@ -517,13 +517,17 @@ function installNetworkGuards(contents, session, validateUrl, state) {
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
 }
 
-async function prepareSession(session) {
-  if (!session || typeof session.setProxy !== "function" || typeof session.setWebRTCIPHandlingPolicy !== "function") {
+async function prepareSession(session, contents) {
+  if (!session || typeof session.setProxy !== "function") {
     throw new PatrolRenderError(CODES.RENDER_UNAVAILABLE);
   }
   try {
     await session.setProxy({ mode: "direct" });
-    session.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    if (contents && typeof contents.setWebRTCIPHandlingPolicy === "function") {
+      contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    } else if (typeof session.setWebRTCIPHandlingPolicy === "function") {
+      session.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    }
   } catch {
     throw new PatrolRenderError(CODES.RENDER_UNAVAILABLE);
   }
@@ -583,7 +587,7 @@ async function performRender(rawUrl, state, deps) {
   if (!contents || !contents.session) throw new PatrolRenderError(CODES.RENDER_UNAVAILABLE);
   const session = contents.session;
   state.session = session;
-  await prepareSession(session);
+  await prepareSession(session, contents);
   installNavigationGuards(contents, state);
   installNetworkGuards(contents, session, validateUrl, state);
   const updateFinalUrl = (_event, url) => {

@@ -60,7 +60,7 @@ import {
   type LocalProposalWriteToolName,
 } from "@/lib/agent/localProposalWrite";
 import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
-import { resolveProposalApprovalRole } from "@/lib/agent/operationProposal";
+import { resolveProposalApprovalSurface } from "@/lib/agent/operationProposal";
 import {
   mergeUserEditedFields,
   readUserEditedFields,
@@ -580,11 +580,14 @@ async function executeLocalAgentWriteTask(
     });
     return;
   }
-  const effectiveRole = resolveProposalApprovalRole(
+  const approvalSurface = resolveProposalApprovalSurface(
     conversation,
     proposal.materialJson,
   );
-  const effective = effectiveAgentToolNames({ agentRole: effectiveRole });
+  const effective = effectiveAgentToolNames({
+    agentRole: approvalSurface.agentRole,
+    voca: approvalSurface.voca,
+  });
   if (!effective.includes(toolName)) {
     await settle({
       outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
@@ -1227,12 +1230,13 @@ export async function executeAgentWriteTask(
     });
     return;
   }
-  const effectiveRole = resolveProposalApprovalRole(
+  const approvalSurface = resolveProposalApprovalSurface(
     conversation,
     proposal.materialJson,
   );
   const effective = effectiveAgentToolNames({
-    agentRole: effectiveRole,
+    agentRole: approvalSurface.agentRole,
+    voca: approvalSurface.voca,
     ...(spec.provider === "feishu"
       ? { feishuTools: [spec.toolName] }
       : { notionTools: [spec.toolName] }),
