@@ -5,6 +5,12 @@ import type { UIMessage } from "ai";
 import prisma from "@/lib/db";
 import { isAgentFilePart, isAgentPastePart } from "@/models/agent.model";
 import { extractUrls, normalizeUrlKey } from "./webpage/urlScope";
+import {
+  normalizeObservedEntityState,
+  observedValuesEqual,
+  type AgentConversationContextV1,
+} from "./conversationContext";
+import type { AgentWriteCasConflict, AgentWriteDiffPreview } from "./writeDiffs";
 
 export const GROUNDED_WRITE_TOOLS = [
   "add_job",
@@ -511,6 +517,98 @@ export async function beforeWriteVerify(input: {
     }
   }
   return { ok: true, input: stripped, evidence: acceptedEvidence, derivedEvidence, groundedFields };
+}
+
+const CAS_EXEMPT_LONG_TEXT_FIELDS = new Set([
+  "jobDescription",
+  "notes",
+  "reflectionText",
+  "prepPoints",
+  "reflectionItems",
+]);
+
+function emptyDatabaseValue(value: unknown): boolean {
+  return value === null || value === undefined || value === "";
+}
+
+function snapshotText(value: unknown): string {
+  const raw = typeof value === "string" ? value : JSON.stringify(value);
+  const textValue = raw === undefined ? "null" : raw;
+  return textValue.length > 240 ? `${textValue.slice(0, 237)}…` : textValue;
+}
+
+/** AWG-S3 deterministic read-set CAS. `preview.fieldDiffs[].before` is the
+ * authoritative database value sampled by the diff preview; compare it with the
+ * session watermark before any approval card or executor is allowed to proceed. */
+export function applyObservedEntityCas(input: {
+  entityKey: string | null | undefined;
+  preview: AgentWriteDiffPreview;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
+}): AgentWriteDiffPreview {
+  const preview = input.preview;
+  if (!input.entityKey || preview.noChanges || preview.fieldDiffs.length === 0) return preview;
+  const state = normalizeObservedEntityState(input.observedEntityState);
+  const observedEntity = state?.observedFields[input.entityKey];
+  const conflicts: string[] = [];
+  const latestSnapshot: AgentWriteCasConflict["latestSnapshot"] = {};
+  const fieldDiffs = preview.fieldDiffs.map((diffRow) => {
+    if (diffRow.field.includes(".") || CAS_EXEMPT_LONG_TEXT_FIELDS.has(diffRow.field)) return diffRow;
+    const observed = observedEntity?.[diffRow.field];
+    if (!observed) {
+      if (!emptyDatabaseValue(diffRow.before)) {
+        conflicts.push(diffRow.field);
+        latestSnapshot[diffRow.field] = { value: diffRow.before };
+      }
+      return diffRow;
+    }
+    if (!observedValuesEqual(observed.value, diffRow.before)) {
+      conflicts.push(diffRow.field);
+      latestSnapshot[diffRow.field] = {
+        value: diffRow.before,
+        authority: observed.authority,
+        observedAt: observed.observedAt,
+      };
+      return diffRow;
+    }
+    return observed.authority === "USER_CONFIRMED"
+      ? { ...diffRow, wasUserConfirmed: true }
+      : diffRow;
+  });
+
+  if (conflicts.length === 0) {
+    return { ...preview, fieldDiffs };
+  }
+  const uniqueFields = [...new Set(conflicts)];
+  const details = uniqueFields.map((field) => {
+    const current = latestSnapshot[field]?.value;
+    const prior = observedEntity?.[field]?.value;
+    return `'${field}' database=${snapshotText(current)} lastObserved=${snapshotText(prior)}`;
+  }).join("; ");
+  const validationError = `Stale write blocked for ${input.entityKey}: ${details}. The database no longer matches this session's last observed value. Read the current entity or use the returned authoritative snapshot, then retry only if the user still wants the change.`;
+  return {
+    ...preview,
+    fieldDiffs,
+    casConflict: {
+      entityKey: input.entityKey,
+      fields: uniqueFields,
+      latestSnapshot,
+      validationError,
+    },
+  };
+}
+
+export function writeCasConflictPayload(
+  toolName: string,
+  input: unknown,
+  conflict: AgentWriteCasConflict,
+): Record<string, unknown> {
+  return {
+    ...writeGroundingValidationPayload(toolName, input, conflict.validationError),
+    staleWrite: true,
+    entityKey: conflict.entityKey,
+    conflictFields: conflict.fields,
+    latestSnapshot: conflict.latestSnapshot,
+  };
 }
 
 export function hasDerivedGroundedEvidence(result: BeforeWriteVerifyResult | undefined): boolean {

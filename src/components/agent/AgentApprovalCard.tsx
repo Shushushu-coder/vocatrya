@@ -68,6 +68,11 @@ export function AgentWriteFieldDiffList({ diffs }: { diffs: AgentWriteFieldDiff[
           <div key={row.field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
             <span className="break-words font-medium">{row.field}</span>
             <span className="min-w-0 break-words">
+              {row.wasUserConfirmed ? (
+                <Badge variant="destructive" className="mr-1 align-middle text-[10px]" data-testid="agent-user-confirmed-conflict">
+                  {t("agent.writeDiffUserConfirmed")}
+                </Badge>
+              ) : null}
               <span className="text-red-600 line-through decoration-red-600/60 dark:text-red-400">
                 {diffValueText(row.before, emptyLabel)}
               </span>

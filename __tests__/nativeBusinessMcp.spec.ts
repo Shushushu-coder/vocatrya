@@ -21,6 +21,7 @@ import {
 } from '@/lib/agent/operationProposal';
 import { finishConversationRequest, type ConversationRequest } from '@/lib/agent/conversationRequest';
 import { parseConversationContext } from '@/lib/agent/conversationContext';
+import { previewTaskWrite } from '@/lib/agent/writeDiffPreview.server';
 import { harnessRunnerTick } from '@/lib/harness/runner';
 import { NOTION_TOOL, NOTION_REMOTE } from '@/lib/extensions/notion/constants';
 import { FEISHU_CAPABILITY, FEISHU_TOOL } from '@/lib/extensions/feishu/constants';
@@ -316,11 +317,22 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       userId,
       conversationId: conversation.id,
       requestId,
-      allowedTools: ['task_write'],
-      unlockableTools: ['task_write'],
+      allowedTools: ['task_write', 'list_tasks'],
+      unlockableTools: ['task_write', 'list_tasks'],
       unlockedToolGroups: ['workspace_admin'],
       agentRole: 'pilot',
     });
+
+    // AWG-S3: updates of a non-empty existing row are legal after the bridge
+    // has actually read that row in this session; a never-observed blind write
+    // is intentionally CAS-blocked instead of producing an approval card.
+    const read = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'list_tasks',
+      args: { query: task.title },
+      db: db as never,
+    });
+    expect(read.ok).toBe(true);
 
     const changed = await executeNativeBusinessToolCall({
       record: ticket,
@@ -382,6 +394,33 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
         title: { proposed: 'Native changed title', committed: 'User corrected title' },
       },
     });
+
+    // AWG-S3 durable settlement: the committed edited value refreshes the
+    // per-session watermark as USER_CONFIRMED in the same durable lifecycle,
+    // and a later overwrite is not hard-blocked but is explicitly marked as
+    // overwriting a user-confirmed value for the approval card/conflict badge.
+    const persistedContext = parseConversationContext(
+      (await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } })).context,
+    );
+    expect(persistedContext.observedEntityState?.observedFields[`task:${task.id}`]?.title).toMatchObject({
+      value: 'User corrected title',
+      authority: 'USER_CONFIRMED',
+    });
+    expect(persistedContext.observedEntityState?.truthDelta?.[`task:${task.id}`]).toMatchObject({
+      entity: 'task',
+      entityId: task.id,
+      source: 'approval_edit',
+    });
+    const overwritePreview = await previewTaskWrite({
+      userId,
+      rawInput: { action: 'update', taskId: task.id, title: 'Model overwrite after approval' },
+      db: db as never,
+      observedEntityState: persistedContext.observedEntityState,
+    });
+    expect(overwritePreview.casConflict).toBeUndefined();
+    expect(overwritePreview.fieldDiffs).toEqual([
+      expect.objectContaining({ field: 'title', before: 'User corrected title', after: 'Model overwrite after approval', wasUserConfirmed: true }),
+    ]);
   });
 
   it('load_tool_group monotonically persists unlocks, appends only ceiling tools, and restores them on a later ticket', async () => {

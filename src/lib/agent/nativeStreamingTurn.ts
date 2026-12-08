@@ -42,6 +42,7 @@ import {
   applyAnthropicCacheBreakpoints,
   buildNativeModelMessages,
   buildNativeSystemPrompt,
+  prepareWorkspaceTruthDelta,
   isAnthropicRoutedModel,
   sortToolsDeterministically,
 } from "./nativeContextBuilder";
@@ -297,6 +298,7 @@ export async function runNativeStreamingTurn(
             fileTexts: input.fileTexts,
             pageContext: input.pageContext,
             messages,
+            conversationContext: input.conversationContext,
             model: resolvedModel,
             provider: resolvedProvider,
             modelName,
@@ -365,11 +367,24 @@ export async function runNativeStreamingTurn(
         ? lastPagePointerByConversation.get(conversationId) ?? null
         : null;
 
+  const workspaceTruthDelta = conversationId && input.conversationContext
+    ? await prepareWorkspaceTruthDelta({
+        userId,
+        conversationId,
+        conversationContext: input.conversationContext,
+        path: "api",
+      })
+    : {};
+  if (workspaceTruthDelta.context && input.conversationContext) {
+    input.conversationContext.observedEntityState = workspaceTruthDelta.context.observedEntityState;
+  }
+
   const built = await buildNativeModelMessages({
     systemPrompt: system,
     messages,
     pageContext: input.pageContext,
-    conversationContext: input.conversationContext,
+    conversationContext: workspaceTruthDelta.context ?? input.conversationContext,
+    workspaceTruthDeltaBlock: workspaceTruthDelta.block,
     previousPagePointerKey,
     pastedText: input.pastedText,
     fileTexts: input.fileTexts,

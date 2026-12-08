@@ -67,7 +67,7 @@ export type AgentOperationProposalDTO = {
   /** Field-level user correction receipt (`proposed` vs committed). */
   userEditedFields?: Record<string, { proposed?: unknown; committed: unknown }>;
   /** Pre-approval authoritative old→new field diff for update-type writes. */
-  fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
+  fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean; wasUserConfirmed?: boolean }[];
   /** Display-only original evidence for fields whose values required semantic conversion. */
   derivedEvidence?: Record<string, string>;
   target?: string;

@@ -46,7 +46,8 @@ import {
   previewUpdateApplicationProfileWrite,
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
-import { stripFieldEvidence } from "../beforeWriteVerify";
+import { stripFieldEvidence, writeCasConflictPayload } from "../beforeWriteVerify";
+import type { AgentConversationContextV1 } from "../conversationContext";
 
 type RawInput = Record<string, unknown>;
 type WriteExecutor = (args: { userId: string; rawInput: RawInput; pageJobId?: string | null; db?: AgentBusinessDb }) => Promise<unknown>;
@@ -61,6 +62,7 @@ function writeTool<Schema extends z.ZodType>(args: {
   userId: string;
   pageJobId?: string | null;
   request?: ConversationRequest;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
   execute: WriteExecutor;
 }) {
   return tool({
@@ -69,22 +71,25 @@ function writeTool<Schema extends z.ZodType>(args: {
     needsApproval: async (raw, approval) => {
       const input = (raw ?? {}) as RawInput;
       const preview = args.name === "task_write"
-        ? await previewTaskWrite({ userId: args.userId, rawInput: input })
+        ? await previewTaskWrite({ userId: args.userId, rawInput: input, observedEntityState: args.observedEntityState })
         : args.name === "update_application_profile"
-          ? await previewUpdateApplicationProfileWrite({ userId: args.userId, rawInput: input })
+          ? await previewUpdateApplicationProfileWrite({ userId: args.userId, rawInput: input, observedEntityState: args.observedEntityState })
           : null;
       if (!preview) return true;
       rememberWriteDiffPreview(approval.toolCallId, input, preview);
-      return !preview.noChanges;
+      return !preview.noChanges && !preview.casConflict;
     },
     execute: async (raw, { toolCallId }) => {
       const input = (raw ?? {}) as RawInput;
       const cached = consumeWriteDiffPreview(toolCallId, input);
       const writePreview = cached ?? (args.name === "task_write"
-        ? await previewTaskWrite({ userId: args.userId, rawInput: input })
+        ? await previewTaskWrite({ userId: args.userId, rawInput: input, observedEntityState: args.observedEntityState })
         : args.name === "update_application_profile"
-          ? await previewUpdateApplicationProfileWrite({ userId: args.userId, rawInput: input })
+          ? await previewUpdateApplicationProfileWrite({ userId: args.userId, rawInput: input, observedEntityState: args.observedEntityState })
           : null);
+      if (writePreview?.casConflict) {
+        return writeCasConflictPayload(args.name, input, writePreview.casConflict);
+      }
       if (writePreview?.noChanges) {
         return {
           status: "ok",
@@ -124,9 +129,10 @@ export function buildP1P2AgentTools(ctx: {
   userId: string;
   pageJobId?: string | null;
   request?: ConversationRequest;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
 }): ToolSet {
   const write = <Schema extends z.ZodType>(name: keyof typeof AGENT_TOOL_DESCRIPTIONS & string, inputSchema: Schema, execute: WriteExecutor) =>
-    writeTool({ name, inputSchema, userId: ctx.userId, pageJobId: ctx.pageJobId, request: ctx.request, execute });
+    writeTool({ name, inputSchema, userId: ctx.userId, pageJobId: ctx.pageJobId, request: ctx.request, observedEntityState: ctx.observedEntityState, execute });
   return {
     list_tasks: readTool(AGENT_TOOL_DESCRIPTIONS.list_tasks, AgentListTasksSchema, raw => listTasksForAgent(ctx.userId, raw as RawInput)),
     task_write: write("task_write", AgentTaskWriteSchema, executeTaskWrite),

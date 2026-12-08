@@ -67,6 +67,13 @@ import {
   type AgentUserEditedFields,
 } from "@/lib/agent/approvalEdits";
 import {
+  contextWithObservedCaptures,
+  contextWithWorkspaceTruthDelta,
+  observedEntityCapturesFromToolOutput,
+  parseConversationContext,
+  serializeConversationContext,
+} from "@/lib/agent/conversationContext";
+import {
   AGENT_PROPOSAL_OUTCOME,
   AGENT_PROPOSAL_REASON,
   AGENT_PROPOSAL_STATUS,
@@ -104,7 +111,69 @@ type SettleInput = {
   failureCode?: string | null;
   failureDetail?: string | null;
   eventType?: string;
+  /** Local-write receipt metadata used only for the AWG-S3 session watermark. */
+  receiptToolName?: string;
+  receiptInput?: unknown;
+  conversationId?: string | null;
+  userId?: string;
 };
+
+function objectRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+/** Persist the settled local write's final field values in the same harness
+ * transaction as the proposal outcome. User-edited fields keep USER_CONFIRMED
+ * authority and emit the one-shot cross-path truth delta. */
+async function persistLocalWriteObservations(
+  tx: Prisma.TransactionClient,
+  input: SettleInput,
+): Promise<void> {
+  if (!input.receiptToolName || !input.conversationId || !input.userId) return;
+  const captures = observedEntityCapturesFromToolOutput(
+    input.receiptToolName,
+    input.receiptInput,
+    input.outcome,
+  );
+  if (captures.length === 0) return;
+  const row = await tx.chatConversation.findFirst({
+    where: { id: input.conversationId, userId: input.userId },
+    select: { context: true },
+  });
+  if (!row) return;
+  let context = contextWithObservedCaptures(
+    parseConversationContext(row.context),
+    captures,
+    "OBSERVED",
+  );
+  const output = objectRecord(input.outcome);
+  const userEditedFields = objectRecord(output?.userEditedFields);
+  if (userEditedFields && Object.keys(userEditedFields).length > 0 && Array.isArray(output?.fieldDiffs)) {
+    for (const capture of captures) {
+      const updatedFields: Record<string, { before: unknown; after: unknown }> = {};
+      for (const diffRow of output.fieldDiffs as unknown[]) {
+        const row = objectRecord(diffRow);
+        if (!row || typeof row.field !== "string" || row.field.includes(".") || !("after" in row)) continue;
+        updatedFields[row.field] = { before: row.before, after: row.after };
+      }
+      if (Object.keys(updatedFields).length === 0) continue;
+      context = contextWithWorkspaceTruthDelta({
+        context,
+        entityKey: capture.entityKey,
+        source: "approval_edit",
+        updatedFields,
+      });
+    }
+  }
+  const serialized = serializeConversationContext(context);
+  if (serialized === (row.context ?? "")) return;
+  await tx.chatConversation.updateMany({
+    where: { id: input.conversationId, userId: input.userId, context: row.context },
+    data: { context: serialized },
+  });
+}
 
 async function settleWrite(
   db: PrismaClient,
@@ -177,6 +246,7 @@ async function settleWrite(
         revision: { increment: 1 },
       },
     });
+    await persistLocalWriteObservations(tx, input);
   };
   try {
     await db.$transaction(run);
@@ -441,9 +511,21 @@ async function executeLocalAgentWriteTask(
   opts: ExecuteAgentWriteOptions,
 ): Promise<void> {
   let userEditedFields: AgentUserEditedFields | undefined;
+  let receiptInput: unknown;
+  const proposalConversation = proposal.conversationId
+    ? await db.chatConversation.findFirst({
+        where: { id: proposal.conversationId, userId: task.userId },
+        select: { context: true },
+      }).catch(() => null)
+    : null;
+  const observedEntityState = parseConversationContext(proposalConversation?.context).observedEntityState;
   const settle = (input: SettleInput) => settleWrite(db, claim, proposal.id, {
     ...input,
     outcome: mergeUserEditedFields(input.outcome, userEditedFields),
+    receiptToolName: toolName,
+    receiptInput,
+    conversationId: proposal.conversationId,
+    userId: task.userId,
   });
 
   // ---------------------------------------------------------------- VERIFY
@@ -529,6 +611,7 @@ async function executeLocalAgentWriteTask(
     immutableInput = {};
   }
   const validated = validateLocalProposalInput(toolName, immutableInput, material);
+  receiptInput = validated.ok ? validated.data : immutableInput;
   if (!validated.ok || localProposalInputHash(validated.data) !== proposal.inputHash) {
     await settle({
       outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
@@ -809,6 +892,7 @@ async function executeLocalAgentWriteTask(
         rawInput: validated.data,
         pageJobId: material.pageJobId ?? null,
         db,
+        observedEntityState,
       });
       if (result.status === "ok") {
         await settle({
@@ -837,6 +921,7 @@ async function executeLocalAgentWriteTask(
             rawInput: validated.data,
             canonicalJobs: material.canonicalJobs === true,
             db,
+            observedEntityState,
           })
         : await executeUpdateApplicationStatusWrite({
             userId: task.userId,
@@ -844,6 +929,7 @@ async function executeLocalAgentWriteTask(
             rawInput: validated.data,
             canonicalJobs: material.canonicalJobs === true,
             db,
+            observedEntityState,
           });
       if (result.updated) {
         await settle({
@@ -902,6 +988,7 @@ async function executeLocalAgentWriteTask(
         pageJobId: material.pageJobId ?? null,
         timeZone: await getUserTimeZone(task.userId, db).catch(() => undefined),
         db,
+        observedEntityState,
       });
       if (result.status === "ok" && result.saved) {
         await settle({

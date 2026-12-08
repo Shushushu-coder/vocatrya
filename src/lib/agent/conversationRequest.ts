@@ -1,4 +1,12 @@
 import { decodeHistory } from "./historyCodec";
+import {
+  contextWithObservedCaptures,
+  contextWithWorkspaceTruthDelta,
+  observedEntityCapturesFromToolOutput,
+  parseConversationContext,
+  serializeConversationContext,
+  type ObservedEntityCapture,
+} from "./conversationContext";
 import { permissionModeOfContext, type PermissionMode } from "./preferences";
 import { isLowRiskOptimisticWriteInput } from "./toolPermissions";
 import { optimisticUndoMetaOf } from "./optimisticUndo";
@@ -562,6 +570,25 @@ export function mergeDurableMessages(durable: UIMessage[], incoming: UIMessage[]
   return merged;
 }
 
+function observedCapturesFromMessages(messages: readonly UIMessage[]): ObservedEntityCapture[] {
+  const captures: ObservedEntityCapture[] = [];
+  for (const message of messages) {
+    for (const part of message.parts ?? []) {
+      if (!isToolUIPart(part) || part.state !== "output-available") continue;
+      captures.push(...observedEntityCapturesFromToolOutput(getToolName(part), part.input, part.output));
+    }
+  }
+  return captures;
+}
+
+function contextWithObservedMessageReceipts(contextRaw: string | null | undefined, messages: readonly UIMessage[]): string | undefined {
+  const captures = observedCapturesFromMessages(messages);
+  if (captures.length === 0) return undefined;
+  const context = contextWithObservedCaptures(parseConversationContext(contextRaw), captures, "OBSERVED");
+  const serialized = serializeConversationContext(context);
+  return serialized === (contextRaw ?? "") ? undefined : serialized;
+}
+
 export async function checkpointConversationTool<T>(request: ConversationRequest, receipt: { toolName: string; toolCallId: string; input: unknown }, mutate: (tx: Prisma.TransactionClient) => Promise<T>, db: PrismaClient = prisma): Promise<T> {
   const committed = await db.$transaction(async tx => {
     // A write CAS acquires SQLite's write lock before executing business writes.
@@ -596,7 +623,42 @@ export async function checkpointConversationTool<T>(request: ConversationRequest
     const correctedOutput = mergeUserEditedFields(output, userEditedFieldsFromPart(previous));
     const part = { ...previous, type: `tool-${receipt.toolName}`, toolCallId: receipt.toolCallId, input: receipt.input, state: "output-available", output: correctedOutput } as UIMessage["parts"][number];
     if (at < 0) message.parts.push(part); else message.parts[at] = part;
-    const saved = await tx.chatConversation.updateMany({ where: { ...ownedWhere(request), revision: request.revision + 1 }, data: { messages: JSON.stringify(messages) } });
+    const receiptCaptures = observedEntityCapturesFromToolOutput(receipt.toolName, receipt.input, correctedOutput);
+    let nextContextObject = receiptCaptures.length > 0
+      ? contextWithObservedCaptures(parseConversationContext(row.context), receiptCaptures, "OBSERVED")
+      : null;
+    const correctedRecord = correctedOutput && typeof correctedOutput === "object" && !Array.isArray(correctedOutput)
+      ? correctedOutput as Record<string, unknown>
+      : null;
+    if (
+      nextContextObject &&
+      correctedRecord?.userEditedFields &&
+      typeof correctedRecord.userEditedFields === "object" &&
+      Object.keys(correctedRecord.userEditedFields as Record<string, unknown>).length > 0 &&
+      Array.isArray(correctedRecord.fieldDiffs)
+    ) {
+      for (const capture of receiptCaptures) {
+        const updatedFields: Record<string, { before: unknown; after: unknown }> = {};
+        for (const diffRow of correctedRecord.fieldDiffs as Array<Record<string, unknown>>) {
+          if (!diffRow || typeof diffRow.field !== "string" || diffRow.field.includes(".")) continue;
+          updatedFields[diffRow.field] = { before: diffRow.before, after: diffRow.after };
+        }
+        nextContextObject = contextWithWorkspaceTruthDelta({
+          context: nextContextObject,
+          entityKey: capture.entityKey,
+          source: "approval_edit",
+          updatedFields,
+        });
+      }
+    }
+    const nextContext = nextContextObject ? serializeConversationContext(nextContextObject) : null;
+    const saved = await tx.chatConversation.updateMany({
+      where: { ...ownedWhere(request), revision: request.revision + 1 },
+      data: {
+        messages: JSON.stringify(messages),
+        ...(nextContext && nextContext !== row.context ? { context: nextContext } : {}),
+      },
+    });
     if (saved.count !== 1) return fail("CONVERSATION_STALE_WRITE");
     return { output: correctedOutput, messages };
   }).catch(error => {
@@ -638,8 +700,10 @@ export async function finishConversationRequest(request: ConversationRequest, in
       });
     }
     await reconcileConversationProposals(tx, { id: row.id, userId: row.userId }, finalMessages);
+    const nextContext = contextWithObservedMessageReceipts(row.context, incoming);
     const saved = await tx.chatConversation.updateMany({ where: ownedWhere(request), data: { messages: JSON.stringify(finalMessages), revision: { increment: 1 }, activeRequestId: null, activeRequestExpiresAt: null,
       ...(row.executionPath === "NATIVE_CODEX_V1" ? { nativeInitializationState: "READY" } : {}),
+      ...(nextContext ? { context: nextContext } : {}),
     } });
     if (saved.count !== 1) return fail("CONVERSATION_STALE_WRITE");
     // M3: the finished turn's assistant text joins the mirror atomically.

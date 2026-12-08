@@ -383,6 +383,13 @@ export const AgentInterviewWriteSchema = z.object({
     .max(20000)
     .optional()
     .describe("Debrief write-up for save_reflection: conclusions, highlights, what to improve, follow-ups. When provided it replaces the stored write-up; omit it to keep the existing text."),
+  reflectionTextPatch: z
+    .strictObject({
+      oldText: z.string().min(1).max(4000).describe("Exact verbatim span copied from the current debrief write-up. It must match exactly one place."),
+      newText: z.string().max(4000).describe("Replacement for oldText. An empty string deletes the matched span."),
+    })
+    .optional()
+    .describe("For save_reflection, preferred local edit of reflectionText. Do not rewrite unrelated paragraphs; pass this instead of reflectionText when changing only part of the debrief."),
   reflectionItems: z
     .array(
       z.object({
@@ -828,7 +835,23 @@ export type AgentTaskWriteInput = z.infer<typeof AgentTaskWriteSchema>;
 export const AgentListJobNotesSchema = z.strictObject({ jobId: z.string().min(1).optional(), limit: z.number().int().min(1).max(50).optional() });
 export type AgentListJobNotesInput = z.infer<typeof AgentListJobNotesSchema>;
 export const AgentJobNoteWriteSchema = z.strictObject({
-  action: z.enum(["add", "update"]), jobId: z.string().min(1).optional(), noteId: z.string().min(1).optional(), content: z.string().min(1).max(4000),
+  action: z.enum(["add", "update"]), jobId: z.string().min(1).optional(), noteId: z.string().min(1).optional(), content: z.string().min(1).max(4000).optional(),
+  oldText: z.string().min(1).max(4000).optional().describe("For action='update', exact text copied from the current note. It must match exactly one place; use with newText for a local edit instead of rewriting the whole note."),
+  newText: z.string().max(4000).optional().describe("Replacement for oldText. An empty string deletes the matched span."),
+}).superRefine((value, ctx) => {
+  const patch = value.oldText !== undefined || value.newText !== undefined;
+  if (patch && (value.oldText === undefined || value.newText === undefined)) {
+    ctx.addIssue({ code: "custom", path: ["oldText"], message: "oldText and newText must be provided together." });
+  }
+  if (patch && value.action !== "update") {
+    ctx.addIssue({ code: "custom", path: ["oldText"], message: "oldText/newText local patches are only valid for action='update'." });
+  }
+  if (patch && value.content !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["content"], message: "Pass either content for a full replacement or oldText/newText for a local patch, not both." });
+  }
+  if (!patch && value.content === undefined) {
+    ctx.addIssue({ code: "custom", path: ["content"], message: "content is required unless oldText/newText is provided for action='update'." });
+  }
 });
 export type AgentJobNoteWriteInput = z.infer<typeof AgentJobNoteWriteSchema>;
 export const AgentListRemindersSchema = z.strictObject({

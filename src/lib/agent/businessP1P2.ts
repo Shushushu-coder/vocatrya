@@ -13,6 +13,7 @@ import { CAREER_DATA_ORIGIN, resolveCareerRuntimeMode, type CareerRuntimeResolut
 import { assertCareerDataReadable, assertCareerDataWritable } from "@/lib/career/access";
 import { resolveApplicationMaterialTitle, sanitizeApplicationMaterialDetail } from "@/lib/career/careerMaterialInput";
 import { REMINDER_SOURCE_TYPE, REMINDER_STATUS } from "@/lib/reminders/shared";
+import { applyExactTextPatch } from "./writeDiffs";
 
 export type AgentBusinessDb = PrismaClient | Prisma.TransactionClient;
 type Input = Record<string, unknown>;
@@ -207,9 +208,9 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
   const db = input.db ?? prisma;
   const raw = input.rawInput;
   const action = text(raw.action) ?? "add";
-  const content = text(raw.content);
+  let content = text(raw.content);
   try {
-    if (!content) return validation("content is required and must be non-empty.");
+    if (!content && raw.oldText === undefined) return validation("content is required and must be non-empty.");
     const surface = await agentNoteSurface(db);
     if (action === "add") {
       const jobId = text(raw.jobId) ?? text(input.pageJobId);
@@ -219,7 +220,7 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
         const job = await db.jobOpportunity.findFirst({ where: { id: jobId, userId: input.userId }, select: { id: true, title: true, archivedAt: true, company: { select: { label: true } } } });
         if (!job) return fail("Job not found. Use a canonical jobId returned by list_jobs.");
         if (job.archivedAt) return fail("This job is archived. Restore it before adding notes.", { archived: true, jobId: job.id });
-        const row = await db.jobOpportunityNote.create({ data: { userId: input.userId, jobOpportunityId: job.id, content } });
+        const row = await db.jobOpportunityNote.create({ data: { userId: input.userId, jobOpportunityId: job.id, content: content ?? "" } });
         return { status: "ok", action, saved: true, noteId: row.id, jobId: job.id, jobTitle: job.title, company: job.company.label, canonical: true };
       }
       assertAgentFreshNotesDoNotUseLegacy(surface.runtime);
@@ -227,7 +228,7 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
       if (!job) return fail("Job not found. Use a legacy jobId returned by list_jobs.");
       if (job.Status.value === "archived") return fail("This job is archived. Restore it before adding notes.", { archived: true, jobId: job.id });
       await assertLegacyCareerWriteAllowed(db);
-      const row = await db.note.create({ data: { userId: input.userId, jobId: job.id, content } });
+      const row = await db.note.create({ data: { userId: input.userId, jobId: job.id, content: content ?? "" } });
       return { status: "ok", action, saved: true, noteId: row.id, jobId: job.id, jobTitle: job.JobTitle.label, company: job.Company.label, canonical: false };
     }
     if (action === "update") {
@@ -238,6 +239,12 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
         const existing = await db.jobOpportunityNote.findFirst({ where: { id: noteId, userId: input.userId }, include: { jobOpportunity: { select: { archivedAt: true } } } });
         if (!existing) return fail("Note not found. Call list_job_notes again and use an id from its current results.", { noteId });
         if (existing.jobOpportunity.archivedAt) return fail("This job is archived. Restore it before editing notes.", { archived: true, noteId });
+        if (raw.oldText !== undefined) {
+          const patched = applyExactTextPatch({ currentText: existing.content ?? "", oldText: String(raw.oldText), newText: typeof raw.newText === "string" ? raw.newText : "" });
+          if (!patched.ok) return validation(patched.error);
+          content = text(patched.text);
+          if (!content) return validation("The local patch would leave the note empty. Delete the note explicitly instead.");
+        }
         const row = await db.jobOpportunityNote.update({ where: { id: existing.id }, data: { content } });
         return { status: "ok", action, saved: true, noteId: row.id, jobId: row.jobOpportunityId };
       }
@@ -246,6 +253,12 @@ export async function executeJobNoteWrite(input: { userId: string; rawInput: Inp
       const legacy = await db.note.findFirst({ where: { id: noteId, userId: input.userId }, include: { job: { select: { Status: { select: { value: true } } } } } });
       if (!legacy) return fail("Note not found. Call list_job_notes again and use an id from its current results.", { noteId });
       if (legacy.job.Status.value === "archived") return fail("This job is archived. Restore it before editing notes.", { archived: true, noteId });
+      if (raw.oldText !== undefined) {
+        const patched = applyExactTextPatch({ currentText: legacy.content ?? "", oldText: String(raw.oldText), newText: typeof raw.newText === "string" ? raw.newText : "" });
+        if (!patched.ok) return validation(patched.error);
+        content = text(patched.text);
+        if (!content) return validation("The local patch would leave the note empty. Delete the note explicitly instead.");
+      }
       const row = await db.note.update({ where: { id: legacy.id }, data: { content } });
       return { status: "ok", action, saved: true, noteId: row.id, jobId: row.jobId };
     }

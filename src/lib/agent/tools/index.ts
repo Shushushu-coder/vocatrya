@@ -53,9 +53,12 @@ import {
 } from "../toolGroups";
 import {
   contextWithActiveSkill,
+  contextWithObservedCaptures,
   contextWithUnlockedToolGroups,
+  observedEntityCapturesFromToolOutput,
   parseConversationContext,
   serializeConversationContext,
+  type AgentConversationContextV1,
 } from "../conversationContext";
 import {
   AgentLoadSkillSchema,
@@ -366,6 +369,9 @@ export function buildAgentTools(ctx: {
    * user supplied from user-role parts only (text, paste, file parts).
    */
   messages?: UIMessage[];
+  /** Mutable turn-scoped copy of the persisted conversation context; read
+   * receipts advance AWG-S3 watermarks in memory before finish persists them. */
+  conversationContext?: AgentConversationContextV1;
   model: LanguageModel;
   provider: string;
   modelName: string;
@@ -452,11 +458,12 @@ export function buildAgentTools(ctx: {
     update_job: buildUpdateJobTool(ctx.userId, ctx.pageContext?.jobId, {
       canonical: canonicalJobs,
       request: ctx.request,
+      observedEntityState: ctx.conversationContext?.observedEntityState,
     }),
     update_application_status: buildUpdateApplicationStatusTool(
       ctx.userId,
       ctx.pageContext?.jobId,
-      { canonical: canonicalJobs, request: ctx.request },
+      { canonical: canonicalJobs, request: ctx.request, observedEntityState: ctx.conversationContext?.observedEntityState },
     ),
     list_jobs: buildListJobsTool(ctx.userId),
     load_tool_group: buildLoadToolGroupTool(ctx),
@@ -475,6 +482,7 @@ export function buildAgentTools(ctx: {
     list_interviews: buildListInterviewsTool(ctx.userId, ctx.pageContext?.jobId),
     interview_write: buildInterviewWriteTool(ctx.userId, ctx.pageContext?.jobId, {
       request: ctx.request,
+      observedEntityState: ctx.conversationContext?.observedEntityState,
     }),
     read_webpage: buildReadWebpageTool(ctx.messages ?? []),
     get_resume: buildGetResumeTool(ctx.userId, ctx.pageContext?.resumeId),
@@ -535,13 +543,14 @@ export function buildAgentTools(ctx: {
       userId: ctx.userId,
       pageJobId: ctx.pageContext?.jobId,
       request: ctx.request,
+      observedEntityState: ctx.conversationContext?.observedEntityState,
     }),
   };
 
   // Same-turn grounding state: a read followed by a write in one model loop is
   // not yet present in the persisted UIMessage history, so capture the small
   // readback surfaces needed by beforeWriteVerify as those reads execute.
-  for (const name of ["get_job", "read_webpage"]) {
+  for (const name of ["get_job", "list_jobs", "list_interviews", "list_tasks", "get_application_profile", "read_webpage"]) {
     const definition = tools[name] as unknown as
       | { execute?: (input: unknown, options: unknown) => Promise<unknown> | unknown }
       | undefined;
@@ -550,6 +559,13 @@ export function buildAgentTools(ctx: {
     definition.execute = (async (input: unknown, options: unknown) => {
       const output = await originalExecute(input, options);
       captureGroundingToolOutput(groundingState, name, output);
+      if (ctx.conversationContext) {
+        const captures = observedEntityCapturesFromToolOutput(name, input, output);
+        if (captures.length > 0) {
+          const next = contextWithObservedCaptures(ctx.conversationContext, captures, "OBSERVED");
+          ctx.conversationContext.observedEntityState = next.observedEntityState;
+        }
+      }
       return output;
     }) as never;
   }

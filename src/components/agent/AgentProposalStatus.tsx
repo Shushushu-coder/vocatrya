@@ -84,6 +84,38 @@ function DerivedEvidenceLines({ evidence }: { evidence?: Record<string, string> 
   );
 }
 
+function ProposalFieldDiffLines({ diffs }: { diffs?: AgentOperationProposalDTO["fieldDiffs"] }) {
+  const { t } = useI18n();
+  if (!diffs?.length) return null;
+  const valueText = (value: unknown) => {
+    if (value === null || value === undefined || value === "") return t("agent.writeDiffEmpty");
+    const raw = typeof value === "string" ? value : JSON.stringify(value);
+    return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw;
+  };
+  return (
+    <div className="mt-2 rounded-sm border bg-background/60 p-2" data-testid="agent-write-field-diffs">
+      <p className="text-xs font-medium text-muted-foreground">{t("agent.writeDiffTitle")}</p>
+      <div className="mt-1 space-y-1">
+        {diffs.map((row) => (
+          <div key={row.field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
+            <span className="break-words font-medium">{row.field}</span>
+            <span className="min-w-0 break-words">
+              {row.wasUserConfirmed ? (
+                <Badge variant="destructive" className="mr-1 align-middle text-[10px]" data-testid="agent-user-confirmed-conflict">
+                  {t("agent.writeDiffUserConfirmed")}
+                </Badge>
+              ) : null}
+              <span className="text-red-600 line-through dark:text-red-400">{valueText(row.before)}</span>
+              <span className="mx-1 text-muted-foreground">→</span>
+              <span className="text-emerald-700 dark:text-emerald-400">{row.cleared ? t("agent.writeDiffCleared") : valueText(row.after)}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 type ActionRes = {
   success: boolean;
   message?: string;
@@ -292,6 +324,7 @@ export function AgentProposalStatus({
           <div className="mt-1.5">{renderedInput}</div>
         )
       ) : null}
+      <ProposalFieldDiffLines diffs={dto.fieldDiffs} />
       <DerivedEvidenceLines evidence={dto.derivedEvidence} />
 
       {outcomeReceiptLine ? (
