@@ -166,14 +166,12 @@ describe("extensions navigation", () => {
 });
 
 describe("JourneySection desktop gating", () => {
-  it("keeps the practice entry routed but marks it desktop-hidden", () => {
+  it("excludes the retired standalone interview practice route from quick shortcuts", () => {
     render(<JourneySection jobsAbRead />);
-    const practice = screen.getByTestId("journey-entry-review-practice");
-    expect(practice).toHaveAttribute("href", "/dashboard/interview");
-    expect(practice).toHaveClass("desktop-hidden");
+    expect(screen.getByTestId("journey-overview")).toBeInTheDocument();
     expect(
-      screen.getByTestId("journey-entry-review-reflection"),
-    ).not.toHaveClass("desktop-hidden");
+      document.querySelector('a[href="/dashboard/interview"]'),
+    ).toBeNull();
   });
 });
 
@@ -324,7 +322,6 @@ describe("extensions tabs and skills", () => {
     expect(screen.getAllByTestId(/^extensions-skill-[a-zA-Z]+$/, { exact: false }).filter((el) => el.tagName !== "DIV" || el.getAttribute("data-testid") !== "extensions-skill-import")).toHaveLength(BUILT_IN_SKILLS.length);
     expect(BUILT_IN_SKILLS.map((s) => s.i18nKey)).toEqual([
       "careerAdvisor",
-      "actionPilot",
       "interviewCoach",
       "resumeEvidence",
     ]);

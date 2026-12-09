@@ -513,13 +513,19 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       requestId,
       agentRole: 'pilot',
       allowedTools: ['load_skill'],
-      unlockableTools: ['load_skill', 'list_tasks', 'task_write', 'list_questions', 'questions_write'],
+      unlockableTools: [
+        'load_skill',
+        'get_application_profile',
+        'update_application_profile',
+        'list_questions',
+        'questions_write',
+      ],
     });
 
     const loaded = await executeNativeBusinessToolCall({
       record: ticket,
       name: 'load_skill',
-      args: { skillId: 'action-pilot' },
+      args: { skillId: 'career-advisor' },
       db,
     });
     expect(loaded.ok).toBe(true);
@@ -533,25 +539,27 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     };
     expect(receipt).toMatchObject({
       status: 'loaded',
-      skillId: 'action-pilot',
-      addedGroups: ['workspace_admin'],
+      skillId: 'career-advisor',
+      addedGroups: ['resume_profile'],
     });
-    expect(receipt.instructions).toContain('# Action Pilot Skill');
-    expect(ticket.allowedTools).toEqual(expect.arrayContaining(['load_skill', 'list_tasks', 'task_write']));
-    expect(ticket.unlockedToolGroups).toEqual(['workspace_admin']);
+    expect(receipt.instructions).toContain('# Career Advisor Skill');
+    expect(ticket.allowedTools).toEqual(
+      expect.arrayContaining(['load_skill', 'get_application_profile', 'update_application_profile']),
+    );
+    expect(ticket.unlockedToolGroups).toEqual(['resume_profile']);
 
     const persisted = await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } });
     const context = parseConversationContext(persisted.context);
-    expect(context.activeSkillId).toBe('action-pilot');
-    expect(context.unlockedToolGroups).toEqual(['workspace_admin']);
+    expect(context.activeSkillId).toBe('career-advisor');
+    expect(context.unlockedToolGroups).toEqual(['resume_profile']);
 
-    const write = await executeNativeBusinessToolCall({
+    const readProfile = await executeNativeBusinessToolCall({
       record: ticket,
-      name: 'task_write',
-      args: { action: 'create', title: `Skill-unlocked task ${randomUUID()}` },
+      name: 'get_application_profile',
+      args: {},
       db,
     });
-    expect(write.ok).toBe(true);
+    expect(readProfile.ok).toBe(true);
 
     const switched = await executeNativeBusinessToolCall({
       record: ticket,
@@ -564,7 +572,15 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       (await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } })).context,
     );
     expect(switchedContext.activeSkillId).toBe('interview-coach');
-    expect(switchedContext.unlockedToolGroups).toEqual(expect.arrayContaining(['workspace_admin', 'questions']));
+    expect(switchedContext.unlockedToolGroups).toEqual(expect.arrayContaining(['resume_profile', 'questions']));
+
+    const retired = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_skill',
+      args: { skillId: 'action-pilot' },
+      db,
+    });
+    expect(retired).toMatchObject({ ok: false, error: 'invalid input: unknown inline skill' });
 
     const invalid = await executeNativeBusinessToolCall({
       record: ticket,

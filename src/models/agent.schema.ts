@@ -7,7 +7,10 @@ import { parseDateOnly } from "@/lib/datetime/dateOnly";
 // declarativeSkills.spec.ts locks these literals to registry.ts.
 const newUserMessageMetadata = z.object({
   vocatryaActiveSkill: z.object({
-    skillId: z.enum(["career-advisor", "action-pilot", "interview-coach"]).nullable(),
+    skillId: z
+      .enum(["career-advisor", "interview-coach", "action-pilot"])
+      .nullable()
+      .transform((skillId) => (skillId === "action-pilot" ? null : skillId)),
   }).strict().optional(),
 }).strict();
 

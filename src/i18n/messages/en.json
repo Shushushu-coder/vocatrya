@@ -549,6 +549,40 @@
       "actDesc": "Log the roles you apply to, then keep up with interviews and to-dos.",
       "reviewDesc": "Note the interview Q&As and see how to answer better next time."
     },
+    "quickLaunchTitle": "Quick launch",
+    "quickLaunchIntro": "One-click access to frequent actions and Voca — customize to fit your current stage.",
+    "quickLaunchCustomize": "Customize",
+    "quickLaunchReset": "Reset defaults",
+    "quickLaunchSelectedCount": "Pinned {count} / {max}",
+    "quickLaunchPinnedSection": "Pinned (reorder or remove)",
+    "quickLaunchAvailableSection": "More shortcuts to add",
+    "quickLaunchMoveUp": "Move \"{name}\" up",
+    "quickLaunchMoveDown": "Move \"{name}\" down",
+    "quickLaunchRemoveItem": "Remove \"{name}\"",
+    "quickLaunchAddJobTitle": "Add position",
+    "quickLaunchAddJobDesc": "Open the new position form directly",
+    "quickLaunchResumesTitle": "Resume variants",
+    "quickLaunchResumesDesc": "Manage working drafts and tailored resumes",
+    "quickLaunchPatrolTitle": "Smart Patrol",
+    "quickLaunchPatrolDesc": "Check career-site patrol discoveries",
+    "quickLaunchUpcomingTitle": "Upcoming",
+    "quickLaunchUpcomingDesc": "View upcoming interviews and milestones",
+    "quickLaunchVocaTitle": "Ask Voca",
+    "quickLaunchVocaDesc": "Paste a JD to add jobs, query data, or plan",
+    "quickLaunchJobsTitle": "My positions",
+    "quickLaunchJobsDesc": "Browse and track all saved positions",
+    "quickLaunchMaterialsTitle": "Career materials",
+    "quickLaunchMaterialsDesc": "Maintain experience evidence and profile",
+    "quickLaunchAddTaskTitle": "Add to-do",
+    "quickLaunchAddTaskDesc": "Quickly create a new to-do task",
+    "quickLaunchTasksTitle": "To-do tasks",
+    "quickLaunchTasksDesc": "View and advance your global task list",
+    "quickLaunchQuestionsTitle": "Question bank",
+    "quickLaunchQuestionsDesc": "Search and curate interview Q&As",
+    "quickLaunchAnalyticsTitle": "Analytics",
+    "quickLaunchAnalyticsDesc": "Review applications, interviews, and stats",
+    "quickLaunchExtensionsTitle": "Extensions",
+    "quickLaunchExtensionsDesc": "Email intake, auto-apply, and doc sync",
     "nextActionsTitle": "Next steps",
     "nextActionsOverflow": "+{count} more suggestions",
     "nextActionR1Title": "Start your career materials",
@@ -2549,7 +2583,6 @@
     "activeSkillClose": "Close skill {name}",
     "slashMenuEmpty": "No matching skills",
     "emptySkillAdvisor": "Career advisor",
-    "emptySkillPilot": "Action pilot",
     "emptySkillCoach": "Interview coach",
     "addContent": "Add",
     "fileSection": "Files",
@@ -3724,11 +3757,6 @@
           "description": "Analyzes career direction, job fit, and resume evidence to give candid job-search strategy.",
           "howToStart": "To start: choose Career advisor from the empty state or the / menu, or type /advisor."
         },
-        "actionPilot": {
-          "name": "Action pilot",
-          "description": "Turns job-search goals into executable tasks, reminders, notes, and follow-up actions.",
-          "howToStart": "To start: choose Action pilot from the empty state or the / menu, or type /pilot."
-        },
         "interviewCoach": {
           "name": "Interview coach",
           "description": "Prepares for real interviews, practices one question at a time, and turns debriefs into better answers.",
@@ -3737,7 +3765,7 @@
         "resumeEvidence": {
           "name": "Resume evidence deep-dive",
           "description": "Digs into one experience with follow-up questions and drafts evidence points for your resume.",
-          "howToStart": "To start: open Pilot and choose \"Dig into one experience\" on the empty chat screen."
+          "howToStart": "To start: choose Resume evidence deep-dive from the empty state or the / menu, or type /evidence."
         }
       },
       "import": {

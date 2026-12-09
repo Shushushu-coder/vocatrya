@@ -1,0 +1,192 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { BUILT_IN_SKILLS } from "@/lib/agent/skills/registry";
+
+const STORAGE_KEY = "vocatrya:dashboard-quick-shortcuts:v1";
+const CHANGED_EVENT = "vocatrya:dashboard-quick-shortcuts-changed";
+
+export const MIN_QUICK_SHORTCUTS = 1;
+export const MAX_QUICK_SHORTCUTS = 8;
+
+export const STATIC_QUICK_SHORTCUT_IDS = [
+  "addJob",
+  "resumes",
+  "patrol",
+  "upcoming",
+  "voca",
+  "jobs",
+  "materials",
+  "addTask",
+  "tasks",
+  "questions",
+  "analytics",
+  "extensions",
+] as const;
+
+export type StaticQuickShortcutId = (typeof STATIC_QUICK_SHORTCUT_IDS)[number];
+
+export const DEFAULT_QUICK_SHORTCUT_IDS: readonly string[] = [
+  "addJob",
+  "resumes",
+  "patrol",
+  "upcoming",
+  "voca",
+];
+
+export function skillQuickShortcutId(skillId: string): string {
+  return `skill:${skillId}`;
+}
+
+export function skillIdFromQuickShortcut(shortcutId: string): string | null {
+  if (!shortcutId.startsWith("skill:")) return null;
+  const skillId = shortcutId.slice("skill:".length);
+  return BUILT_IN_SKILLS.some((skill) => skill.id === skillId) ? skillId : null;
+}
+
+export function isValidQuickShortcutId(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if ((STATIC_QUICK_SHORTCUT_IDS as readonly string[]).includes(value)) {
+    return true;
+  }
+  return skillIdFromQuickShortcut(value) !== null;
+}
+
+function normalizeShortcutIds(rawIds: readonly unknown[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of rawIds) {
+    if (!isValidQuickShortcutId(candidate) || seen.has(candidate)) continue;
+    seen.add(candidate);
+    out.push(candidate);
+    if (out.length >= MAX_QUICK_SHORTCUTS) break;
+  }
+  return out;
+}
+
+function parseSavedShortcuts(raw: string | null): string[] {
+  if (!raw) return [...DEFAULT_QUICK_SHORTCUT_IDS];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !Array.isArray((parsed as { items?: unknown }).items)
+    ) {
+      return [...DEFAULT_QUICK_SHORTCUT_IDS];
+    }
+    const normalized = normalizeShortcutIds(
+      (parsed as { items: unknown[] }).items,
+    );
+    return normalized.length >= MIN_QUICK_SHORTCUTS
+      ? normalized
+      : [...DEFAULT_QUICK_SHORTCUT_IDS];
+  } catch {
+    return [...DEFAULT_QUICK_SHORTCUT_IDS];
+  }
+}
+
+export function readQuickShortcutIds(): string[] {
+  if (typeof window === "undefined") return [...DEFAULT_QUICK_SHORTCUT_IDS];
+  try {
+    return parseSavedShortcuts(window.localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return [...DEFAULT_QUICK_SHORTCUT_IDS];
+  }
+}
+
+export function writeQuickShortcutIds(nextIds: readonly string[]): string[] {
+  const normalized = normalizeShortcutIds(nextIds);
+  const safe =
+    normalized.length >= MIN_QUICK_SHORTCUTS
+      ? normalized
+      : [...DEFAULT_QUICK_SHORTCUT_IDS];
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ items: safe }),
+      );
+    } catch {
+      // Ignore quota / private-mode storage failures; live event still fires.
+    }
+    window.dispatchEvent(new CustomEvent(CHANGED_EVENT));
+  }
+  return safe;
+}
+
+export function resetQuickShortcutsPreference(): string[] {
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new CustomEvent(CHANGED_EVENT));
+  }
+  return [...DEFAULT_QUICK_SHORTCUT_IDS];
+}
+
+export function useQuickShortcuts() {
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => [
+    ...DEFAULT_QUICK_SHORTCUT_IDS,
+  ]);
+
+  useEffect(() => {
+    const sync = () => setSelectedIds(readQuickShortcutIds());
+    sync();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === STORAGE_KEY) sync();
+    };
+    window.addEventListener(CHANGED_EVENT, sync);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(CHANGED_EVENT, sync);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  const toggleShortcut = useCallback((id: string) => {
+    if (!isValidQuickShortcutId(id)) return;
+    const current = readQuickShortcutIds();
+    const exists = current.includes(id);
+    if (exists) {
+      if (current.length <= MIN_QUICK_SHORTCUTS) return;
+      setSelectedIds(writeQuickShortcutIds(current.filter((item) => item !== id)));
+      return;
+    }
+    if (current.length >= MAX_QUICK_SHORTCUTS) return;
+    setSelectedIds(writeQuickShortcutIds([...current, id]));
+  }, []);
+
+  const moveShortcut = useCallback((id: string, direction: "up" | "down") => {
+    const current = readQuickShortcutIds();
+    const index = current.indexOf(id);
+    if (index === -1) return;
+    const target = direction === "up" ? index - 1 : index + 1;
+    if (target < 0 || target >= current.length) return;
+    const next = [...current];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    setSelectedIds(writeQuickShortcutIds(next));
+  }, []);
+
+  const resetShortcuts = useCallback(() => {
+    setSelectedIds(resetQuickShortcutsPreference());
+  }, []);
+
+  const isDefault = useMemo(
+    () =>
+      selectedIds.length === DEFAULT_QUICK_SHORTCUT_IDS.length &&
+      selectedIds.every((id, index) => id === DEFAULT_QUICK_SHORTCUT_IDS[index]),
+    [selectedIds],
+  );
+
+  return {
+    selectedIds,
+    isDefault,
+    toggleShortcut,
+    moveShortcut,
+    resetShortcuts,
+  };
+}

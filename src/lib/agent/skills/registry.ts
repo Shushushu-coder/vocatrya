@@ -35,7 +35,24 @@ export interface BuiltInSkillEntry {
   mode: BuiltInSkillMode;
   /** Whether this skill is shown in the agent composer toolbar by default. */
   defaultToolbarEnabled: boolean;
+  /** Primary slash command shown in the `/` skill menu. */
+  slashCommand: string;
+  /** Additional slash tokens, including localized aliases. */
+  slashAliases: readonly string[];
   declarative?: DeclarativeSkillSpec;
+}
+
+/**
+ * Skills whose execution capabilities graduated into Voca's always-on baseline
+ * in 1.5.0. Persisted references normalize quietly to `null` (default Voca).
+ */
+export const RETIRED_DEFAULT_SKILL_IDS = ["action-pilot"] as const;
+
+export function isRetiredDefaultSkillId(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    (RETIRED_DEFAULT_SKILL_IDS as readonly string[]).includes(value)
+  );
 }
 
 const CAREER_ADVISOR_INSTRUCTIONS = [
@@ -51,21 +68,6 @@ const CAREER_ADVISOR_INSTRUCTIONS = [
   "6. **Convert strategy into artifacts** — end with 1–3 concrete next actions, using available tools when they help. Keep other workspace capabilities available; this skill adds method, never restrictions.",
   "",
   "Be candid about weak fit and uncertainty. Never fabricate resume evidence, market data, salary data, or employer requirements.",
-].join("\n");
-
-const ACTION_PILOT_INSTRUCTIONS = [
-  "# Action Pilot Skill",
-  "",
-  "Operate as an execution copilot for a job search. Turn intent into ordered, trackable work:",
-  "",
-  "1. **Clarify the objective** — extract the outcome, deadline, owner-visible deliverable, and any hard constraints. When the objective is ambiguous, choose the smallest useful interpretation and state it.",
-  "2. **Inspect current state** — use read tools for jobs, tasks, reminders, notes, interviews, or metrics before creating duplicates or claiming status.",
-  "3. **Plan backward from deadlines** — order work by urgency and dependency: application submission, follow-up, interview preparation, documents, then optional polish. Make the next physical action explicit.",
-  "4. **Use controlled write tools** — create or update tasks, reminders, notes, statuses, and contacts only when the user asked for that operational change or it is clearly implied. Every write keeps its normal approval gate; never bypass it.",
-  "5. **Close the loop** — after reads or approved writes, summarize what is now true, what remains blocked, and the next action with date or trigger. Do not claim unexecuted writes.",
-  "6. **Preserve momentum** — prefer small batches and checklists the user can complete today. Escalate strategically important ambiguity to career advice rather than stalling execution.",
-  "",
-  "Be concrete, terse, and operationally honest. This skill never removes other read/write capabilities.",
 ].join("\n");
 
 const INTERVIEW_COACH_INSTRUCTIONS = [
@@ -94,15 +96,6 @@ export const DECLARATIVE_SKILLS: readonly DeclarativeSkillSpec[] = [
     slashAliases: ["/顾问", "/职业顾问"],
   },
   {
-    id: "action-pilot",
-    i18nKey: "actionPilot",
-    mode: "inline",
-    recommendedToolGroups: ["workspace_admin"],
-    instructions: ACTION_PILOT_INSTRUCTIONS,
-    slashCommand: "/pilot",
-    slashAliases: ["/执行", "/执行助手"],
-  },
-  {
     id: "interview-coach",
     i18nKey: "interviewCoach",
     mode: "inline",
@@ -115,7 +108,6 @@ export const DECLARATIVE_SKILLS: readonly DeclarativeSkillSpec[] = [
 
 export const INLINE_SKILL_IDS = [
   "career-advisor",
-  "action-pilot",
   "interview-coach",
 ] as const;
 
@@ -124,8 +116,8 @@ export const AgentLoadSkillSchema = z.object({
 });
 
 export const SKILL_PROMPT_CATALOG = [
+  "Optional specialized methodology skills via load_skill (execution & job/task operations are already active by default — do not load a skill just to execute writes):",
   "career-advisor (/advisor) — career strategy, fit analysis, resume/profile planning.",
-  "action-pilot (/pilot) — execution planning, tasks, reminders, and job-application operations.",
   "interview-coach (/coach) — interview preparation, question practice, and debrief reflection.",
 ].join("\n");
 
@@ -160,7 +152,7 @@ export function parseLeadingSkillCommand(text: string): {
 }
 
 export function skillMatchesSlashFilter(
-  skill: DeclarativeSkillSpec,
+  skill: Pick<BuiltInSkillEntry, "id" | "i18nKey" | "slashCommand" | "slashAliases">,
   filter: string,
   translatedName?: string,
 ): boolean {
@@ -185,11 +177,11 @@ export function readActiveSkillMetadata(metadata: unknown): ActiveSkillMetadata 
   const record = metadata as Record<string, unknown>;
   if (!(AGENT_ACTIVE_SKILL_METADATA_KEY in record)) return null;
   const raw = record[AGENT_ACTIVE_SKILL_METADATA_KEY];
-  if (raw === null) return { skillId: null };
+  if (raw === null || isRetiredDefaultSkillId(raw)) return { skillId: null };
   if (isInlineSkillId(raw)) return { skillId: raw };
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const skillId = (raw as { skillId?: unknown }).skillId;
-    if (skillId === null) return { skillId: null };
+    if (skillId === null || isRetiredDefaultSkillId(skillId)) return { skillId: null };
     if (isInlineSkillId(skillId)) return { skillId };
   }
   return null;
@@ -212,6 +204,7 @@ export function activeSkillActivationFromMessages(
       const output = part.output;
       if (!output || typeof output !== "object" || Array.isArray(output)) continue;
       const skillId = (output as { skillId?: unknown }).skillId;
+      if (isRetiredDefaultSkillId(skillId)) return { skillId: null };
       if (isInlineSkillId(skillId)) return { skillId };
     }
   }
@@ -228,14 +221,11 @@ export const BUILT_IN_SKILLS: readonly BuiltInSkillEntry[] = [
   ...DECLARATIVE_SKILLS.map((skill) => ({
     id: skill.id,
     i18nKey: skill.i18nKey,
-    hostRole:
-      skill.id === "career-advisor"
-        ? "insight"
-        : skill.id === "action-pilot"
-          ? "pilot"
-          : "reflect",
+    hostRole: skill.id === "career-advisor" ? "insight" : "reflect",
     mode: skill.mode,
     defaultToolbarEnabled: true,
+    slashCommand: skill.slashCommand,
+    slashAliases: skill.slashAliases,
     declarative: skill,
   }) satisfies BuiltInSkillEntry),
   {
@@ -244,5 +234,39 @@ export const BUILT_IN_SKILLS: readonly BuiltInSkillEntry[] = [
     hostRole: "pilot",
     mode: "draftOnly",
     defaultToolbarEnabled: true,
+    slashCommand: "/evidence",
+    slashAliases: ["/证据", "/简历证据", "/深挖"],
   },
 ];
+
+export function builtInSkillById(value: unknown): BuiltInSkillEntry | null {
+  return BUILT_IN_SKILLS.find((skill) => skill.id === value) ?? null;
+}
+
+export function builtInSkillForSlashToken(
+  token: string,
+  candidates: readonly BuiltInSkillEntry[] = BUILT_IN_SKILLS,
+): BuiltInSkillEntry | null {
+  const normalized = token.trim().toLowerCase();
+  if (!normalized) return null;
+  return candidates.find((skill) =>
+    [skill.slashCommand, ...skill.slashAliases].some(
+      (candidate) => candidate.toLowerCase() === normalized,
+    ),
+  ) ?? null;
+}
+
+export function parseLeadingBuiltInSkillCommand(
+  text: string,
+  candidates: readonly BuiltInSkillEntry[] = BUILT_IN_SKILLS,
+): {
+  skill: BuiltInSkillEntry;
+  command: string;
+  rest: string;
+} | null {
+  const match = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text.trimStart());
+  if (!match) return null;
+  const skill = builtInSkillForSlashToken(match[1], candidates);
+  if (!skill) return null;
+  return { skill, command: match[1], rest: match[2] ?? "" };
+}

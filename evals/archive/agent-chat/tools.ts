@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AGENT_TOOL_DESCRIPTIONS } from '../../src/lib/agent/prompt';
+import { AGENT_TOOL_DESCRIPTIONS } from '../../../src/lib/agent/prompt';
 import {
   AgentAddJobSchema,
   AgentCoverLetterSchema,
@@ -8,7 +8,7 @@ import {
   AgentListJobsSchema,
   AgentMatchJobSchema,
   AgentReviewResumeSchema,
-} from '../../src/models/agent.schema';
+} from '../../../src/models/agent.schema';
 
 // The same schemas the chat route registers, so the model sees the exact
 // parameter schema and .describe() text the real surface advertises.

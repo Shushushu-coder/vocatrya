@@ -3,13 +3,16 @@ import type { UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
 import {
   AGENT_ACTIVE_SKILL_METADATA_KEY,
+  BUILT_IN_SKILLS,
   DECLARATIVE_SKILLS,
   activeSkillActivationFromMessages,
   declarativeSkillById,
   inlineSkillForSlashToken,
+  parseLeadingBuiltInSkillCommand,
   parseLeadingSkillCommand,
   skillMatchesSlashFilter,
 } from "@/lib/agent/skills/registry";
+import { RESUME_EVIDENCE_SKILL_ID } from "@/lib/agent/skills/resumeEvidence/contract";
 import {
   contextWithActiveSkill,
   parseConversationContext,
@@ -33,29 +36,35 @@ function userMessage(text: string, metadata?: Record<string, unknown>): UIMessag
 }
 
 describe("declarative inline skill registry", () => {
-  it("declares exactly the three frozen inline scenarios with reserved fork mode support", () => {
+  it("declares only specialized inline skills while execution stays Voca default", () => {
     expect(DECLARATIVE_SKILLS.map((skill) => skill.id)).toEqual([
       "career-advisor",
-      "action-pilot",
       "interview-coach",
+    ]);
+    expect(BUILT_IN_SKILLS.map((skill) => skill.id)).toEqual([
+      "career-advisor",
+      "interview-coach",
+      RESUME_EVIDENCE_SKILL_ID,
     ]);
     for (const skill of DECLARATIVE_SKILLS) {
       expect(skill.mode).toBe("inline");
       expect(skill.instructions.length).toBeGreaterThan(300);
     }
+    expect(declarativeSkillById("action-pilot")).toBeNull();
     expect(declarativeSkillById("career-advisor")?.recommendedToolGroups).toEqual(["resume_profile"]);
-    expect(declarativeSkillById("action-pilot")?.recommendedToolGroups).toEqual(["workspace_admin"]);
     expect(declarativeSkillById("interview-coach")?.recommendedToolGroups).toEqual(["questions"]);
   });
 
-  it("resolves slash commands and Chinese fuzzy keywords without resolving draft-only skills", () => {
+  it("resolves slash commands and Chinese fuzzy keywords across inline and enabled built-in skills", () => {
     expect(parseLeadingSkillCommand("/advisor 帮我分析方向")?.skill.id).toBe("career-advisor");
-    expect(parseLeadingSkillCommand("/pilot 今天做什么")?.skill.id).toBe("action-pilot");
+    expect(parseLeadingSkillCommand("/pilot 今天做什么")).toBeNull();
     expect(parseLeadingSkillCommand("/coach 模拟面试")?.skill.id).toBe("interview-coach");
     expect(inlineSkillForSlashToken("/职业顾问")?.id).toBe("career-advisor");
-    expect(inlineSkillForSlashToken("/执行助手")?.id).toBe("action-pilot");
+    expect(inlineSkillForSlashToken("/执行助手")).toBeNull();
     expect(inlineSkillForSlashToken("/面试教练")?.id).toBe("interview-coach");
     expect(inlineSkillForSlashToken("resumeEvidence")).toBeNull();
+    expect(parseLeadingBuiltInSkillCommand("/evidence")?.skill.id).toBe(RESUME_EVIDENCE_SKILL_ID);
+    expect(parseLeadingBuiltInSkillCommand("/简历证据")?.skill.id).toBe(RESUME_EVIDENCE_SKILL_ID);
     expect(skillMatchesSlashFilter(declarativeSkillById("career-advisor")!, "adv", "Career advisor")).toBe(true);
     expect(skillMatchesSlashFilter(declarativeSkillById("career-advisor")!, "职业", "职业顾问")).toBe(true);
     expect(parseLeadingSkillCommand("/unknown hello")).toBeNull();
@@ -71,6 +80,11 @@ describe("active skill state and tail injection", () => {
     const closed = contextWithActiveSkill(mounted, null);
     const parsedClosed = parseConversationContext(serializeConversationContext(closed));
     expect(parsedClosed.activeSkillId).toBeNull();
+
+    const retiredPilot = parseConversationContext(
+      JSON.stringify({ version: 1, items: [], activeSkillId: "action-pilot" }),
+    );
+    expect(retiredPilot.activeSkillId).toBeNull();
   });
 
   it("injects the active inline skill SOP as a tail user block without rewriting history", async () => {
@@ -139,25 +153,25 @@ describe("load_skill API in-memory path", () => {
       options: { toolCallId: string; messages: []; abortSignal: undefined },
     ) => Promise<Record<string, unknown>>;
     const result = await execute(
-      { skillId: "action-pilot" },
-      { toolCallId: "load-pilot", messages: [], abortSignal: undefined },
+      { skillId: "career-advisor" },
+      { toolCallId: "load-advisor", messages: [], abortSignal: undefined },
     );
     expect(result).toMatchObject({
       status: "loaded",
-      skillId: "action-pilot",
+      skillId: "career-advisor",
       mode: "inline",
-      slashCommand: "/pilot",
+      slashCommand: "/advisor",
       persisted: false,
     });
-    expect(String(result.instructions)).toContain("# Action Pilot Skill");
-    expect(result.addedGroups).toEqual(["workspace_admin"]);
-    expect(unlockState.unlockedToolGroups).toEqual(["workspace_admin"]);
+    expect(String(result.instructions)).toContain("# Career Advisor Skill");
+    expect(result.addedGroups).toEqual(["resume_profile"]);
+    expect(unlockState.unlockedToolGroups).toEqual(["resume_profile"]);
     const again = await execute(
       { skillId: "interview-coach" },
       { toolCallId: "load-coach", messages: [], abortSignal: undefined },
     );
     expect(again.skillId).toBe("interview-coach");
-    expect(unlockState.unlockedToolGroups).toEqual(["questions", "workspace_admin"]);
+    expect(unlockState.unlockedToolGroups).toEqual(["questions", "resume_profile"]);
   });
 });
 
@@ -243,6 +257,22 @@ describe("AgentChatRequestSchema active-skill metadata wire contract", () => {
       },
     });
     expect(cleared.success).toBe(true);
+
+    const legacyPilot = AgentChatRequestSchema.safeParse({
+      ...baseRequest,
+      newMessage: {
+        id: "u-legacy-pilot",
+        role: "user",
+        parts: [{ type: "text", text: "继续" }],
+        metadata: {
+          [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: "action-pilot" },
+        },
+      },
+    });
+    expect(legacyPilot.success).toBe(true);
+    if (legacyPilot.success && legacyPilot.data.operation === "send") {
+      expect(legacyPilot.data.newMessage.metadata?.vocatryaActiveSkill?.skillId).toBeNull();
+    }
   });
 
   it("rejects unknown skill IDs and arbitrary extra metadata keys fail-closed", () => {
@@ -266,7 +296,7 @@ describe("AgentChatRequestSchema active-skill metadata wire contract", () => {
         role: "user",
         parts: [{ type: "text", text: "hi" }],
         metadata: {
-          [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: "action-pilot" },
+          [AGENT_ACTIVE_SKILL_METADATA_KEY]: { skillId: "career-advisor" },
           unexpected: true,
         },
       },

@@ -30,7 +30,11 @@ const enAll = flatten(enMessages);
 
 // The package's owned keys: journey cards plus next-actions copy. Shared
 // dictionary keys contributed by other packages are out of scope here.
-const OWNED_PREFIXES = ["dashboard.journey", "dashboard.nextAction"];
+const OWNED_PREFIXES = [
+  "dashboard.journey",
+  "dashboard.quickLaunch",
+  "dashboard.nextAction",
+];
 
 const zh = Object.fromEntries(
   Object.entries(zhAll).filter(([key]) =>

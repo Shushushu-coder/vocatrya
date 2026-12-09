@@ -108,6 +108,7 @@ import type {
   ChatLockKind,
   ExplicitModelSelection,
 } from "@/lib/agent/chatTypes";
+import { declarativeSkillById } from "@/lib/agent/skills/registry";
 
 export const AGENT_CHAT_PANEL_ID = "chat";
 
@@ -2571,6 +2572,11 @@ function useAgentChatValue(
   );
   const openSkill = useCallback(
     (skillId: string) => {
+      const declarative = declarativeSkillById(skillId);
+      if (declarative?.mode === "inline") {
+        open({ skill: declarative.id });
+        return;
+      }
       open();
       setActiveSkillDialogId(skillId);
     },

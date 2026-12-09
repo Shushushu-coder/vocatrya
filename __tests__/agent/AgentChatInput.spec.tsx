@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { AGENT_PASTE_PART_TYPE } from "@/models/agent.model";
@@ -377,7 +377,7 @@ describe("AgentChatInput", () => {
     expect(screen.getByTestId("agent-skill-careerAdvisor")).toBeInTheDocument();
 
     act(() => {
-      for (const id of ["career-advisor", "action-pilot", "interview-coach"]) {
+      for (const id of ["career-advisor", "interview-coach"]) {
         setToolbarSkillEnabled(id, false);
       }
     });
@@ -501,14 +501,31 @@ describe("AgentChatInput", () => {
     expect(chat.stop).not.toHaveBeenCalled();
   });
 
-  it("filters the slash skill menu, mounts an inline skill capsule, and strips the command on send", async () => {
-    renderComposer();
+  it("filters the slash skill menu by enabled skills, launches draftOnly skills, mounts inline capsules, and strips commands on send", async () => {
+    act(() => {
+      resetToolbarSkillsPreference();
+    });
+    chat.openSkill.mockClear();
+    const { rerender } = renderComposer();
     const box = screen.getByRole("textbox");
     await userEvent.type(box, "/");
     expect(screen.getByTestId("agent-slash-skill-menu")).toBeInTheDocument();
     expect(screen.getByTestId("agent-slash-skill-career-advisor")).toBeInTheDocument();
-    expect(screen.getByTestId("agent-slash-skill-action-pilot")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-slash-skill-interview-coach")).toBeInTheDocument();
+    expect(screen.getByTestId(`agent-slash-skill-${RESUME_EVIDENCE_SKILL_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-slash-skill-action-pilot")).not.toBeInTheDocument();
 
+    act(() => {
+      setToolbarSkillEnabled("interview-coach", false);
+    });
+    rerender(harness());
+    expect(screen.queryByTestId("agent-slash-skill-interview-coach")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId(`agent-slash-skill-${RESUME_EVIDENCE_SKILL_ID}`));
+    expect(chat.openSkill).toHaveBeenCalledWith(RESUME_EVIDENCE_SKILL_ID);
+    expect((box as HTMLTextAreaElement).value).toBe("");
+
+    await userEvent.type(box, "/");
     await userEvent.click(screen.getByTestId("agent-slash-skill-career-advisor"));
     expect((box as HTMLTextAreaElement).value).toBe("/advisor ");
     expect(screen.getByTestId("agent-active-skill-capsule")).toBeInTheDocument();
@@ -520,6 +537,23 @@ describe("AgentChatInput", () => {
     expect(outgoing.metadata).toEqual({
       vocatryaActiveSkill: { skillId: "career-advisor" },
     });
+    act(() => {
+      resetToolbarSkillsPreference();
+    });
+  });
+
+  it("launches a draftOnly slash command without discarding trailing draft text", async () => {
+    chat.openSkill.mockClear();
+    renderComposer();
+    const box = screen.getByRole("textbox");
+    await userEvent.type(box, "/evidence 帮我深挖这段实习经历");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+
+    expect(chat.openSkill).toHaveBeenCalledWith(RESUME_EVIDENCE_SKILL_ID);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect((box as HTMLTextAreaElement).value).toBe("帮我深挖这段实习经历"),
+    );
   });
 
   it("closes the active skill capsule without rewriting the current draft or history", async () => {

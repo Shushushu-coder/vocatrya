@@ -1,5 +1,5 @@
-import { AGENT_CHAT_SYSTEM_PROMPT, buildPageContextMessage, buildPasteContextMessage } from '../../src/lib/agent/prompt';
-import { APP_CONSTANTS } from '../../src/lib/constants';
+import { AGENT_CHAT_SYSTEM_PROMPT, buildPageContextMessage, buildPasteContextMessage } from '../../../src/lib/agent/prompt';
+import { APP_CONSTANTS } from '../../../src/lib/constants';
 
 type Message = Record<string, unknown>;
 

@@ -1,13 +1,19 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import JourneySection from "@/components/dashboard/JourneySection";
 import { AgentChatEmptyState } from "@/components/agent/AgentChatEmptyState";
+import { RESUME_EVIDENCE_SKILL_ID } from "@/lib/agent/skills/resumeEvidence/contract";
 import { AGENT_ROLE_TOOL_ALLOWLIST, AGENT_ROLES } from "@/lib/agent/agentRoles";
 import {
   buildAgentChatSystemPrompt,
   buildNotionPromptSection,
 } from "@/lib/agent/prompt";
 import { AGENT_ROSTER, copyFor, rosterFallback } from "@/lib/agent/roleCopy";
+import {
+  resetToolbarSkillsPreference,
+  setToolbarSkillEnabled,
+} from "@/lib/agent/skills/preferences";
+import { resetQuickShortcutsPreference } from "@/lib/dashboard/quickShortcuts";
 
 const open = vi.hoisted(() => vi.fn());
 
@@ -95,32 +101,46 @@ describe("VOCA-S3 role-boundary retirement", () => {
 });
 
 describe("homepage and empty state use the global Voca entry", () => {
-  it("opens Voca with the stage skill pre-mounted", async () => {
+  it("opens default Voca directly and allows pinning enabled skills as shortcuts", async () => {
+    resetQuickShortcutsPreference();
+    resetToolbarSkillsPreference();
     const user = userEvent.setup();
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     open.mockClear();
     render(<JourneySection jobsAbRead />);
 
-    await user.click(screen.getByTestId("journey-agent-prepare"));
-    await user.click(screen.getByTestId("journey-agent-act"));
-    await user.click(screen.getByTestId("journey-agent-review"));
+    await user.click(screen.getByTestId("quick-shortcut-voca"));
+    expect(open).toHaveBeenNthCalledWith(1);
 
-    expect(open).toHaveBeenNthCalledWith(1, { skill: "career-advisor" });
-    expect(open).toHaveBeenNthCalledWith(2, { skill: "action-pilot" });
-    expect(open).toHaveBeenNthCalledWith(3, { skill: "interview-coach" });
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    await user.click(screen.getByTestId("quick-shortcut-toggle-skill:career-advisor"));
+    await user.click(screen.getByTestId("quick-shortcut-skill:career-advisor"));
+    expect(open).toHaveBeenNthCalledWith(2, { skill: "career-advisor" });
     expect(fetchMock).not.toHaveBeenCalled();
+    resetQuickShortcutsPreference();
     vi.unstubAllGlobals();
   });
 
-  it("renders the Voca empty state without the retired role roster", () => {
-    render(<AgentChatEmptyState />);
+  it("renders the Voca empty state with enabled skills only and without retired action-pilot", () => {
+    resetToolbarSkillsPreference();
+    const { rerender } = render(<AgentChatEmptyState />);
     expect(screen.getByTestId("agent-avatar-voca")).toBeInTheDocument();
     expect(screen.getByText("Voca")).toBeInTheDocument();
+    expect(screen.getByTestId("empty-skill-career-advisor")).toBeInTheDocument();
+    expect(screen.getByTestId("empty-skill-interview-coach")).toBeInTheDocument();
+    expect(screen.getByTestId(`empty-skill-${RESUME_EVIDENCE_SKILL_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId("empty-skill-action-pilot")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-empty-self")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-roster-legend")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-avatar-pilot")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-avatar-insight")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-avatar-reflect")).not.toBeInTheDocument();
+
+    act(() => {
+      setToolbarSkillEnabled("interview-coach", false);
+    });
+    rerender(<AgentChatEmptyState />);
+    expect(screen.queryByTestId("empty-skill-interview-coach")).not.toBeInTheDocument();
+    act(() => {
+      resetToolbarSkillsPreference();
+    });
   });
 });

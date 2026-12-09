@@ -7,7 +7,8 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import JourneySection from "@/components/dashboard/JourneySection";
 import { translate } from "@/i18n/translate";
-import { journeyText } from "@/components/dashboard/journeyCopy";
+import { resetQuickShortcutsPreference } from "@/lib/dashboard/quickShortcuts";
+import { resetToolbarSkillsPreference } from "@/lib/agent/skills/preferences";
 import NextActions from "@/components/dashboard/NextActions";
 import {
   NEXT_ACTION_RULE,
@@ -82,112 +83,91 @@ beforeEach(() => {
 });
 
 describe("JourneySection", () => {
-  it("renders the three stage cards with real-route entries", () => {
+  beforeEach(() => {
+    resetQuickShortcutsPreference();
+    resetToolbarSkillsPreference();
+  });
+
+  it("renders the five default compact quick-launch cards with real routes and Voca trigger", () => {
     render(<JourneySection jobsAbRead />);
     expect(screen.getByTestId("journey-overview")).toBeInTheDocument();
-    expect(screen.getByText("Your job-search journey")).toBeInTheDocument();
-    for (const stage of ["prepare", "act", "review"]) {
-      expect(
-        screen.getByTestId(`journey-stage-${stage}`),
-      ).toBeInTheDocument();
-    }
+    expect(screen.getByText("Quick launch")).toBeInTheDocument();
     for (const [testid, href] of [
-      ["journey-entry-prepare-materials", "/dashboard/profile"],
-      ["journey-entry-prepare-resumes", "/dashboard/profile/resumes"],
-      ["journey-entry-prepare-questions", "/dashboard/questions"],
-      ["journey-entry-act-jobs", "/dashboard/myjobs"],
-      ["journey-entry-act-addJob", "/dashboard/myjobs?add-job=true"],
-      ["journey-entry-act-upcoming", "/dashboard/myjobs?tab=upcoming"],
-      ["journey-entry-act-tasks", "/dashboard/tasks"],
-      ["journey-entry-act-addTask", "/dashboard/tasks?add-task=true"],
-      ["journey-entry-review-reflection", "/dashboard/myjobs"],
-      ["journey-entry-review-practice", "/dashboard/interview"],
+      ["quick-shortcut-addJob", "/dashboard/myjobs?add-job=true"],
+      ["quick-shortcut-resumes", "/dashboard/profile/resumes"],
+      ["quick-shortcut-patrol", "/dashboard/patrol"],
+      ["quick-shortcut-upcoming", "/dashboard/myjobs?tab=upcoming"],
     ] as const) {
-      expect(screen.getByTestId(testid)).toHaveAttribute("href", href);
+      const link = screen.getByTestId(testid);
+      expect(link).toHaveAttribute("href", href);
+      expect(link.querySelectorAll("svg")).toHaveLength(2);
     }
+    expect(screen.getByTestId("quick-shortcut-voca")).toBeInTheDocument();
   });
 
-  it("shows the frozen RC intro copy", () => {
-    render(<JourneySection jobsAbRead />);
-    expect(
-      screen.getByText(/Try organizing your search as Prepare/),
-    ).toBeInTheDocument();
+  it("serves aligned zh-CN quick-launch copy from the integrated dictionary", () => {
+    expect(translate("zh-CN", "dashboard.quickLaunchTitle")).toBe("快捷入口");
+    expect(translate("zh-CN", "dashboard.quickLaunchCustomize")).toBe("自定义");
+    expect(translate("zh-CN", "dashboard.quickLaunchVocaTitle")).toBe("唤起 Voca");
   });
 
-  it("serves the exact frozen zh-CN copy from the integrated dictionary", () => {
-    const t = (key: string) => translate("zh-CN", key);
-    expect(journeyText(t, "intro")).toBe(
-      "推荐按「准备 → 行动 → 复盘」组织求职：三个阶段随时可进入，不必按顺序完成。😄",
-    );
-    expect(journeyText(t, "prepareDesc")).toBe(
-      "整理经历、准备简历，提前练好面试。",
-    );
-    expect(journeyText(t, "actDesc")).toBe(
-      "记录投了哪些岗位，跟进面试和待办。",
-    );
-    expect(journeyText(t, "reviewDesc")).toBe(
-      "记下面试问答，看看下次怎么答得更好。",
-    );
-  });
-
-  it("marks every entry with a leading icon and a trailing arrow", () => {
-    render(<JourneySection jobsAbRead />);
-    for (const testid of [
-      "journey-entry-prepare-materials",
-      "journey-entry-prepare-questions",
-      "journey-entry-act-jobs",
-      "journey-entry-act-addJob",
-      "journey-entry-act-addTask",
-      "journey-entry-review-reflection",
-    ]) {
-      // Leading affordance icon + trailing chevron keep the entries
-      // recognizable without hover (UI-RC-OVERVIEW D2).
-      expect(screen.getByTestId(testid).querySelectorAll("svg")).toHaveLength(
-        2,
-      );
-    }
-  });
-
-  it("hides gated entries instead of disabling them", () => {
+  it("hides capability-gated shortcuts instead of disabling them", () => {
     mocks.surfaces.jobMutationsEnabled = false;
     mocks.surfaces.resumeV1Enabled = false;
     render(<JourneySection jobsAbRead={false} />);
-    expect(
-      screen.queryByTestId("journey-entry-act-addJob"),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByTestId("journey-entry-prepare-resumes"),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByTestId("journey-entry-act-upcoming"),
-    ).not.toBeInTheDocument();
-    // Ungated entries stay visible.
-    expect(screen.getByTestId("journey-entry-act-jobs")).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-addJob")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-resumes")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-upcoming")).not.toBeInTheDocument();
+    expect(screen.getByTestId("quick-shortcut-patrol")).toBeInTheDocument();
+    expect(screen.getByTestId("quick-shortcut-voca")).toBeInTheDocument();
   });
 
-  it("opens the existing agent panel from every stage slot — nothing else", async () => {
+  it("lets users customize, reorder, persist, and reset shortcuts", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<JourneySection jobsAbRead />);
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+
+    // Pin question bank and unpin resumes
+    await user.click(screen.getByTestId("quick-shortcut-toggle-questions"));
+    expect(screen.getByTestId("quick-shortcut-questions")).toHaveAttribute(
+      "href",
+      "/dashboard/questions",
+    );
+    await user.click(screen.getByTestId("quick-shortcut-toggle-resumes"));
+    expect(screen.queryByTestId("quick-shortcut-resumes")).not.toBeInTheDocument();
+
+    // Move patrol above addJob
+    await user.click(screen.getByTestId("quick-shortcut-move-up-patrol"));
+
+    // Remount to prove persistence
+    unmount();
+    render(<JourneySection jobsAbRead />);
+    const renderedIds = Array.from(
+      screen
+        .getByTestId("journey-overview")
+        .querySelectorAll('[data-testid^="quick-shortcut-"]'),
+    ).map((el) => el.getAttribute("data-testid"));
+    expect(renderedIds[0]).toBe("quick-shortcut-patrol");
+    expect(renderedIds[1]).toBe("quick-shortcut-addJob");
+    expect(renderedIds).toContain("quick-shortcut-questions");
+
+    // Reset back to defaults
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    await user.click(screen.getByTestId("quick-shortcuts-reset"));
+    expect(screen.getByTestId("quick-shortcut-resumes")).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-questions")).not.toBeInTheDocument();
+  });
+
+  it("opens default Voca directly with zero network side effects", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     render(<JourneySection jobsAbRead />);
-    const prepare = screen.getByTestId("journey-agent-prepare");
-    const act = screen.getByTestId("journey-agent-act");
-    const review = screen.getByTestId("journey-agent-review");
-    expect(prepare).toHaveTextContent("Ask Voca");
-    expect(act).toHaveTextContent("Ask Voca");
-    expect(review).toHaveTextContent("Ask Voca");
-    for (const button of [prepare, act, review]) {
-      expect(button.textContent).not.toMatch(/notion/i);
-    }
-    await user.click(prepare);
+    const vocaBtn = screen.getByTestId("quick-shortcut-voca");
+    expect(vocaBtn).toHaveTextContent("Ask Voca");
+    await user.click(vocaBtn);
     expect(mocks.open).toHaveBeenCalledTimes(1);
-    await user.click(review);
-    expect(mocks.open).toHaveBeenCalledTimes(2);
-    // No conversation, message, or prefilled context: open() is the whole
-    // contract — with multi-agent landed, the same single entry passes the
-    // stage's role (prepare→Insight, act→Pilot, review→Reflect).
-    expect(mocks.open).toHaveBeenNthCalledWith(1, { skill: "career-advisor" });
-    expect(mocks.open).toHaveBeenNthCalledWith(2, { skill: "interview-coach" });
+    expect(mocks.open).toHaveBeenNthCalledWith(1);
     expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });

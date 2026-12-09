@@ -152,6 +152,7 @@ function normalizeActiveSkillId(value: unknown): string | null | undefined {
   if (value === null) return null;
   if (typeof value !== "string") return undefined;
   const normalized = value.trim();
+  if (normalized === "action-pilot") return null;
   return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(normalized) ? normalized : undefined;
 }
 

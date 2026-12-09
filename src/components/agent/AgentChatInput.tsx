@@ -58,11 +58,13 @@ import { insertDictationText } from "@/lib/dictation/insert";
 import {
   activeSkillActivationFromMessages,
   AGENT_ACTIVE_SKILL_METADATA_KEY,
-  DECLARATIVE_SKILLS,
+  builtInSkillById,
   declarativeSkillById,
+  parseLeadingBuiltInSkillCommand,
   parseLeadingSkillCommand,
   skillMatchesSlashFilter,
 } from "@/lib/agent/skills/registry";
+import { useToolbarSkills } from "@/lib/agent/skills/preferences";
 
 import { useI18n, type TranslateFn } from "@/i18n";
 
@@ -145,7 +147,9 @@ function AgentChatComposer() {
     messages,
     context,
     skillMountRequest,
+    openSkill,
   } = useAgentChat();
+  const { enabledSkills } = useToolbarSkills();
   const controller = usePromptInputController();
   const { t, formatNumber } = useI18n();
   const formatChars = (n: number) => formatNumber(n);
@@ -167,7 +171,7 @@ function AgentChatComposer() {
   const slashFilter = text.startsWith("/") && !/\s/.test(text) ? text.slice(1) : null;
   const slashMatches = slashFilter === null
     ? []
-    : DECLARATIVE_SKILLS.filter((skill) =>
+    : enabledSkills.filter((skill) =>
         skillMatchesSlashFilter(
           skill,
           slashFilter,
@@ -239,6 +243,13 @@ function AgentChatComposer() {
   };
 
   const submit = (submitted: string) => {
+    const builtInSlash = parseLeadingBuiltInSkillCommand(submitted, enabledSkills);
+    if (builtInSlash && builtInSlash.skill.declarative?.mode !== "inline") {
+      const remainingDraft = builtInSlash.rest;
+      window.setTimeout(() => setInput(remainingDraft), 0);
+      openSkill?.(builtInSlash.skill.id);
+      return;
+    }
     const slashCommand = parseLeadingSkillCommand(submitted);
     const trimmed = (slashCommand ? slashCommand.rest : submitted).trim();
     const outgoingSkillId = slashCommand?.skill.id ?? activeSkillId;
@@ -343,13 +354,18 @@ function AgentChatComposer() {
 
   const chooseSlashSkill = useCallback(
     (skillId: string) => {
-      const skill = declarativeSkillById(skillId);
+      const skill = builtInSkillById(skillId);
       if (!skill) return;
-      setPendingSkillActivation(skill.id);
-      setInput(`${skill.slashCommand} `);
-      textareaRef.current?.focus();
+      if (skill.declarative?.mode === "inline") {
+        setPendingSkillActivation(skill.id);
+        setInput(`${skill.slashCommand} `);
+        textareaRef.current?.focus();
+        return;
+      }
+      setInput("");
+      openSkill?.(skill.id);
     },
-    [setInput],
+    [openSkill, setInput],
   );
 
   const isGenerating = status === "submitted" || status === "streaming";

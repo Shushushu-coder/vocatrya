@@ -1,6 +1,6 @@
-import { parseResumeReview } from '../../src/lib/ai/resumeReview/parse';
-import { APP_CONSTANTS } from '../../src/lib/constants';
-import { AgentAddJobSchema } from '../../src/models/agent.schema';
+import { parseResumeReview } from '../../../src/lib/ai/resumeReview/parse';
+import { APP_CONSTANTS } from '../../../src/lib/constants';
+import { AgentAddJobSchema } from '../../../src/models/agent.schema';
 
 type AssertionResult = { pass: boolean; score: number; reason: string };
 type ToolCall = { name: string; args: Record<string, any> };
