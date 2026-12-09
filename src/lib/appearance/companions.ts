@@ -424,6 +424,21 @@ export function isDefaultCompanionAppearance(
   );
 }
 
+/**
+ * Returns true when all three subagent / journey stage colors match the
+ * primary Voca color ("follow primary color" mode).
+ */
+export function isSubagentFollowingVoca(
+  appearance: CompanionAppearanceSettings,
+): boolean {
+  const vocaColor = appearance.voca.color;
+  return (
+    appearance.insight.color === vocaColor &&
+    appearance.pilot.color === vocaColor &&
+    appearance.reflect.color === vocaColor
+  );
+}
+
 export function validateCompanionAppearancePatch(
   raw: unknown,
 ):

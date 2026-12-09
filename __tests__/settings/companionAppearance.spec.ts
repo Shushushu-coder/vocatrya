@@ -7,6 +7,7 @@ import {
   COMPANION_SHAPES,
   DEFAULT_COMPANION_APPEARANCE,
   isDefaultCompanionAppearance,
+  isSubagentFollowingVoca,
   normalizeCompanionAppearance,
 } from "@/lib/appearance/companions";
 import {
@@ -79,7 +80,7 @@ describe("companion appearance model and persistence patch", () => {
     expect(isDefaultCompanionAppearance(normalized)).toBe(false);
   });
 
-  it("clears display.companions cleanly when reset to undefined", () => {
+  it("clears display.companions cleanly when reset to undefined or null", () => {
     const existing = {
       display: {
         theme: "light",
@@ -88,19 +89,33 @@ describe("companion appearance model and persistence patch", () => {
         },
       },
     };
-    const prepared = prepareSettingsPatch({
-      display: { companions: undefined },
-    });
-    expect(prepared.ok).toBe(true);
-    if (!prepared.ok) return;
+    for (const resetValue of [undefined, null] as const) {
+      const prepared = prepareSettingsPatch({
+        display: { companions: resetValue },
+      });
+      expect(prepared.ok).toBe(true);
+      if (!prepared.ok) return;
 
-    const merged = mergeSettingsDocument(existing, prepared.patch);
-    const display = merged.display as Record<string, unknown>;
-    expect(display.theme).toBe("light");
-    expect("companions" in display).toBe(false);
-    expect(normalizeCompanionAppearance(display.companions)).toEqual(
-      DEFAULT_COMPANION_APPEARANCE,
-    );
+      const merged = mergeSettingsDocument(existing, prepared.patch);
+      const display = merged.display as Record<string, unknown>;
+      expect(display.theme).toBe("light");
+      expect("companions" in display).toBe(false);
+      expect(normalizeCompanionAppearance(display.companions)).toEqual(
+        DEFAULT_COMPANION_APPEARANCE,
+      );
+    }
+  });
+
+  it("detects when subagent colors follow Voca primary color", () => {
+    expect(isSubagentFollowingVoca(DEFAULT_COMPANION_APPEARANCE)).toBe(false);
+    expect(
+      isSubagentFollowingVoca({
+        voca: { color: "lime", shape: "squircle" },
+        insight: { color: "lime", shape: "squircle" },
+        pilot: { color: "lime", shape: "gumdrop" },
+        reflect: { color: "lime", shape: "blossom" },
+      }),
+    ).toBe(true);
   });
 
   it("rejects invalid companion roles, colors, and shapes", () => {

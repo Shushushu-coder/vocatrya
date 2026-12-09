@@ -6,6 +6,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import DisplaySettings from "@/components/settings/DisplaySettings";
+import { CompanionAppearanceProvider } from "@/context/CompanionAppearanceContext";
 
 vi.mock("@/i18n", () => ({
   useI18n: () => ({
@@ -334,5 +335,126 @@ describe("DisplaySettings — instant apply & autosave (SET-03)", () => {
         "saved",
       ),
     );
+  });
+});
+
+describe("DisplaySettings — companion appearance & subagent themes", () => {
+  beforeEach(() => {
+    getUserSettings.mockReset();
+    updateDisplaySettings.mockReset();
+    toastError.mockReset();
+    toastSuccess.mockReset();
+    setTheme.mockReset();
+    currentTheme = "light";
+    currentSystemTheme = "light";
+  });
+
+  it("places Voca above optional subagent themes, updates stage previews on preset click, supports follow-Voca mode, and resets via null", async () => {
+    let savedCompanions: Record<string, unknown> | undefined = undefined;
+    getUserSettings.mockResolvedValue({
+      success: true,
+      data: {
+        userId: "u-1",
+        settings: {
+          ai: { provider: "ollama", model: undefined },
+          display: { theme: "light" },
+        },
+      },
+    });
+    updateDisplaySettings.mockImplementation(
+      async (patch: { companions?: Record<string, unknown> | null }) => {
+        if ("companions" in patch) {
+          savedCompanions =
+            patch.companions === null ? undefined : patch.companions;
+        }
+        return {
+          success: true,
+          data: {
+            userId: "u-1",
+            settings: {
+              ai: { provider: "ollama", model: undefined },
+              display: {
+                theme: "light",
+                ...(savedCompanions ? { companions: savedCompanions } : {}),
+              },
+            },
+          },
+        };
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <CompanionAppearanceProvider>
+        <DisplaySettings />
+      </CompanionAppearanceProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("companion-slot-voca")).toBeInTheDocument(),
+    );
+
+    // Primary Voca card renders before optional subagent themes.
+    const vocaSlot = screen.getByTestId("companion-slot-voca");
+    const subagentThemes = screen.getByTestId("companion-subagent-themes");
+    expect(
+      Boolean(
+        vocaSlot.compareDocumentPosition(subagentThemes) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Selecting a multi-color preset immediately updates the 3 journey stage previews.
+    await user.click(screen.getByTestId("companion-preset-botanical"));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("companion-stage-preview-prepare"),
+      ).toHaveAttribute("data-stage-color", "teal"),
+    );
+    expect(screen.getByTestId("companion-stage-preview-act")).toHaveAttribute(
+      "data-stage-color",
+      "lime",
+    );
+    expect(
+      screen.getByTestId("companion-stage-preview-review"),
+    ).toHaveAttribute("data-stage-color", "rose");
+
+    // Switching to Follow Voca syncs all 3 stages to Voca's current color, and subsequent Voca color picks keep them synced.
+    await user.click(screen.getByTestId("companion-preset-follow"));
+    await waitFor(() =>
+      expect(screen.getByTestId("companion-preset-follow")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(
+      screen.getByTestId("companion-stage-preview-prepare"),
+    ).toHaveAttribute("data-stage-color", "emerald");
+
+    await user.click(screen.getByTestId("companion-color-voca-lime"));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("companion-stage-preview-prepare"),
+      ).toHaveAttribute("data-stage-color", "lime"),
+    );
+    expect(
+      screen.getByTestId("companion-stage-preview-review"),
+    ).toHaveAttribute("data-stage-color", "lime");
+
+    // Reset button sends explicit `null` (safe across Next.js Server Action serialization) and restores defaults.
+    const resetBtn = screen.getByTestId("companion-appearance-reset");
+    expect(resetBtn).not.toBeDisabled();
+    await user.click(resetBtn);
+
+    await waitFor(() =>
+      expect(updateDisplaySettings).toHaveBeenLastCalledWith({
+        companions: null,
+      }),
+    );
+    await waitFor(() => expect(resetBtn).toBeDisabled());
+    expect(
+      screen.getByTestId("companion-stage-preview-prepare"),
+    ).toHaveAttribute("data-stage-color", "cobalt");
+    expect(toastError).not.toHaveBeenCalled();
   });
 });

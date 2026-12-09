@@ -238,7 +238,7 @@ function prepareDisplayPatch(display: JsonObject): PreparedSettingsPatch {
       }
       patch.theme = value;
     } else if (key === "companions") {
-      if (value === undefined) {
+      if (value === undefined || value === null) {
         patch.companions = undefined;
         continue;
       }

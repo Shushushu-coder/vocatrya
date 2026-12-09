@@ -24,11 +24,14 @@ import {
   COMPANION_SHAPE_IDS,
   DEFAULT_COMPANION_APPEARANCE,
   isDefaultCompanionAppearance,
+  isSubagentFollowingVoca,
+  JOURNEY_STAGE_TO_ROLE,
   normalizeCompanionAppearance,
   type CompanionAppearanceRole,
   type CompanionAppearanceSettings,
   type CompanionColorId,
   type CompanionShapeId,
+  type JourneyStageKey,
 } from "@/lib/appearance/companions";
 import { cn } from "@/lib/utils";
 import type { DisplaySettings as DisplaySettingsData } from "@/models/userSettings.model";
@@ -43,6 +46,15 @@ const THEME_OPTIONS: { value: ThemeValue; labelKey: string }[] = [
 
 const ROLE_SLOTS: { role: CompanionAppearanceRole; labelKey: string }[] = [
   { role: "voca", labelKey: "settings.companionSlotVoca" },
+];
+
+const JOURNEY_STAGE_PREVIEWS: {
+  stage: JourneyStageKey;
+  titleKey: string;
+}[] = [
+  { stage: "prepare", titleKey: "dashboard.journeyPrepareTitle" },
+  { stage: "act", titleKey: "dashboard.journeyActTitle" },
+  { stage: "review", titleKey: "dashboard.journeyReviewTitle" },
 ];
 
 const PRESET_LABEL_KEY: Record<string, string> = {
@@ -201,7 +213,7 @@ function DisplaySettingsPanel() {
           try {
             const result = await updateDisplaySettings({
               companions: isDefaultCompanionAppearance(intent)
-                ? undefined
+                ? null
                 : intent,
             });
             const echoed = normalizeCompanionAppearance(
@@ -268,6 +280,16 @@ function DisplaySettingsPanel() {
   const handleRoleColorSelect = useCallback(
     (role: CompanionAppearanceRole, color: CompanionColorId) => {
       const current = selectionCompanionsRef.current;
+      if (role === "voca" && isSubagentFollowingVoca(current)) {
+        commitCompanions({
+          ...current,
+          voca: { ...current.voca, color },
+          insight: { ...current.insight, color },
+          pilot: { ...current.pilot, color },
+          reflect: { ...current.reflect, color },
+        });
+        return;
+      }
       commitCompanions({
         ...current,
         [role]: { ...current[role], color },
@@ -275,6 +297,17 @@ function DisplaySettingsPanel() {
     },
     [commitCompanions],
   );
+
+  const handleFollowVocaSelect = useCallback(() => {
+    const current = selectionCompanionsRef.current;
+    const color = current.voca.color;
+    commitCompanions({
+      ...current,
+      insight: { ...current.insight, color },
+      pilot: { ...current.pilot, color },
+      reflect: { ...current.reflect, color },
+    });
+  }, [commitCompanions]);
 
   const handleRoleShapeSelect = useCallback(
     (role: CompanionAppearanceRole, shape: CompanionShapeId) => {
@@ -365,6 +398,7 @@ function DisplaySettingsPanel() {
   }
 
   const isDefaultAppearance = isDefaultCompanionAppearance(appearance);
+  const followingVoca = isSubagentFollowingVoca(appearance);
 
   return (
     <div className="space-y-8">
@@ -460,55 +494,7 @@ function DisplaySettingsPanel() {
           </Button>
         </div>
 
-        {/* One-click color harmony presets */}
-        <div className="space-y-2">
-          <p className="text-xs font-medium text-muted-foreground">
-            {t("settings.companionPresetsLabel")}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {COMPANION_COLOR_PRESETS.map((preset) => {
-              const isActive =
-                appearance.insight.color === preset.colors.insight &&
-                appearance.pilot.color === preset.colors.pilot &&
-                appearance.reflect.color === preset.colors.reflect;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  data-testid={`companion-preset-${preset.id}`}
-                  aria-pressed={isActive}
-                  onClick={() => handlePresetSelect(preset.colors)}
-                  className={cn(
-                    "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
-                    isActive
-                      ? "border-primary bg-primary/10 text-foreground"
-                      : "border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                  )}
-                >
-                  <span className="inline-flex items-center -space-x-1">
-                    {(["insight", "pilot", "reflect"] as const).map((role) => {
-                      const [c1, c2] =
-                        COMPANION_COLORS[preset.colors[role]].avatarGradient;
-                      return (
-                        <span
-                          key={role}
-                          className="h-3.5 w-3.5 rounded-full ring-1 ring-background"
-                          style={{
-                            background: `linear-gradient(135deg, ${c1}, ${c2})`,
-                          }}
-                          aria-hidden="true"
-                        />
-                      );
-                    })}
-                  </span>
-                  <span>{t(PRESET_LABEL_KEY[preset.id])}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Per-stage / per-companion color & shape customization */}
+        {/* Primary Voca companion color & shape customization */}
         <div className="grid max-w-2xl gap-3">
           {ROLE_SLOTS.map(({ role, labelKey }) => {
             const currentStyle = appearance[role];
@@ -621,6 +607,112 @@ function DisplaySettingsPanel() {
               </div>
             );
           })}
+        </div>
+
+        {/* Optional subagent & homepage journey stage color themes */}
+        <div
+          className="max-w-2xl space-y-3 rounded-lg border border-border/80 bg-muted/20 p-4"
+          data-testid="companion-subagent-themes"
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-foreground">
+              {t("settings.companionPresetsLabel")}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {t("settings.companionPresetsDescription")}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="companion-preset-follow"
+              aria-pressed={followingVoca}
+              onClick={handleFollowVocaSelect}
+              className={cn(
+                "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                followingVoca
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+              )}
+            >
+              <span
+                className="h-3.5 w-3.5 rounded-full ring-1 ring-background"
+                style={{
+                  background: `linear-gradient(135deg, ${COMPANION_COLORS[appearance.voca.color].avatarGradient[0]}, ${COMPANION_COLORS[appearance.voca.color].avatarGradient[1]})`,
+                }}
+                aria-hidden="true"
+              />
+              <span>{t("settings.companionPresetFollow")}</span>
+            </button>
+            {COMPANION_COLOR_PRESETS.map((preset) => {
+              const isActive =
+                !followingVoca &&
+                appearance.insight.color === preset.colors.insight &&
+                appearance.pilot.color === preset.colors.pilot &&
+                appearance.reflect.color === preset.colors.reflect;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`companion-preset-${preset.id}`}
+                  aria-pressed={isActive}
+                  onClick={() => handlePresetSelect(preset.colors)}
+                  className={cn(
+                    "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                    isActive
+                      ? "border-primary bg-primary/10 text-foreground"
+                      : "border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                  )}
+                >
+                  <span className="inline-flex items-center -space-x-1">
+                    {(["insight", "pilot", "reflect"] as const).map((role) => {
+                      const [c1, c2] =
+                        COMPANION_COLORS[preset.colors[role]].avatarGradient;
+                      return (
+                        <span
+                          key={role}
+                          className="h-3.5 w-3.5 rounded-full ring-1 ring-background"
+                          style={{
+                            background: `linear-gradient(135deg, ${c1}, ${c2})`,
+                          }}
+                          aria-hidden="true"
+                        />
+                      );
+                    })}
+                  </span>
+                  <span>{t(PRESET_LABEL_KEY[preset.id])}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {JOURNEY_STAGE_PREVIEWS.map(({ stage, titleKey }) => {
+              const role = JOURNEY_STAGE_TO_ROLE[stage];
+              const style = appearance[role];
+              const tone = COMPANION_COLORS[style.color].stageTone;
+              return (
+                <div
+                  key={stage}
+                  data-testid={`companion-stage-preview-${stage}`}
+                  data-stage-color={style.color}
+                  className={cn(
+                    "flex items-center gap-2 rounded-md border px-2.5 py-2 transition-colors",
+                    tone.card,
+                  )}
+                >
+                  <AgentRoleAvatar role={role} size={20} motion="static" />
+                  <div className="min-w-0 flex-1">
+                    <p className={cn("truncate text-xs font-medium", tone.title)}>
+                      {t(titleKey)}
+                    </p>
+                    <p className={cn("truncate text-[11px]", tone.desc)}>
+                      {t(COLOR_LABEL_KEY[style.color])}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>

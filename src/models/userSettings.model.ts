@@ -24,8 +24,8 @@ export interface AiSettings {
 
 export interface DisplaySettings {
   theme: "light" | "dark" | "system";
-  /** Optional per-role ceramic color & shape overrides (linked with homepage journey boards). */
-  companions?: CompanionAppearancePatch;
+  /** Optional per-role ceramic color & shape overrides (linked with homepage journey boards). Pass `null` to reset to defaults. */
+  companions?: CompanionAppearancePatch | null;
 }
 
 /**
