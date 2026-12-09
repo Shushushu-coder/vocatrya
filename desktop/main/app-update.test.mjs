@@ -114,7 +114,6 @@ function makeService(root, { apiBaseUrl, channel = "stable", spawnImpl, requestQ
     spawnImpl,
     execPath: "C:\\Apps\\Vocatrya\\Vocatrya.exe",
     pid: 4242,
-    powershellExe: "powershell.exe",
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
 }
@@ -750,7 +749,7 @@ describe("startDownload pipeline", () => {
 });
 
 describe("install handoff", () => {
-  it("spawns the staged PowerShell handoff and quits through the lifecycle", async () => {
+  it("spawns the staged handoff through an independent launcher and quits through the lifecycle", async () => {
     const root = makeRoot();
     const rig = await startServer((req, res) => {
       const base = `http://127.0.0.1:${rig.server.address().port}`;
@@ -765,10 +764,13 @@ describe("install handoff", () => {
 
     expect(spawnImpl).toHaveBeenCalledOnce();
     const [exe, args, options] = spawnImpl.mock.calls[0];
-    expect(exe).toBe("powershell.exe");
-    expect(args).toContain("-NoProfile");
-    const scriptPath = args[args.indexOf("-File") + 1];
+    expect(exe).toBe("wscript.exe");
+    const [launcherPath, scriptPath] = args;
     expect(options.detached).toBe(true);
+    const launcher = fs.readFileSync(launcherPath, "utf8");
+    expect(launcher).toContain("Wscript.Shell");
+    expect(launcher).toContain("WScript.Arguments.Item(0)");
+    expect(launcher).not.toContain(scriptPath);
     const script = fs.readFileSync(scriptPath, "utf8");
     expect(script).toContain("Wait-Process -Id 4242");
     expect(script).toContain(INSTALLER_NAME);

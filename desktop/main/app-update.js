@@ -218,7 +218,6 @@ function createAppUpdateService({
   platform = process.platform,
   execPath = process.execPath,
   pid = process.pid,
-  powershellExe = "powershell.exe",
   isPackaged = undefined,
   appVersion = undefined,
   logFilePath = null,
@@ -979,6 +978,21 @@ function createAppUpdateService({
     return { ok: true, cancelled };
   }
 
+  function buildInstallLauncherScript() {
+    // Windows Script Host is the independent boundary: the update PowerShell
+    // must not remain a direct child of the quitting Electron process. Keep the
+    // launcher ASCII-only and pass the potentially non-ASCII script path as an
+    // argument rather than embedding it in the script text.
+    return [
+      "Set shell = CreateObject(\"Wscript.Shell\")",
+      "If WScript.Arguments.Count >= 1 Then",
+      "  scriptPath = WScript.Arguments.Item(0)",
+      "  shell.Run \"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \" & Chr(34) & scriptPath & Chr(34), 0, False",
+      "End If",
+      "",
+    ].join("\r\n");
+  }
+
   function buildInstallScript({ installerPath, resultPath, targetVersion = "", logPath = null }) {
     const effectiveLogPath = logPath || path.join(cacheDir, "install-update.log");
     const versionLabel = targetVersion ? `Vocatrya ${targetVersion}` : "Vocatrya";
@@ -1001,6 +1015,8 @@ function createAppUpdateService({
       "    Add-Content -LiteralPath $logPath -Value ('{0} {1}' -f (Get-Date -Format 'o'), $msg) -Encoding utf8",
       "  } catch {}",
       "}",
+      "",
+      `Write-UpdateLog ("handoff started pid=${pid} target=" + $versionLabel + " installDir=" + $installDir)`,
       "",
       "$uiEnabled = $false",
       "$form = $null",
@@ -1061,8 +1077,6 @@ function createAppUpdateService({
       "    try { $form.Close(); $form.Dispose() } catch {}",
       "  }",
       "}",
-      "",
-      `Write-UpdateLog ("handoff started pid=${pid} target=" + $versionLabel + " installDir=" + $installDir)`,
       "",
       "# Wait for the main Electron process to exit while keeping the progress window responsive.",
       "$mainDeadline = (Get-Date).AddSeconds(90)",
@@ -1181,6 +1195,7 @@ function createAppUpdateService({
     }
     const resultPath = path.join(cacheDir, INSTALL_RESULT_FILE_NAME);
     const scriptPath = path.join(cacheDir, "apply-update.ps1");
+    const launcherPath = path.join(cacheDir, "apply-update-launcher.vbs");
     await fsImpl.promises.mkdir(cacheDir, { recursive: true });
     await fsImpl.promises.writeFile(
       scriptPath,
@@ -1192,9 +1207,10 @@ function createAppUpdateService({
       }),
       "utf8",
     );
+    await fsImpl.promises.writeFile(launcherPath, buildInstallLauncherScript(), "utf8");
     const child = spawnImpl(
-      powershellExe,
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      "wscript.exe",
+      [launcherPath, scriptPath],
       { detached: true, stdio: "ignore", windowsHide: true },
     );
     if (child && typeof child.unref === "function") child.unref();
