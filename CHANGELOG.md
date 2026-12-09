@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.5.0...v1.5.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* close Voca default execution and quick-launch gaps
+
+### Other Changes
+
+* refresh non-task prompt golden for execution guidance
+* add bilingual release notes for 1.5.1
+
+
 ## [1.5.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.5.0-rc...v1.5.0) (2026-12-08)
 
 
