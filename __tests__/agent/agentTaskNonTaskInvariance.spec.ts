@@ -2,10 +2,9 @@
 /**
  * Non-task invariance (spec 16.7): for conversations without a task binding,
  * prompts, tool sets, approval policy and the rendered career-dialogue
- * context are identical to the pre-harness implementation. The golden file
- * (fixtures/agentPromptToolsNonTaskGolden.json) holds sha256 hashes and tool
- * lists produced by the pre-card-C prompt.ts / toolPermissions.ts (regenerated from
- * main 0f9c4659 when the harness was merged, so read_webpage is included).
+ * context do not change accidentally. The golden file
+ * (fixtures/agentPromptToolsNonTaskGolden.json) holds the approved sha256
+ * prompt hashes and tool lists; intentional prompt changes must regenerate it.
  */
 import { createHash } from "node:crypto";
 import { buildAgentChatSystemPrompt } from "@/lib/agent/prompt";
