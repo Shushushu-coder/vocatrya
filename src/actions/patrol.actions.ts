@@ -1,5 +1,7 @@
 "use server";
 
+import { after } from "next/server";
+import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/models/action.model";
 import { requireUser } from "./shared";
 import {
@@ -41,7 +43,9 @@ export async function createPatrolSourceAction(
 ): Promise<ActionResult<Awaited<ReturnType<typeof createPatrolSource>>>> {
   try {
     const user = await requireUser();
-    return { success: true, data: await createPatrolSource(user.id, input) };
+    const data = await createPatrolSource(user.id, input, { afterCreate: after });
+    revalidatePath("/dashboard/patrol");
+    return { success: true, data };
   } catch (error) {
     return patrolError(error, "Failed to create patrol source");
   }

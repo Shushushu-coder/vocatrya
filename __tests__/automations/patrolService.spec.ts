@@ -2,6 +2,8 @@
 import { PrismaClient } from "@prisma/client";
 import {
   acceptPatrolPosting,
+  createPatrolSource,
+  listPatrolDashboard,
   cancelActivePatrolRun,
   dismissPatrolPosting,
   dismissPatrolPostings,
@@ -276,4 +278,24 @@ describe("patrol batch scheduling", () => {
     expect(new Set(calls)).toEqual(new Set([first.id, second.id]));
     expect(started.run?.status).toBe("RUNNING");
   });
+});
+
+it("persists local terms before deferred generation and preserves later edits", async () => {
+  const work: Array<() => Promise<void>> = [];
+  const executeStructured = vi.fn(async () => {
+    await prisma.patrolSource.updateMany({
+      where: { userId },
+      data: { termsCustomized: true, strictTermsJson: JSON.stringify(["Custom"]) },
+    });
+    return { status: "NOT_CONFIGURED" as const };
+  });
+  const result = await createPatrolSource(userId, {
+    companyName: "Example", listUrl: "https://careers.example.com", seedKeywords: ["产品经理"],
+  }, { dbClient: prisma, afterCreate: task => work.push(task), executeStructured });
+  expect(executeStructured).not.toHaveBeenCalled();
+  expect(result.source.strictTerms).toContain("产品经理");
+  expect((await listPatrolDashboard(userId, { dbClient: prisma })).sources[0].id).toBe(result.source.id);
+  await work[0]();
+  expect(executeStructured).toHaveBeenCalledOnce();
+  expect((await listPatrolDashboard(userId, { dbClient: prisma })).sources[0].strictTerms).toEqual(["Custom"]);
 });

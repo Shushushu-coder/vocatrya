@@ -155,7 +155,7 @@ describe("patrol render service", () => {
       },
     });
     expect(hidden.options.webPreferences.partition.startsWith("persist:")).toBe(false);
-    expect(hidden.session.setProxy).toHaveBeenCalledWith({ mode: "direct" });
+    expect(hidden.session.setProxy).toHaveBeenCalledWith({ mode: "fixed_servers", proxyRules: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/), proxyBypassRules: "<-loopback>" });
     expect(hidden.session.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith("disable_non_proxied_udp");
     const openHandler = hidden.webContents.setWindowOpenHandler.mock.calls[0][0];
     expect(openHandler({ url: "https://example.com" })).toEqual({ action: "deny" });

@@ -22,6 +22,7 @@ import {
   type RunPatrolSourceInspectionDeps,
   type RunPatrolSourceInspectionInput,
 } from "./matcher/pipeline";
+import { expandPatrolKeywordsLocally } from "./matcher/localDictionary";
 import { PATROL_MATCH, type PatrolMatchMode, type PatrolStructuredExecutor } from "./matcher/types";
 import { dedupePatrolTerms, sanitizePatrolText } from "./matcher/text";
 import { parsePatrolStringArray, serializePatrolStringArray } from "./matcher/terms";
@@ -232,6 +233,7 @@ const patrolPostingSelect = {
 } satisfies Prisma.PatrolDiscoveredPostingSelect;
 
 export interface PatrolServiceDeps {
+  afterCreate?: (work: () => Promise<void>) => void;
   dbClient?: PrismaClient;
   executeStructured?: PatrolStructuredExecutor;
   runInspection?: (
@@ -456,6 +458,7 @@ export async function createPatrolSource(
     throw new PatrolServiceError("PATROL_VALIDATION", "At least one strict term is required");
   }
 
+  const local = expandPatrolKeywordsLocally(seedKeywords);
   const created = await db.patrolSource.create({
     data: {
       userId,
@@ -464,15 +467,23 @@ export async function createPatrolSource(
       normalizedListUrl,
       seedKeywordsJson: serializePatrolStringArray(seedKeywords),
       matchMode: parsed.matchMode ?? "RELATED",
-      strictTermsJson: serializePatrolStringArray(persistProvidedTerms ? strictTerms : seedKeywords),
-      relatedTermsJson: serializePatrolStringArray(persistProvidedTerms ? relatedTerms : []),
+      strictTermsJson: serializePatrolStringArray(persistProvidedTerms ? strictTerms : local.strictTerms),
+      relatedTermsJson: serializePatrolStringArray(persistProvidedTerms ? relatedTerms : local.relatedTerms),
       termsCustomized: persistProvidedTerms ? parsed.termsCustomized === true : false,
       locationsJson: serializePatrolStringArray(cleanTerms(parsed.locations ?? [], 12)),
     },
     select: { id: true },
   });
 
-  const expansion = persistProvidedTerms
+  if (!persistProvidedTerms && deps.afterCreate) {
+    deps.afterCreate(async () => {
+      await expandAndPersistPatrolKeywords(
+        { userId, sourceId: created.id, expectedSeeds: serializePatrolStringArray(seedKeywords) },
+        { dbClient: db, executeStructured: deps.executeStructured },
+      );
+    });
+  }
+  const expansion = persistProvidedTerms || deps.afterCreate
     ? null
     : await expandCreatedOrUpdatedSource(db, userId, created.id, deps);
   return {

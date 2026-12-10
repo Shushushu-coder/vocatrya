@@ -217,6 +217,7 @@ export async function expandAndPersistPatrolKeywords(
   input: {
     userId: string;
     sourceId: string;
+    expectedSeeds?: string;
     forceRegenerate?: boolean;
     operationId?: string;
     signal?: AbortSignal;
@@ -238,6 +239,9 @@ export async function expandAndPersistPatrolKeywords(
     throw new PatrolKeywordExpansionError("PATROL_SOURCE_NOT_FOUND", "Patrol source not found");
   }
 
+  if (input.expectedSeeds !== undefined && source.seedKeywordsJson !== input.expectedSeeds) {
+    return { ...localExpansionResult([], "FAILED", 0, "STALE_SOURCE"), sourceId: source.id, persisted: false, skippedCustomized: false };
+  }
   const seedKeywords = parsePatrolStringArray(source.seedKeywordsJson);
   const expansion = await expandPatrolKeywords({
     userId: input.userId,
@@ -261,8 +265,15 @@ export async function expandAndPersistPatrolKeywords(
     };
   }
 
-  await db.patrolSource.update({
-    where: { id: source.id },
+  const updated = await db.patrolSource.updateMany({
+    where: {
+      id: source.id,
+      userId: input.userId,
+      seedKeywordsJson: source.seedKeywordsJson,
+      termsCustomized: source.termsCustomized,
+      strictTermsJson: source.strictTermsJson,
+      relatedTermsJson: source.relatedTermsJson,
+    },
     data: {
       strictTermsJson: serializePatrolStringArray(expansion.strictTerms),
       relatedTermsJson: serializePatrolStringArray(expansion.relatedTerms),
@@ -272,7 +283,7 @@ export async function expandAndPersistPatrolKeywords(
   return {
     ...expansion,
     sourceId: source.id,
-    persisted: true,
+    persisted: updated.count === 1,
     skippedCustomized: false,
   };
 }

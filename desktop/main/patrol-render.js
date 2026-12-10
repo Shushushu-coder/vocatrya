@@ -1,3 +1,5 @@
+const { resolvePatrolHost } = require("./patrol-dns.cjs");
+const { openPatrolProxy } = require("./patrol-proxy.cjs");
 const { randomUUID } = require("node:crypto");
 const { lookup: dnsLookup } = require("node:dns/promises");
 const { isIP } = require("node:net");
@@ -202,7 +204,7 @@ async function resolvePublicAddress(host, resolveHost) {
   return normalized[0];
 }
 
-function createUrlValidator(resolveHost) {
+function createUrlValidator(resolveHost, approved) {
   const validations = new Map();
   const resolveCached = (host) => {
     if (!validations.has(host)) {
@@ -214,6 +216,7 @@ function createUrlValidator(resolveHost) {
     const url = rawUrl instanceof URL ? rawUrl : parseHttpUrl(String(rawUrl));
     const host = hostnameOf(url);
     const address = await resolveCached(host);
+    approved.set(url.origin, address);
     return { url, address };
   };
 }
@@ -432,6 +435,7 @@ function stopLoading(contents) {
 }
 
 function observeConnectionIp(contents, details, state) {
+  if (state.proxy && details.ip === "127.0.0.1") return;
   if (typeof details.ip === "string" && isIP(details.ip) !== 0 && isBlockedAddress(details.ip)) {
     state.unsafeConnection = true;
     stopLoading(contents);
@@ -517,12 +521,12 @@ function installNetworkGuards(contents, session, validateUrl, state) {
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
 }
 
-async function prepareSession(session, contents) {
+async function prepareSession(session, contents, proxy) {
   if (!session || typeof session.setProxy !== "function") {
     throw new PatrolRenderError(CODES.RENDER_UNAVAILABLE);
   }
   try {
-    await session.setProxy({ mode: "direct" });
+    await session.setProxy({ mode: "fixed_servers", proxyRules: "http://127.0.0.1:" + proxy.port, proxyBypassRules: "<-loopback>" });
     if (contents && typeof contents.setWebRTCIPHandlingPolicy === "function") {
       contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     } else if (typeof session.setWebRTCIPHandlingPolicy === "function") {
@@ -567,7 +571,8 @@ async function clearEphemeralSession(session) {
 
 async function performRender(rawUrl, state, deps) {
   const inputUrl = parseHttpUrl(rawUrl);
-  const validateUrl = createUrlValidator(deps.resolveHost);
+  const approved = new Map();
+  const validateUrl = createUrlValidator(host => resolvePatrolHost(host, deps.resolveHost, isBlockedAddress, state.abort.signal), approved);
   await validateUrl(inputUrl);
   assertNotCancelled(state);
   const partition = `patrol-ephemeral-${deps.randomId()}`;
@@ -587,7 +592,12 @@ async function performRender(rawUrl, state, deps) {
   if (!contents || !contents.session) throw new PatrolRenderError(CODES.RENDER_UNAVAILABLE);
   const session = contents.session;
   state.session = session;
-  await prepareSession(session, contents);
+  const proxy = await openPatrolProxy(approved);
+  if (state.cancelled) proxy.close();
+  assertNotCancelled(state);
+  state.proxy = proxy;
+  await prepareSession(session, contents, proxy);
+  assertNotCancelled(state);
   installNavigationGuards(contents, state);
   installNetworkGuards(contents, session, validateUrl, state);
   const updateFinalUrl = (_event, url) => {
@@ -654,6 +664,7 @@ function destroyHiddenWindow(hidden) {
 
 async function renderExtractOnce(rawUrl, deps) {
   const state = {
+    abort: new AbortController(),
     startedAt: Date.now(),
     cancelled: false,
     hidden: null,
@@ -699,6 +710,8 @@ async function renderExtractOnce(rawUrl, deps) {
       deps.activeWindows.delete(state.hidden);
       destroyHiddenWindow(state.hidden);
     }
+    state.abort.abort();
+    state.proxy?.close();
     await clearEphemeralSession(state.session);
   }
 }

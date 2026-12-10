@@ -77,7 +77,7 @@ export function PatrolSourceDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   source: PatrolSourceDTO | null;
-  onSaved: () => void;
+  onSaved: (source: PatrolSourceDTO) => void;
 }) {
   const { t } = useI18n();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -172,7 +172,7 @@ export function PatrolSourceDialog({
       return;
     }
     onOpenChange(false);
-    onSaved();
+    if (result.data) onSaved(result.data.source);
   };
 
   const valid = form.companyName.trim() && form.listUrl.trim() && form.seedKeywords.length > 0;

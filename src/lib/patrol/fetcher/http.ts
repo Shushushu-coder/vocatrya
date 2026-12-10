@@ -1,3 +1,4 @@
+import { resolvePatrolHost } from "../../../../desktop/main/patrol-dns.cjs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -30,6 +31,7 @@ type Transport = (
   url: URL,
   init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
   address: ResolvedAddress,
+  addresses: ResolvedAddress[],
 ) => Promise<http.IncomingMessage>;
 
 export class HostPacer {
@@ -55,6 +57,7 @@ function normalizeIp(host: string): string {
 export async function validatePublicAddress(
   hostname: string,
   resolver: HostResolver = defaultResolver,
+  signal?: AbortSignal,
 ): Promise<ResolvedAddress[] | PatrolHttpFailure> {
   if (isBlockedHostname(hostname)) return { ok: false, code: "BLOCKED_ADDRESS" };
   const literal = normalizeIp(hostname);
@@ -66,7 +69,7 @@ export async function validatePublicAddress(
   }
   let records: ResolvedAddress[];
   try {
-    records = (await resolver(hostname)).map((r) => ({ address: r.address, family: Number(r.family) }));
+    records = await resolvePatrolHost(hostname, resolver, isBlockedAddress, signal);
   } catch {
     return { ok: false, code: "RESOLUTION_FAILED" };
   }
@@ -75,12 +78,9 @@ export async function validatePublicAddress(
   return records;
 }
 
-export const nodePatrolTransport: Transport = (url, init, address) =>
+export const nodePatrolTransport: Transport = (url, init, address, addresses) =>
   new Promise((resolve, reject) => {
     const family = address.family === 6 ? 6 : 4;
-    const lookup = ((_host: string, _opts: unknown, callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
-      callback(null, address.address, family);
-    }) as typeof import("node:dns").lookup;
     const transport = url.protocol === "https:" ? https : http;
     const headers: Record<string, string> = { ...init.headers, host: url.host };
     const bodyLength = init.body ? Buffer.byteLength(init.body) : 0;
@@ -88,23 +88,23 @@ export const nodePatrolTransport: Transport = (url, init, address) =>
     const request = transport.request(
       {
         protocol: url.protocol,
-        hostname: url.hostname,
+        hostname: normalizeIp(url.hostname),
         port: url.port || undefined,
         path: `${url.pathname}${url.search}`,
         method: init.method,
         headers,
-        lookup,
+        agent: false,
+        signal: init.signal,
+        lookup: (_name, options, callback) => {
+          const cb = callback as (...args: unknown[]) => void;
+          if (options.all) cb(null, addresses);
+          else cb(null, address.address, family);
+        },
         timeout: PATROL_FETCHER.TIMEOUT_MS,
       },
       resolve,
     );
-    const onAbort = () => request.destroy(Object.assign(new Error("patrol fetch aborted"), { name: "AbortError" }));
-    init.signal.addEventListener("abort", onAbort, { once: true });
-    request.once("error", (error) => {
-      init.signal.removeEventListener("abort", onAbort);
-      reject(error);
-    });
-    request.once("response", () => init.signal.removeEventListener("abort", onAbort));
+    request.once("error", reject);
     if (init.body) request.write(init.body);
     request.end();
   });
@@ -186,7 +186,7 @@ export async function safeFetchPatrolUrl(
 
   try {
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
-      const validated = await validatePublicAddress(url.hostname, resolver);
+      const validated = await validatePublicAddress(url.hostname, resolver, signal);
       if (!Array.isArray(validated)) return { ...validated, finalUrl: url.toString() };
       await pacer.wait(url.hostname);
       let response: http.IncomingMessage;
@@ -204,6 +204,7 @@ export async function safeFetchPatrolUrl(
             signal,
           },
           validated[0],
+          validated,
         );
       } catch (error) {
         return {

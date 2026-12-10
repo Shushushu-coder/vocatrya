@@ -60,6 +60,7 @@ function sourceStatusKey(source: PatrolSourceDTO, running: boolean): string {
   if (running) return "patrol.statusRunning";
   if (!source.isEnabled) return "patrol.statusPaused";
   if (source.lastRunStatus === "MANUAL_CHECK_REQUIRED") return "patrol.statusManual";
+  if (source.lastErrorCode === "EMPTY_LIST") return "patrol.statusEmpty";
   if (source.lastRunStatus === "FETCH_ERROR") return "patrol.statusFetchError";
   if (source.lastRunStatus === "OK") return "patrol.statusOk";
   return "patrol.statusNever";
@@ -93,9 +94,22 @@ export function PatrolDashboardClient({
   const [confirm, setConfirm] = useState<{ type: "delete" | "bulk"; source?: PatrolSourceDTO } | null>(null);
   const runRef = useRef<PatrolRunSnapshot | null>(null);
 
+  const [listState, setListState] = useState<"loading" | "ready" | "failed">(initialData.sources.length ? "ready" : "loading");
+  const latestLoad = useRef(0);
   const reload = useCallback(async () => {
-    const result = await getPatrolDashboardData();
-    if (result.success && result.data) setData(result.data);
+    const request = ++latestLoad.current;
+    try {
+      const result = await getPatrolDashboardData();
+      if (request !== latestLoad.current) return;
+      if (result.success && result.data) {
+        setData(result.data);
+        setListState("ready");
+      } else {
+        setListState("failed");
+      }
+    } catch {
+      if (request === latestLoad.current) setListState("failed");
+    }
   }, []);
 
   const refreshRun = useCallback(async () => {
@@ -117,8 +131,10 @@ export function PatrolDashboardClient({
   }, [reload]);
 
   useEffect(() => {
+    void reload();
     void refreshRun();
-  }, [refreshRun]);
+    return () => { latestLoad.current++; };
+  }, [refreshRun, reload]);
 
   const runStatus = run?.status;
   useEffect(() => {
@@ -251,7 +267,11 @@ export function PatrolDashboardClient({
           <h2 className="text-lg font-medium">{t("patrol.sourcesTitle")}</h2>
           <span className="text-sm text-muted-foreground">{t("patrol.sourceCount", { count: data.sources.length })}</span>
         </div>
-        {data.sources.length === 0 ? (
+        {listState === "loading" && data.sources.length === 0 ? (
+          <p role="status">{t("common.loading")}</p>
+        ) : listState === "failed" && data.sources.length === 0 ? (
+          <Button type="button" variant="outline" onClick={() => void reload()}>{t("patrol.retryLoad")}</Button>
+        ) : data.sources.length === 0 ? (
           <Card>
             <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
               <Radar className="h-10 w-10 text-muted-foreground" />
@@ -289,7 +309,7 @@ export function PatrolDashboardClient({
                       {source.locations.map((location) => <Badge key={location} variant="outline">{location}</Badge>)}
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      {source.lastErrorCode ? `${t("patrol.lastError")}: ${source.lastErrorCode} · ` : ""}
+                      {source.lastErrorCode && source.lastErrorCode !== "EMPTY_LIST" ? `${t("patrol.lastError")}: ${errorText(t, source.lastErrorCode, source.lastErrorCode)} · ` : ""}
                       {t("patrol.lastFound", { count: source.lastFoundTotal })}
                     </div>
                     <div className="flex flex-wrap gap-1">
@@ -420,7 +440,8 @@ export function PatrolDashboardClient({
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         source={editingSource}
-        onSaved={() => {
+        onSaved={(saved) => {
+          setData((current) => ({ ...current, sources: [saved, ...current.sources.filter((item) => item.id !== saved.id)] }));
           void reload();
           emitPatrolBadgeRefresh();
         }}
