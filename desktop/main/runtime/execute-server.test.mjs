@@ -50,7 +50,7 @@ it("keeps native permissions separate and rejects caller runtime paths", async (
     return { ok: true, text: "native" };
   });
   const base = await start({ executeNativeSession });
-  const nativeBusinessMcp = { url: "http://127.0.0.1:3737/api/internal/native-business-mcp", bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN", token: "nbt_x", allowedTools: ["list_jobs"] };
+  const nativeBusinessMcp = { url: "http://127.0.0.1:3737/api/internal/native-business-mcp", bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN", token: "nbt_x", allowedTools: ["list_jobs"], unlockableTools: ["list_jobs", "task_write"] };
   const body = { ...VALID_BODY, permissionScope: "NATIVE_SESSION_V1", instructions: "career", nativeSession: { conversationId: "conv", threadId: null }, nativeBusinessMcp };
   const path = "/internal/ai-connections/native-session-stream";
   expect((await post(base, path, { ...body, permissionScope: "TEXT_ONLY" })).status).toBe(400);
@@ -299,6 +299,66 @@ describe("internal execute-stream endpoint", () => {
     expect(lines).toEqual([
       { type: "error", code: "CONNECTION_DISCONNECTED" },
     ]);
+  });
+
+  it("forwards a valid ACCOUNT_BUSINESS_MCP bridge and rejects malformed or legacy shapes", async () => {
+    const nativeEvent = {
+      type: "native-event",
+      version: 1,
+      kind: "tool_call",
+      conversationId: "conv-1",
+      nativeSessionId: "business-turn-1",
+      nativeTurnId: "turn-1",
+      itemId: "item-1",
+      payload: { tool: "today_plan", status: "running" },
+    };
+    const executeTextStream = vi.fn(async ({ onEvent }) => {
+      onEvent(nativeEvent);
+      return { ok: true, text: "done", model: "m1" };
+    });
+    const base = await start({ executeTextStream });
+    const bridge = {
+      url: "http://127.0.0.1:3737/api/internal/native-business-mcp",
+      bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+      token: "nbt_x",
+      allowedTools: ["today_plan"],
+      unlockableTools: ["today_plan", "task_write"],
+    };
+    const businessTurn = {
+      conversationId: "conv-1",
+      turnKey: "turn-1",
+      sessionId: "business-turn-1",
+    };
+    const body = {
+      ...VALID_BODY,
+      permissionScope: "ACCOUNT_BUSINESS_MCP",
+      nativeBusinessMcp: bridge,
+      businessTurn,
+    };
+    const lines = await collect(base, body);
+    expect(lines).toEqual([
+      nativeEvent,
+      { type: "completed", text: "done", model: "m1" },
+    ]);
+    expect(executeTextStream).toHaveBeenCalledWith(
+      expect.objectContaining({ nativeBusinessMcp: bridge, businessTurn }),
+    );
+
+    executeTextStream.mockClear();
+    for (const mutation of [
+      { permissionScope: "ACP_BUSINESS_MCP" },
+      { nativeBusinessMcp: { ...bridge, unlockableTools: undefined } },
+      { nativeBusinessMcp: { ...bridge, extra: true } },
+      { businessTurn: { ...businessTurn, sessionId: "bad session" } },
+      { businessTools: [] },
+    ]) {
+      const res = await post(base, "/internal/ai-connections/execute-stream", {
+        ...body,
+        ...mutation,
+      });
+      expect(res.status).toBe(403);
+    }
+    expect(executeTextStream).not.toHaveBeenCalled();
   });
 
   it("rejects structuredOutput on the streaming path", async () => {

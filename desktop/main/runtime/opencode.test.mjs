@@ -12,6 +12,7 @@ const {
   OPENCODE_ACCOUNT_PROVIDERS,
   OPENCODE_SMOKE_CONFIG,
   classifyAuthListEntry,
+  createOpencodeBusinessStreamParser,
   opencodeAdapter,
   parseOpencodeAuthList,
   parseOpencodeAuthStatus,
@@ -472,5 +473,194 @@ describe("smoke invocation", () => {
       },
     });
     expect(err).toBe(true);
+  });
+});
+
+describe("single-turn vocatrya_business MCP channel", () => {
+  const adapter = opencodeAdapter.forAccountProvider("OPENCODE_GO");
+  const bridge = {
+    url: "http://127.0.0.1:43115/api/internal/native-business-mcp",
+    envVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+    token: "nbt_secret_turn_ticket",
+    allowedTools: ["today_plan", "load_tool_group"],
+    ceilingTools: ["today_plan", "load_tool_group", "task_write"],
+  };
+  const businessTurn = {
+    conversationId: "conv-1",
+    turnKey: "turn-1",
+    sessionId: "business-turn-1",
+  };
+
+  it("writes a turn-local remote-MCP lockdown config without persisting the ticket", () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "vocatrya-oc-business-profile-"));
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "vocatrya-oc-business-work-"));
+    try {
+      const inv = adapter.buildBusinessMcpInvocation({
+        executablePath: "C:\\bin\\opencode.exe",
+        profileDir,
+        baseEnv: { PATH: "C:\\Windows", OPENAI_API_KEY: "sk-ambient" },
+        workingDirectory: workDir,
+        model: "opencode-go/kimi-k2.5",
+        prompt: "创建今日待办",
+        nativeBusinessMcp: bridge,
+        businessTurn,
+      });
+      const configDir = path.join(workDir, "vocatrya-opencode-config");
+      const configPath = path.join(configDir, "opencode.json");
+      const rawConfig = fs.readFileSync(configPath, "utf8");
+      expect(rawConfig).not.toContain(bridge.token);
+      const written = JSON.parse(rawConfig);
+      expect(written.plugin).toEqual([]);
+      expect(written.plugins).toEqual([]);
+      expect(written.share).toBe("disabled");
+      expect(written.instructions).toEqual([]);
+      expect(written.permission).toEqual({
+        "*": "deny",
+        vocatrya_business_today_plan: "allow",
+        vocatrya_business_load_tool_group: "allow",
+        vocatrya_business_task_write: "allow",
+      });
+      expect(written.permissions).toBeUndefined();
+      expect(Object.keys(written.mcp.servers)).toEqual(["vocatrya_business"]);
+      expect(written.mcp.servers.vocatrya_business).toMatchObject({
+        type: "remote",
+        url: bridge.url,
+        headers: {
+          Authorization: "Bearer {env:VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN}",
+        },
+        oauth: false,
+      });
+      expect(written.mcp.servers.vocatrya_business.codemode).toBeUndefined();
+      expect(written.mcp.servers.vocatrya_business.pool).toBeUndefined();
+      expect(written.mcp.servers.vocatrya_business.timeout).toBeUndefined();
+      expect(inv.env.OPENCODE_CONFIG_DIR).toBe(configDir);
+      expect(inv.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+      expect(inv.env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe("1");
+      expect(inv.env.VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN).toBe(bridge.token);
+      expect(inv.env.OPENAI_API_KEY).toBeUndefined();
+      expect(inv.args).toContain("--pure");
+      expect(inv.args).not.toContain("--auto");
+      expect(inv.args.join("\n")).not.toContain(bridge.token);
+      expect(inv.stdinPipe).toBe(true);
+    } finally {
+      fs.rmSync(profileDir, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it("maps completed tool_use frames into paired native events across same-turn unlocks", () => {
+    const parser = createOpencodeBusinessStreamParser({
+      ceilingTools: bridge.ceilingTools,
+      turnSessionId: businessTurn.sessionId,
+      turnKey: businessTurn.turnKey,
+      conversationId: businessTurn.conversationId,
+    });
+    const frames = [
+      { type: "step_start", part: { id: "step-1" } },
+      { type: "text", part: { id: "text-1", type: "text", text: "先" } },
+      {
+        type: "tool_use",
+        part: {
+          id: "part-tool-1",
+          callID: "call-load",
+          tool: "vocatrya_business_load_tool_group",
+          state: {
+            status: "completed",
+            input: { group: "tasks" },
+            output: '{"status":"ok","unlocked":["task_write"]}',
+          },
+        },
+      },
+      {
+        type: "tool_use",
+        part: {
+          id: "part-tool-2",
+          callID: "call-task",
+          tool: "vocatrya_business_task_write",
+          state: {
+            status: "completed",
+            input: { action: "create", title: "听完 4 个 AI 产品录音" },
+            output: '{"status":"approval_required","proposalId":"prop-1"}',
+          },
+        },
+      },
+      { type: "text", part: { id: "text-1", type: "text", text: "先创建" } },
+      { type: "step_finish", part: { id: "step-1" } },
+    ];
+    const events = [];
+    for (const frame of frames) {
+      events.push(...parser.push(`${JSON.stringify(frame)}\n`));
+    }
+    events.push(...parser.finish());
+
+    expect(events).toMatchObject([
+      { type: "text-delta", delta: "先" },
+      {
+        type: "native-event",
+        kind: "tool_call",
+        conversationId: "conv-1",
+        nativeSessionId: "business-turn-1",
+        nativeTurnId: "turn-1",
+        itemId: "call-load",
+        payload: { tool: "load_tool_group", status: "running" },
+      },
+      {
+        type: "native-event",
+        kind: "tool_result",
+        itemId: "call-load",
+        payload: { tool: "load_tool_group", status: "completed" },
+      },
+      {
+        type: "native-event",
+        kind: "tool_call",
+        itemId: "call-task",
+        payload: { tool: "task_write", status: "running" },
+      },
+      {
+        type: "native-event",
+        kind: "tool_result",
+        itemId: "call-task",
+        payload: { tool: "task_write", status: "completed" },
+      },
+      { type: "text-delta", delta: "创建" },
+      { type: "completed", text: "先创建" },
+    ]);
+    expect(events[4].payload.resultSummary).toContain("prop-1");
+  });
+
+  it("fails closed on foreign tools and classifies bridge handshake failures", () => {
+    const makeParser = () => createOpencodeBusinessStreamParser({
+      ceilingTools: bridge.ceilingTools,
+      turnSessionId: businessTurn.sessionId,
+      turnKey: businessTurn.turnKey,
+      conversationId: businessTurn.conversationId,
+    });
+    const foreign = makeParser();
+    expect(
+      foreign.push(`${JSON.stringify({
+        type: "tool_use",
+        part: {
+          callID: "shell-1",
+          tool: "bash",
+          state: { status: "completed", input: { command: "whoami" }, output: "x" },
+        },
+      })}\n`),
+    ).toEqual([{ type: "error", code: "CLI_BUSINESS_UNEXPECTED_TOOL" }]);
+
+    const bridgeFailure = makeParser();
+    expect(
+      bridgeFailure.push(`${JSON.stringify({
+        type: "error",
+        error: { message: "MCP server vocatrya_business handshake failed: 401 Unauthorized" },
+      })}\n`),
+    ).toEqual([{ type: "error", code: "TOOL_BRIDGE_UNAVAILABLE" }]);
+
+    const unsupported = makeParser();
+    expect(
+      unsupported.push(`${JSON.stringify({
+        type: "error",
+        error: { message: "The selected model does not support tools" },
+      })}\n`),
+    ).toEqual([{ type: "error", code: "TOOLS_NOT_SUPPORTED" }]);
   });
 });

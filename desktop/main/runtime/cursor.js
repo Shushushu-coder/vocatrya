@@ -23,8 +23,12 @@
 //     therefore requires redirecting APPDATA + HOME/USERPROFILE +
 //     CURSOR_CONFIG_DIR (see the registry ISOLATED_ROOTS env map).
 //   * Managed permissions live in <CURSOR_CONFIG_DIR>/cli-config.json —
-//     the adapter enforces permissions.allow=[], broad deny rules, and
-//     approvalMode="allowlist" so print-mode tool calls are denied.
+//     the adapter enforces permissions.allow=[], local-tool deny rules,
+//     and approvalMode="allowlist". MCP is intentionally not in the deny
+//     list: Cursor evaluates deny before allow and an exact MCP allow would
+//     bypass ACP approval. Unmatched MCP calls therefore reach Vocatrya's
+//     session/request_permission callback, which allow_once-approves only
+//     the current-turn vocatrya_business ticket surface.
 //
 // Auth-source classification is provenance-based: inside a managed
 // profile the only code path that can write credentials is `agent login`
@@ -52,9 +56,12 @@ const CURSOR_SMOKE_EXPECTED = "VOCATRYA_CURSOR_OK";
 const CURSOR_LOGIN_URL_RE =
   /https:\/\/(?:www\.)?cursor\.com\/loginDeepControl\?[^\s"'<>)\]]+/i;
 
-// Managed permissions: deny everything — the Vocatrya smoke needs no
-// tools. Deny rules take priority over allow entries; allow stays empty
-// so nothing (including the CLI's own default `Shell(ls)`) is granted.
+// Managed local-tool permissions: deny shell, file, search, web, and
+// subagent surfaces — the Vocatrya smoke needs no local tools. MCP is
+// deliberately absent. Cursor's MCP grammar is Mcp(server:tool); a broad
+// deny would win even over an exact allow, while an exact allow would
+// bypass the per-turn ACP approval bridge. With allow=[] every MCP call
+// falls through to the ACP permission request that Vocatrya controls.
 const CURSOR_PERMISSION_DENY = Object.freeze([
   "Shell(*)",
   "Bash(*)",
@@ -70,7 +77,6 @@ const CURSOR_PERMISSION_DENY = Object.freeze([
   "WebFetch(*)",
   "WebSearch(*)",
   "Task(*)",
-  "MCP(*)",
 ]);
 
 function cursorDefinition() {
@@ -260,6 +266,12 @@ function buildCursorPrintInvocation({
 // Multimodal ACP invocation (`agent acp`): verified on cursor-agent
 // (`promptCapabilities.image: true`). Enforces the same managed deny-all
 // cli-config.json while carrying image blocks through ACP `session/prompt`.
+// The root-level safety flags are identical to the print path — verified
+// on 2026.12.04 that they parse ahead of the `acp` subcommand. They matter
+// here even though cwd is a fresh Vocatrya temp dir: project-config
+// discovery walks UP the filesystem from cwd, which passes through the
+// real user home (the redirected HOME is not an ancestor of cwd), so
+// without --disable-project-configs a host ~/.cursor tree could leak in.
 function buildCursorAcpInvocation({
   executablePath,
   profileDir,
@@ -268,11 +280,24 @@ function buildCursorAcpInvocation({
   model,
   prompt,
   attachments,
+  nativeBusinessMcp,
+  businessTurn,
 }) {
   writeManagedCursorConfig(profileDir);
   return {
     executable: executablePath,
-    args: cursorArgs({ executablePath, profileDir, commandArgs: ["acp"] }),
+    args: cursorArgs({
+      executablePath,
+      profileDir,
+      commandArgs: [
+        "--sandbox",
+        "enabled",
+        "--disable-auto-update",
+        "--disable-project-configs",
+        "--exclude-workspace-context",
+        "acp",
+      ],
+    }),
     env: cursorEnv({ profileDir, baseEnv }),
     cwd: workingDirectory,
     stdinPipe: true,
@@ -281,6 +306,8 @@ function buildCursorAcpInvocation({
       model,
       workingDirectory,
       attachments,
+      nativeBusinessMcp,
+      businessTurn,
       setModelViaAcp: true,
     }),
   };
@@ -291,7 +318,10 @@ function buildCursorAcpInvocation({
 // assistant text arrives as agent_message_chunk increments. Every safety
 // flag of the print invocation is preserved unchanged.
 function buildCursorStreamingInvocation(args) {
-  if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+  if (
+    args?.nativeBusinessMcp ||
+    (Array.isArray(args?.attachments) && args.attachments.length > 0)
+  ) {
     return buildCursorAcpInvocation(args);
   }
   const invocation = buildCursorPrintInvocation(args);
@@ -543,17 +573,28 @@ const cursorAdapter = {
     return buildCursorStreamingInvocation(args);
   },
   createStreamParser(ctx) {
-    if (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0) {
+    if (
+      ctx?.nativeBusinessMcp ||
+      (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0)
+    ) {
       return createAcpTurnStreamParser({
         prompt: ctx.prompt,
         model: ctx.model,
         workingDirectory: ctx.workingDirectory,
         attachments: ctx.attachments,
+        nativeBusinessMcp: ctx.nativeBusinessMcp,
+        businessTurn: ctx.businessTurn,
         setModelViaAcp: true,
       });
     }
     return createCursorStreamParser();
   },
+  supportsNativeBusinessMcp: true,
+  // HTTP MCP capability and the providerIdentifier/toolName permission
+  // shape were statically verified in the installed 2026.12.04 bundle.
+  // Older bundles may support the same schema; without that evidence the
+  // business bridge stays fail-closed.
+  nativeBusinessMcpMinVersion: "2026.12.04",
   streamMechanism: "agent -p --output-format streaming-json",
 
   extractText({ result }) {

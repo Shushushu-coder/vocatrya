@@ -16,6 +16,7 @@ import {
 } from "@/lib/agent/toolPermissions";
 import { AGENT_ROLES, type AgentRole } from "@/lib/agent/agentRoles";
 import type { PermissionMode } from "@/lib/agent/preferences";
+import { resolveTurnExecutionPlan } from "@/lib/agent/turnExecutionPlan";
 import {
   NOTION_ALL_TOOL_NAMES,
   NOTION_WRITE_TOOL_NAMES,
@@ -107,6 +108,33 @@ describe("agent harness boundary contract", () => {
           // offered to legacy NULL-role native tickets; named roles already
           // receive it through effectiveAgentToolNames.
           expect(effective.includes(name) || name === "query_workspace_sql").toBe(true);
+        }
+      }
+    }
+  });
+
+  it("locks Codex and single-turn account business paths to the same visible/ceiling authority", () => {
+    for (const agentRole of [...AGENT_ROLES, null] as const) {
+      for (const mode of CANONICAL_MATRIX) {
+        const base = {
+          freshNativeFull: mode.freshNativeFull,
+          canonicalJobs: mode.canonicalJobs,
+          agentRole,
+          voca: agentRole === null,
+          permissionMode: "ask" as const,
+          notionTools: [...NOTION_ALL_TOOL_NAMES],
+          feishuTools: [...FEISHU_ALL_TOOL_NAMES],
+          unified: true,
+          pastConversationsSearchEnabled: true,
+          longTermMemoryEnabled: true,
+        };
+        const codex = resolveTurnExecutionPlan({ ...base, executionPath: "NATIVE_CODEX_V1" });
+        const account = resolveTurnExecutionPlan({ ...base, executionPath: "ACCOUNT_BUSINESS_MCP_V1" });
+        expect(account.allowedToolNames).toEqual(codex.allowedToolNames);
+        expect(account.unlockableToolNames).toEqual(codex.unlockableToolNames);
+        expect(account.toolApprovalMap).toEqual(codex.toolApprovalMap);
+        for (const name of account.allowedToolNames) {
+          expect(account.unlockableToolNames).toContain(name);
         }
       }
     }

@@ -178,17 +178,24 @@ function sanitizeNativeMcpConfig(value) {
   const envVar = value.bearerTokenEnvVar;
   const token = typeof value.token === "string" && value.token.length <= 512 ? value.token : null;
   const rawTools = value.allowedTools;
-  if (!url || envVar !== NATIVE_MCP_TOKEN_ENV || !token || !Array.isArray(rawTools) || rawTools.length > NATIVE_MCP_MAX_TOOLS) return null;
-  const allowedTools = [];
-  for (const name of rawTools) {
-    if (typeof name !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(name) || allowedTools.includes(name)) return null;
-    allowedTools.push(name);
-  }
+  const rawCeiling = value.unlockableTools ?? value.allowedTools;
+  if (!url || envVar !== NATIVE_MCP_TOKEN_ENV || !token || !Array.isArray(rawTools) || rawTools.length > NATIVE_MCP_MAX_TOOLS || !Array.isArray(rawCeiling) || rawCeiling.length > NATIVE_MCP_MAX_TOOLS) return null;
+  const readNames = (input) => {
+    const names = [];
+    for (const name of input) {
+      if (typeof name !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(name) || names.includes(name)) return null;
+      names.push(name);
+    }
+    return names;
+  };
+  const allowedTools = readNames(rawTools);
+  const ceilingTools = readNames(rawCeiling);
+  if (!allowedTools || !ceilingTools || !allowedTools.every((name) => ceilingTools.includes(name))) return null;
   let parsed;
   try { parsed = new URL(url); } catch { return null; }
   if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname)) return null;
   if (parsed.username || parsed.password) return null;
-  return { url, envVar, token, allowedTools };
+  return { url, envVar, token, allowedTools, ceilingTools };
 }
 
 // TOML inline table for the -c flag: binds vocatrya_business to this turn's
@@ -197,8 +204,12 @@ function sanitizeNativeMcpConfig(value) {
 // vocatrya_business calls straight to Vocatrya's server-side approval/proposal
 // gate (keeping global approvalPolicy="never" so shell, file edits, and any
 // foreign MCP remain blocked).
+function nativeMcpToolCeiling(mcp) {
+  return Array.isArray(mcp?.ceilingTools) ? mcp.ceilingTools : (mcp?.allowedTools ?? []);
+}
+
 function mcpServersToml(mcp) {
-  return `mcp_servers={${NATIVE_MCP_SERVER_KEY}={url=${JSON.stringify(mcp.url)},bearer_token_env_var=${JSON.stringify(mcp.envVar)},default_tools_approval_mode="approve",enabled_tools=${JSON.stringify(mcp.allowedTools)}}}`;
+  return `mcp_servers={${NATIVE_MCP_SERVER_KEY}={url=${JSON.stringify(mcp.url)},bearer_token_env_var=${JSON.stringify(mcp.envVar)},default_tools_approval_mode="approve",enabled_tools=${JSON.stringify(nativeMcpToolCeiling(mcp))}}}`;
 }
 
 // Bounded JSON summary of mcpToolCall.arguments — never persisted raw, never
@@ -441,11 +452,12 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
       const servers = config?.mcp_servers;
       const serverKeys = servers && typeof servers === "object" && !Array.isArray(servers) ? Object.keys(servers) : [];
       const bridge = nativeMcp && serverKeys.length === 1 && serverKeys[0] === NATIVE_MCP_SERVER_KEY ? servers[NATIVE_MCP_SERVER_KEY] : null;
+      const expectedTools = nativeMcpToolCeiling(nativeMcp);
       const enabledToolsOk = Boolean(
         nativeMcp &&
         Array.isArray(bridge?.enabled_tools) &&
-        bridge.enabled_tools.length === nativeMcp.allowedTools.length &&
-        bridge.enabled_tools.every((name, idx) => name === nativeMcp.allowedTools[idx]),
+        bridge.enabled_tools.length === expectedTools.length &&
+        bridge.enabled_tools.every((name, idx) => name === expectedTools[idx]),
       );
       const mcpOk = Boolean(nativeMcp && bridge && typeof bridge === "object" &&
         bridge.url === nativeMcp.url && bridge.bearer_token_env_var === nativeMcp.envVar &&
@@ -469,7 +481,7 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
               url: nativeMcp.url,
               bearer_token_env_var: nativeMcp.envVar,
               default_tools_approval_mode: "approve",
-              enabled_tools: [...nativeMcp.allowedTools],
+              enabled_tools: [...nativeMcpToolCeiling(nativeMcp)],
             },
           },
           ...(catalogFile ? { model_catalog_json: catalogFile } : {}),
@@ -513,7 +525,7 @@ function createNativeSessionParser({ model, prompt, instructions, threadId, cwd,
         // tool names the backend allowlisted for THIS turn. Codex's builtin
         // MCP tools arrive as server "codex" — rejected by the same check.
         const toolName = typeof item.tool === "string" ? item.tool : "";
-        if (item.server !== NATIVE_MCP_SERVER_KEY || !nativeMcp || !nativeMcp.allowedTools.includes(toolName)) { fail("NATIVE_UNEXPECTED_TOOL"); return; }
+        if (item.server !== NATIVE_MCP_SERVER_KEY || !nativeMcp || !nativeMcpToolCeiling(nativeMcp).includes(toolName)) { fail("NATIVE_UNEXPECTED_TOOL"); return; }
         const itemId = clipBoundedString(item.id, 256);
         if (!itemId) { fail("NATIVE_PROTOCOL_ERROR"); return; }
         toolEventCount += 1;

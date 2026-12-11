@@ -87,6 +87,55 @@ function readString(value, maxChars) {
   return value;
 }
 
+// Wire-shape validation for the backend's per-turn business bridge. The
+// runtime adapters revalidate the loopback URL, fixed bearer env var, and
+// exact tool-name grammar before spawning; this layer only bounds the JSON.
+function validNativeBusinessMcpShape(value) {
+  const keys = value && typeof value === "object" && !Array.isArray(value)
+    ? Object.keys(value)
+    : [];
+  return Boolean(
+    value &&
+      keys.length === 5 &&
+      ["url", "bearerTokenEnvVar", "token", "allowedTools", "unlockableTools"].every((key) =>
+        keys.includes(key),
+      ) &&
+      typeof value.url === "string" &&
+      value.url.length <= 2048 &&
+      value.bearerTokenEnvVar === "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN" &&
+      typeof value.token === "string" &&
+      value.token.length <= 512 &&
+      Array.isArray(value.allowedTools) &&
+      value.allowedTools.length <= 48 &&
+      Array.isArray(value.unlockableTools) &&
+      value.unlockableTools.length <= 48 &&
+      value.allowedTools.every(
+        (name) => typeof name === "string" && name.length <= 64 && value.unlockableTools.includes(name),
+      ) &&
+      value.unlockableTools.every(
+        (name) => typeof name === "string" && name.length <= 64,
+      ),
+  );
+}
+
+function validBusinessTurnShape(value) {
+  const keys = value && typeof value === "object" && !Array.isArray(value)
+    ? Object.keys(value)
+    : [];
+  return Boolean(
+    value &&
+      keys.length === 3 &&
+      ["conversationId", "turnKey", "sessionId"].every((key) => keys.includes(key)) &&
+      ["conversationId", "turnKey", "sessionId"].every(
+        (key) =>
+          typeof value[key] === "string" &&
+          value[key].length > 0 &&
+          value[key].length <= 256 &&
+          !/\s/.test(value[key]),
+      ),
+  );
+}
+
 // Creates the server. `service` is the connection-ops facade from
 // connection-service.js; `token` is the same internal secret that guards
 // the desktop → backend internal API. Returns the http.Server — call
@@ -195,13 +244,7 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
         // Slice-1 business bridge descriptor: shape-checked here; the runtime
         // re-validates loopback URL, fixed env var and the tool allowlist.
         const mcp = payload.nativeBusinessMcp;
-        const mcpKeys = mcp && typeof mcp === "object" && !Array.isArray(mcp) ? Object.keys(mcp) : [];
-        const mcpValid = mcp && mcpKeys.length === 4 && ["url", "bearerTokenEnvVar", "token", "allowedTools"].every(key => mcpKeys.includes(key)) &&
-          typeof mcp.url === "string" && mcp.url.length <= 2048 &&
-          mcp.bearerTokenEnvVar === "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN" &&
-          typeof mcp.token === "string" && mcp.token.length <= 512 &&
-          Array.isArray(mcp.allowedTools) && mcp.allowedTools.length <= 48 &&
-          mcp.allowedTools.every(name => typeof name === "string" && name.length <= 64);
+        const mcpValid = validNativeBusinessMcpShape(mcp);
         // Optional image inputs: shape-bounded here (≤4 `{type:"image", url}`
         // items, nothing else allowed on the item), the runtime re-validates
         // the strict data-URL form and decoded bytes before spawning.
@@ -291,7 +334,26 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
         }
         structuredOutput = { schema: so.schema, schemaName: so.schemaName };
       }
-      if (payload.permissionScope !== "TEXT_ONLY") {
+      // Optional per-turn vocatrya_business HTTP MCP bridge for controlled
+      // account runtimes. The descriptor is the same backend-ticketed shape
+      // used by the Codex native session, but the execution scope is distinct:
+      // it never implies Codex native-session resume state. Any malformed or
+      // undeclared bridge is a boundary failure, never a text-only downgrade.
+      const nativeBusinessMcp = payload.nativeBusinessMcp;
+      const businessTurn = payload.businessTurn;
+      const accountBusinessScope =
+        payload.permissionScope === "ACCOUNT_BUSINESS_MCP" &&
+        pathname === EXECUTE_STREAM_PATH &&
+        validNativeBusinessMcpShape(nativeBusinessMcp) &&
+        validBusinessTurnShape(businessTurn) &&
+        payload.businessTools === undefined;
+      if (
+        !accountBusinessScope &&
+        (payload.permissionScope !== "TEXT_ONLY" ||
+          nativeBusinessMcp !== undefined ||
+          businessTurn !== undefined ||
+          payload.businessTools !== undefined)
+      ) {
         sendJson(res, 403, {
           ok: false,
           code: "PERMISSION_BOUNDARY_NOT_READY",
@@ -356,6 +418,7 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
           }
         };
         const result = await service.executeTextStream({
+          ...(accountBusinessScope ? { nativeBusinessMcp, businessTurn } : {}),
           ticket,
           connectionId,
           model,

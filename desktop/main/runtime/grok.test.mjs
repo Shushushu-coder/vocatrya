@@ -22,6 +22,7 @@ import {
   runGrokAcpAuthProbe,
   writeManagedGrokConfig,
 } from "./grok.js";
+import { writeGitDiscoveryBoundary } from "./git-boundary.js";
 
 const PROFILE = path.join("C:\\profiles", "rp_test");
 
@@ -761,6 +762,38 @@ describe("buildSmokeInvocation", () => {
     for (const key of Object.keys(HOSTILE_ENV)) {
       expect(inv.env[key], key).toBeUndefined();
     }
+    // The git-discovery boundary is written into the workDir so grok's
+    // upward project-config scan can never reach the host home.
+    expect(fs.readFileSync(path.join(workDir, ".git", "HEAD"), "utf8")).toBe(
+      "ref: refs/heads/main\n",
+    );
+    expect(fs.existsSync(path.join(workDir, ".git", "config"))).toBe(true);
+    expect(fs.existsSync(path.join(workDir, ".git", "objects"))).toBe(true);
+    expect(fs.existsSync(path.join(workDir, ".git", "refs"))).toBe(true);
+  });
+});
+
+describe("writeGitDiscoveryBoundary", () => {
+  let dir;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "grok-gitbd-"));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("writes a minimal parseable .git skeleton and is idempotent", () => {
+    writeGitDiscoveryBoundary(dir);
+    const headPath = path.join(dir, ".git", "HEAD");
+    const configPath = path.join(dir, ".git", "config");
+    expect(fs.readFileSync(headPath, "utf8")).toBe("ref: refs/heads/main\n");
+    expect(fs.readFileSync(configPath, "utf8")).toContain(
+      "repositoryformatversion = 0",
+    );
+    // Idempotent: a pre-existing boundary is left untouched.
+    fs.writeFileSync(headPath, "ref: refs/heads/custom\n", "utf8");
+    writeGitDiscoveryBoundary(dir);
+    expect(fs.readFileSync(headPath, "utf8")).toBe("ref: refs/heads/custom\n");
   });
 });
 

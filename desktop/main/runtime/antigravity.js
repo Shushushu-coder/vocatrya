@@ -56,6 +56,7 @@ const {
 } = require("./environment");
 const { terminateChildTree } = require("../runtime");
 const { promptStdinWriter } = require("./prompt-input");
+const { writeGitDiscoveryBoundary } = require("./git-boundary");
 const { createAcpTurnStreamParser } = require("./acp-turn");
 const { createAntigravityStreamParser } = require("./streaming");
 
@@ -443,11 +444,25 @@ function buildAntigravityAcpInvocation({
   model,
   prompt,
   attachments,
+  nativeBusinessMcp,
+  businessTurn,
 }) {
   ensureAntigravityHome(profileDir);
-  const geminiDir = path.join(profileDir, "home", ".gemini");
+  writeGitDiscoveryBoundary(workingDirectory);
+  // Business turns use a turn-local .gemini root so no profile-level
+  // customization, MCP config, or cached session customization can widen
+  // the tool surface. Authentication still comes from the OS keyring —
+  // Vocatrya never reads or copies it. agy 1.5.26+ advertises HTTP MCP in
+  // default single-process ACP mode; the shared parser verifies that exact
+  // capability during initialize and fails with ACP_MCP_HTTP_UNSUPPORTED.
+  const geminiDir = nativeBusinessMcp
+    ? path.join(workingDirectory, ".gemini")
+    : path.join(profileDir, "home", ".gemini");
   const commandArgs = [
     ...antigravityDefinition().authProbe.args,
+    ...(nativeBusinessMcp
+      ? ["--sandbox", "--include-default-customizations=false"]
+      : []),
     "--gemini-dir",
     geminiDir,
     "--app-data-dir",
@@ -464,6 +479,8 @@ function buildAntigravityAcpInvocation({
       model,
       workingDirectory,
       attachments,
+      nativeBusinessMcp,
+      businessTurn,
       authMethodId: ANTIGRAVITY_ACP_METHOD,
       setModelViaAcp: true,
     }),
@@ -491,6 +508,7 @@ function buildAntigravityPrintInvocation({
     });
   }
   ensureAntigravityHome(profileDir);
+  writeGitDiscoveryBoundary(workingDirectory);
   const commandArgs = [
     "--print=",
     "--input-format",
@@ -518,7 +536,10 @@ function buildAntigravityPrintInvocation({
 // execution gate can treat it as an explicit streaming mechanism. Multimodal
 // attachments stay on the ACP turn transport, matching the text path.
 function buildAntigravityStreamingInvocation(args) {
-  return buildAntigravityPrintInvocation(args);
+  return args?.nativeBusinessMcp ||
+    (Array.isArray(args?.attachments) && args.attachments.length > 0)
+    ? buildAntigravityAcpInvocation(args)
+    : buildAntigravityPrintInvocation(args);
 }
 
 // agy accepts `--json-schema` as an inline schema or a file path. The schema
@@ -547,12 +568,17 @@ function buildAntigravityStructuredInvocation(args) {
 }
 
 function createAntigravityTurnStreamParser(ctx = {}) {
-  if (Array.isArray(ctx.attachments) && ctx.attachments.length > 0) {
+  if (
+    ctx?.nativeBusinessMcp ||
+    (Array.isArray(ctx.attachments) && ctx.attachments.length > 0)
+  ) {
     return createAcpTurnStreamParser({
       prompt: ctx.prompt,
       model: ctx.model,
       workingDirectory: ctx.workingDirectory,
       attachments: ctx.attachments,
+      nativeBusinessMcp: ctx.nativeBusinessMcp,
+      businessTurn: ctx.businessTurn,
       authMethodId: ANTIGRAVITY_ACP_METHOD,
       setModelViaAcp: true,
     });
@@ -735,6 +761,12 @@ const antigravityAdapter = {
   },
 
   createStreamParser: createAntigravityTurnStreamParser,
+
+  supportsNativeBusinessMcp: true,
+  // The 1.5.26 changelog explicitly added HTTP MCP server support to
+  // default single-process `agy acp`; earlier verified versions (1.5.14)
+  // do not satisfy the business bridge and must fail before spawn.
+  nativeBusinessMcpMinVersion: "1.5.26",
 
   streamMechanism:
     "agy --print= --input-format stream-json --output-format stream-json",

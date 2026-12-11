@@ -204,16 +204,17 @@ describe("managed profile skeleton + config", () => {
     for (const key of Object.keys(config.read_config_from)) {
       expect(config.read_config_from[key]).toBe(false);
     }
+    expect(config.permissions.ask).toEqual(["mcp__*"]);
     expect(config.permissions.deny).toEqual(
       expect.arrayContaining([
         "exec",
         "edit",
-        "mcp__*",
         "Write(**)",
         "Write(/**)",
         "Read(/**)",
       ]),
     );
+    expect(config.permissions.deny).not.toContain("mcp__*");
   });
 
   it("preserves a CLI-managed devin.org_id across rewrites", () => {

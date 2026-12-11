@@ -28,9 +28,18 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { getRuntimeDefinition } = require("./registry");
-const { createOpencodeStreamParser } = require("./streaming");
+const {
+  createCumulativeDiffer,
+  createNdjsonStreamParser,
+  createOpencodeStreamParser,
+  STREAM_FAILURE_CODES,
+} = require("./streaming");
 const { promptStdinWriter } = require("./prompt-input");
 const { stageMediaFiles } = require("./media-input");
+const {
+  BUSINESS_MCP_SERVER_NAME,
+  createBusinessToolTracker,
+} = require("./business-mcp-stream");
 const {
   buildRuntimeInvocationArgs,
   buildRuntimeProcessEnvironment,
@@ -147,11 +156,17 @@ function resolveOpencodeExecutable(
   return preferred && existsSyncImpl(preferred) ? preferred : null;
 }
 
+const OPENCODE_ISOLATION_ENV = Object.freeze({
+  OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+  OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+});
+
 function opencodeEnv({ profileDir, baseEnv }) {
   return buildRuntimeProcessEnvironment({
     baseEnv: baseEnv || process.env,
     definition: opencodeDefinition(),
     profileDir,
+    extraEnv: OPENCODE_ISOLATION_ENV,
   });
 }
 
@@ -348,6 +363,209 @@ function buildModelsArgs(profileDir, providerId) {
 // ---------------------------------------------------------------------------
 // adapter factory
 // ---------------------------------------------------------------------------
+
+const OPENCODE_BUSINESS_MCP_MIN_VERSION = "1.19.6";
+const OPENCODE_BUSINESS_CONFIG_DIR = "vocatrya-opencode-config";
+
+function businessPermissionConfig(mcp) {
+  return {
+    "*": "deny",
+    ...Object.fromEntries(
+      mcp.ceilingTools.map((tool) => [
+        `${BUSINESS_MCP_SERVER_NAME}_${tool}`,
+        "allow",
+      ]),
+    ),
+  };
+}
+
+function writeManagedBusinessConfig(workingDirectory, mcp) {
+  const configDir = path.join(workingDirectory, OPENCODE_BUSINESS_CONFIG_DIR);
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(configDir, "opencode.json"),
+    `${JSON.stringify(
+      {
+        $schema: "https://opencode.ai/config.json",
+        permission: businessPermissionConfig(mcp),
+        plugin: [],
+        plugins: [],
+        mcp: {
+          servers: {
+            [BUSINESS_MCP_SERVER_NAME]: {
+              type: "remote",
+              url: mcp.url,
+              headers: {
+                Authorization: `Bearer {env:${mcp.envVar}}`,
+              },
+              oauth: false,
+            },
+          },
+        },
+        share: "disabled",
+        instructions: [],
+      },
+      null,
+      2,
+    )}\n`,
+    { encoding: "utf8" },
+  );
+  return configDir;
+}
+
+function classifyOpencodeBusinessError(event) {
+  const message = [
+    event?.error?.message,
+    event?.error?.data?.message,
+    event?.message,
+    event?.part?.error,
+  ]
+    .filter((item) => typeof item === "string")
+    .join("\n");
+  if (/does not support tools?(?: use| calling)?|tool (use|calling) (is )?not supported|function calling (is )?not supported|tools are not supported/i.test(message)) {
+    return "TOOLS_NOT_SUPPORTED";
+  }
+  if (/vocatrya_business|mcp (server|client|handshake)|401 unauthorized|403 forbidden|invalid bearer|bearer token|econnrefused|socket hang up/i.test(message)) {
+    return "TOOL_BRIDGE_UNAVAILABLE";
+  }
+  return STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR;
+}
+
+function createOpencodeBusinessEventMapper({ ceilingTools, turnSessionId, turnKey, conversationId } = {}) {
+  const tracker = createBusinessToolTracker({
+    ceilingTools,
+    turnSessionId,
+    turnKey,
+    conversationId,
+  });
+  const differs = new Map();
+  const partOrder = [];
+  const toolCalls = new Map();
+  let inconsistent = false;
+  let sawError = false;
+  let terminal = null;
+
+  function canonicalText() {
+    return partOrder.map((id) => differs.get(id).snapshot()).join("");
+  }
+
+  function settle(event) {
+    if (!terminal) terminal = event;
+    return terminal;
+  }
+
+  function violation(code = "CLI_BUSINESS_UNEXPECTED_TOOL") {
+    return settle({ type: "error", code });
+  }
+
+  function stripWireName(name) {
+    const prefix = `${BUSINESS_MCP_SERVER_NAME}_`;
+    if (typeof name !== "string" || !name.startsWith(prefix)) return null;
+    return name.slice(prefix.length);
+  }
+
+  function mapTextPart(part) {
+    const id = typeof part.id === "string" ? part.id : "";
+    const text = part.text;
+    if (typeof text !== "string") return null;
+    if (!differs.has(id)) {
+      differs.set(id, createCumulativeDiffer());
+      partOrder.push(id);
+    }
+    const diff = differs.get(id).push(text);
+    if (diff.inconsistent) {
+      inconsistent = true;
+      return {
+        type: "error",
+        code: STREAM_FAILURE_CODES.STREAM_COMPLETION_INCONSISTENT,
+      };
+    }
+    return diff.delta ? [{ type: "text-delta", delta: diff.delta }] : [];
+  }
+
+  function mapToolUsePart(part) {
+    if (terminal) return null;
+    const callId =
+      typeof part.callID === "string"
+        ? part.callID
+        : typeof part.callId === "string"
+          ? part.callId
+          : typeof part.id === "string"
+            ? part.id
+            : null;
+    if (!callId) return null;
+    const prior = toolCalls.get(callId);
+    if (prior?.terminal) return null;
+    const stripped = stripWireName(part.tool);
+    if (stripped === null) return violation();
+    const resolution = tracker.resolveTool(stripped);
+    if (!resolution) return null;
+    if (resolution.violation === true) return violation();
+    const state = part.state && typeof part.state === "object" ? part.state : {};
+    const status = typeof state.status === "string" ? state.status : "completed";
+    const events = [];
+    if (!prior?.running) {
+      const callEvent = tracker.toolCall({
+        itemId: callId,
+        tool: resolution.tool,
+        input: state.input ?? part.input,
+      });
+      if (callEvent?.violation === true) {
+        return violation("CLI_BUSINESS_PROTOCOL_VIOLATION");
+      }
+      if (callEvent) events.push(callEvent);
+      toolCalls.set(callId, { running: true, terminal: false });
+    }
+    if (status === "pending" || status === "running") {
+      return events.length ? events : null;
+    }
+    if (status !== "completed" && status !== "error" && status !== "failed") {
+      return violation("CLI_BUSINESS_PROTOCOL_VIOLATION");
+    }
+    const resultEvent = tracker.toolResult({
+      itemId: callId,
+      tool: resolution.tool,
+      output: state.output ?? state.error ?? part.output,
+      isError: status !== "completed" || state.error !== undefined,
+    });
+    if (resultEvent?.violation === true) {
+      return violation("CLI_BUSINESS_PROTOCOL_VIOLATION");
+    }
+    if (resultEvent) events.push(resultEvent);
+    toolCalls.set(callId, { running: true, terminal: true });
+    return events.length ? events : null;
+  }
+
+  return {
+    mapEvent(event) {
+      if (terminal) return null;
+      if (!event || typeof event !== "object") return null;
+      if (event.type === "error" || event.is_error === true) {
+        sawError = true;
+        return settle({ type: "error", code: classifyOpencodeBusinessError(event) });
+      }
+      if (event.type === "text" && event.part && event.part.type === "text") {
+        return mapTextPart(event.part);
+      }
+      if (event.type === "tool_use" && event.part && typeof event.part === "object") {
+        return mapToolUsePart(event.part);
+      }
+      return null;
+    },
+    finishEvent() {
+      if (terminal || inconsistent || sawError) return null;
+      return { type: "completed", text: canonicalText() };
+    },
+  };
+}
+
+function createOpencodeBusinessStreamParser(params) {
+  const mapper = createOpencodeBusinessEventMapper(params);
+  return createNdjsonStreamParser({
+    mapEvent: mapper.mapEvent,
+    finishEvent: mapper.finishEvent,
+  });
+}
 
 function createOpencodeAdapter(providerConfig) {
   const definition = () => opencodeDefinition();
@@ -554,6 +772,51 @@ function createOpencodeAdapter(providerConfig) {
     };
   }
 
+  function buildBusinessMcpInvocation({
+    executablePath,
+    profileDir,
+    baseEnv,
+    workingDirectory,
+    model,
+    prompt,
+    attachments,
+    nativeBusinessMcp,
+  }) {
+    const configDir = writeManagedBusinessConfig(workingDirectory, nativeBusinessMcp);
+    const commandArgs = [
+      ...definition().commands.run,
+      "--pure",
+      "--format",
+      "json",
+    ];
+    if (typeof model === "string" && model.length > 0) {
+      commandArgs.push("-m", model);
+    }
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      const staged = stageMediaFiles(workingDirectory, attachments);
+      for (const filePath of staged) {
+        commandArgs.push("-f", filePath);
+      }
+    }
+    return {
+      executable: executablePath,
+      args: opencodeArgs({ profileDir, commandArgs }),
+      cwd: workingDirectory,
+      env: buildRuntimeProcessEnvironment({
+        baseEnv: baseEnv || process.env,
+        definition: definition(),
+        profileDir,
+        extraEnv: {
+          ...OPENCODE_ISOLATION_ENV,
+          OPENCODE_CONFIG_DIR: configDir,
+          [nativeBusinessMcp.envVar]: nativeBusinessMcp.token,
+        },
+      }),
+      stdinPipe: true,
+      onStdinReady: promptStdinWriter(prompt),
+    };
+  }
+
   function buildSmokeInvocation(args) {
     return buildTextInvocation({ ...args, prompt: OPENCODE_SMOKE_PROMPT });
   }
@@ -648,6 +911,19 @@ function createOpencodeAdapter(providerConfig) {
     buildStreamingInvocation: buildTextInvocation,
     createStreamParser: createOpencodeStreamParser,
     streamMechanism: "opencode run --format json",
+    buildBusinessMcpInvocation,
+    createBusinessStreamParser(args) {
+      return createOpencodeBusinessStreamParser({
+        ceilingTools: args?.nativeBusinessMcp?.ceilingTools,
+        turnSessionId: args?.businessTurn?.sessionId,
+        turnKey: args?.businessTurn?.turnKey,
+        conversationId: args?.businessTurn?.conversationId,
+      });
+    },
+    supportsNativeBusinessMcp: true,
+    nativeBusinessMcpMinVersion: OPENCODE_BUSINESS_MCP_MIN_VERSION,
+    nativeBusinessMcpMechanism:
+      "opencode run --pure --format json with turn-local opencode.json remote MCP",
     extractText: extractSmokeText,
     extractSmokeText,
   };
@@ -669,10 +945,12 @@ module.exports = {
   OPENCODE_ACCOUNT_PROVIDERS,
   OPENCODE_AUTH_KINDS,
   OPENCODE_BACKEND_KIND,
+  OPENCODE_BUSINESS_MCP_MIN_VERSION,
   OPENCODE_SMOKE_CONFIG,
   OPENCODE_SMOKE_EXPECTED,
   OPENCODE_SMOKE_PROMPT,
   classifyAuthListEntry,
+  createOpencodeBusinessStreamParser,
   opencodeAdapter,
   parseOpencodeAuthList,
   parseOpencodeAuthStatus,

@@ -266,9 +266,19 @@ export async function runNativeStreamingTurn(
     resolvedProvider = byok.provider;
     toolsEnabled = true;
   } else {
-    // Non-MCP ACCOUNT_LOGIN / current MANAGED_GATEWAY text-only bridge:
-    // stream directly via streamText without JSON simulation and without
-    // claiming tool capabilities that the runtime does not expose.
+    // ACT-S2/S3: foreground account CLI turns are orchestrated exclusively
+    // through the single-turn vocatrya_business MCP path. Reaching this legacy
+    // app-orchestrated adapter with a non-managed account connection is a
+    // routing/boundary failure and must fail closed rather than silently
+    // becoming a text-only conversation. Managed remains on its own ACT-S1
+    // adapter path and is outside this slice.
+    if (!input.managed) {
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+        "Account CLI foreground turns require the single-turn business MCP orchestration path",
+      );
+    }
+    toolsEnabled = false;
     resolvedModel = createAccountRuntimeLanguageModel({
       userId,
       connectionId,
@@ -277,7 +287,6 @@ export async function runNativeStreamingTurn(
       managed: input.managed,
       deps: input.deps,
     });
-    toolsEnabled = false;
   }
 
   const metadataSkill = declarativeSkillById(activeSkillActivationFromMessages(messages)?.skillId);

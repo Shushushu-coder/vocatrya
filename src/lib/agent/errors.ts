@@ -15,6 +15,7 @@ export { parseAgentStreamError } from "./streamError";
 type ErrorContext = {
   provider?: string;
   model?: string;
+  connectionDisplayName?: string;
   conversationId?: string | null;
   requestId?: string | null;
   turnKey?: string | null;
@@ -129,6 +130,29 @@ export function isToolsUnsupportedError(error: unknown): boolean {
   );
 }
 
+function connectionDisplayNameOf(error: unknown, context: ErrorContext): string | null {
+  if (typeof context.connectionDisplayName === "string" && context.connectionDisplayName.trim()) {
+    return context.connectionDisplayName.trim().slice(0, 160);
+  }
+  if (error instanceof AIBusinessError && error.details && typeof error.details === "object" && !Array.isArray(error.details)) {
+    const value = (error.details as Record<string, unknown>).connectionDisplayName;
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 160);
+  }
+  return null;
+}
+
+function namedConnectionCopy(error: unknown, context: ErrorContext, fallback: string): {
+  connectionCopy: string;
+  connectionSuffix: string;
+} {
+  const displayName = connectionDisplayNameOf(error, context);
+  if (!displayName) return { connectionCopy: fallback, connectionSuffix: "" };
+  return {
+    connectionCopy: `AI connection "${displayName}"`,
+    connectionSuffix: ` on AI connection "${displayName}"`,
+  };
+}
+
 /**
  * One mapping shared by the route's pre-stream catch and by
  * toUIMessageStreamResponse's onError, so the same failure reads the same on
@@ -166,6 +190,7 @@ export function mapAgentError(
   // Managed account-runtime failures — stable codes only, never the raw
   // message (runtime stderr and model output must not reach the client).
   if (error instanceof AIBusinessError) {
+    const named = namedConnectionCopy(error, context, "This AI connection");
     switch (error.code) {
       case "AI_NOT_CONFIGURED":
         return "No AI connection is assigned for Career Dialogue. Pick one in Settings → AI Connections.";
@@ -217,7 +242,13 @@ export function mapAgentError(
       case "CAPABILITY_UNSUPPORTED":
         return "This Managed AI model lacks a capability Career Dialogue needs. Pick another model in Settings.";
       case "TOOLS_NOT_SUPPORTED":
-        return "This model does not support native tool calling. Switch to a tool-capable model (such as DeepSeek, Claude, GPT, or Gemini) in Settings.";
+        return `${connectionDisplayNameOf(error, context) ? named.connectionCopy : "This model"} does not support tool calling. Switch this connection to a tool-capable model in Settings → AI Connections.`;
+      case "TOOL_BRIDGE_UNAVAILABLE":
+        return `The controlled business tool bridge failed${named.connectionSuffix} during this turn. Reconnect the CLI connection or try again; the conversation was not downgraded to text-only mode.`;
+      case "RUNTIME_UPDATE_REQUIRED":
+        return `${named.connectionCopy} needs a newer CLI version before Vocatrya business tools can run safely. Update the CLI, then verify the connection in Settings → AI Connections.`;
+      case "PERMISSION_BOUNDARY_NOT_READY":
+        return `${named.connectionCopy} is not ready for the controlled business-tool boundary. Verify the CLI installation and connection isolation in Settings → AI Connections.`;
       case "INVOCATION_ID_REQUIRED":
       case "INVOCATION_CONFLICT":
       case "INVOCATION_STATUS_UNKNOWN":
@@ -227,8 +258,16 @@ export function mapAgentError(
         return "That request was already completed by Managed AI. Reload the conversation to see it.";
       case "NATIVE_CONTEXT_LOST":
         return "Native context was not restored. No message was resent. Explicitly restart native context to continue.";
-      case "NATIVE_SESSION_UNAVAILABLE":
-        return "This connection, model or runtime version is not ready for native sessions.";
+      case "NATIVE_SESSION_UNAVAILABLE": {
+        const reason =
+          error.details && typeof error.details === "object" && !Array.isArray(error.details)
+            ? (error.details as Record<string, unknown>).reason
+            : undefined;
+        if (reason === "APP_ORCHESTRATED_UNSUPPORTED") {
+          return "This Codex conversation is bound to the removed legacy text-only path. Start a new unified conversation with the Codex connection; no silent fallback was used.";
+        }
+        return `${named.connectionCopy === "This AI connection" ? "This connection, model or runtime version" : named.connectionCopy} is not ready for native sessions. Check the CLI version and selected model in Settings → AI Connections, or start a new unified conversation.`;
+      }
       case "NATIVE_TEXT_ONLY":
         return "Native sessions currently accept plain text, without page context, files, regeneration or tools.";
       case "AI_EXECUTION_TIMEOUT":

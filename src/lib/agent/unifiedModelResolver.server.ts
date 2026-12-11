@@ -16,7 +16,12 @@ import {
   setCachedManagedBinding,
 } from "@/lib/ai/managed-preflight-cache";
 import type { AgentRole } from "./agentRoles";
-import { APP_PATH, NATIVE_PATH, nativeReadinessReport } from "./nativeSession.server";
+import {
+  ACCOUNT_BUSINESS_MCP_PATH,
+  APP_PATH,
+  NATIVE_PATH,
+  nativeReadinessReport,
+} from "./nativeSession.server";
 
 export type UnifiedConfigSource =
   | "explicit"
@@ -32,7 +37,8 @@ export type ResolvedUnifiedStepTarget = {
   model: string;
   provider: string;
   backendKind: string;
-  executionPath: typeof APP_PATH | typeof NATIVE_PATH;
+  connectionDisplayName: string;
+  executionPath: typeof APP_PATH | typeof NATIVE_PATH | typeof ACCOUNT_BUSINESS_MCP_PATH;
   configSource: UnifiedConfigSource;
   connectionClass: "MANAGED" | "BYOK" | "ACCOUNT_LOGIN";
   managedAiProvenance?: ManagedAiProvenanceV1;
@@ -47,6 +53,18 @@ function mapConfigSource(resolution: {
   }
   if (resolution.source === "BUSINESS_ASSIGNMENT") return "explicit";
   return "default";
+}
+
+function detailsWithConnectionDisplayName(details: unknown, displayName: string): unknown {
+  const safeDisplayName = displayName.trim().slice(0, 160);
+  if (!safeDisplayName) return details;
+  if (details && typeof details === "object" && !Array.isArray(details)) {
+    return { ...(details as Record<string, unknown>), connectionDisplayName: safeDisplayName };
+  }
+  return {
+    connectionDisplayName: safeDisplayName,
+    ...(details !== undefined ? { causeDetails: details } : {}),
+  };
 }
 
 /**
@@ -113,6 +131,7 @@ export async function resolveUnifiedStepConfig(
     status: true,
     backendKind: true,
     provider: true,
+    displayName: true,
     authType: true,
     credentialRef: true,
     runtimeProfileRef: true,
@@ -124,6 +143,7 @@ export async function resolveUnifiedStepConfig(
   let selectedModel: string;
   let selectedProvider: string;
   let selectedBackendKind: string;
+  let selectedDisplayName: string;
   let configSource: UnifiedConfigSource;
   let isManaged = false;
   let connection: {
@@ -131,6 +151,7 @@ export async function resolveUnifiedStepConfig(
     status: string;
     backendKind: string;
     provider: string;
+    displayName: string;
     authType: string;
     credentialRef: string | null;
     runtimeProfileRef: string | null;
@@ -153,6 +174,7 @@ export async function resolveUnifiedStepConfig(
     selectedModel = options.explicitSelection.model;
     selectedProvider = connection.provider;
     selectedBackendKind = connection.backendKind;
+    selectedDisplayName = connection.displayName;
     configSource = "explicit";
   } else {
     const voca = step.role === "voca" || step.role === "general";
@@ -189,6 +211,7 @@ export async function resolveUnifiedStepConfig(
     selectedModel = resolution.model;
     selectedProvider = resolution.provider;
     selectedBackendKind = resolution.backendKind;
+    selectedDisplayName = connection.displayName;
     configSource = mapConfigSource(resolution);
     isManaged = isManagedResolution(resolution);
   }
@@ -203,50 +226,81 @@ export async function resolveUnifiedStepConfig(
     isManaged = true;
   }
 
-  let executionPath: typeof APP_PATH | typeof NATIVE_PATH = APP_PATH;
+  let executionPath:
+    | typeof APP_PATH
+    | typeof NATIVE_PATH
+    | typeof ACCOUNT_BUSINESS_MCP_PATH = APP_PATH;
   const useAppFallback =
     options.forceAppOrchestrated === true || options.preferNative === false;
-  if (
-    !useAppFallback &&
-    cls === "ACCOUNT_LOGIN" &&
-    connection.backendKind === "CODEX_RUNTIME"
-  ) {
-    if (connection.status === "REAUTH_REQUIRED") {
-      throw new AIBusinessError(
-        AI_BUSINESS_ERROR_CODES.REAUTH_REQUIRED,
-        `Codex connection for ${step.role} requires re-authentication.`,
+  if (cls === "ACCOUNT_LOGIN") {
+    if (connection.backendKind === "CODEX_RUNTIME") {
+      if (useAppFallback) {
+        throw new AIBusinessError(
+          "NATIVE_SESSION_UNAVAILABLE",
+          "This Codex conversation is bound to the removed app-orchestrated text path",
+          undefined,
+          {
+            reason: "APP_ORCHESTRATED_UNSUPPORTED",
+            runtimeVersion: null,
+            requiredVersion: null,
+            model: selectedModel,
+            models: null,
+            connectionDisplayName: selectedDisplayName,
+          },
+        );
+      }
+      if (connection.status === "REAUTH_REQUIRED") {
+        throw new AIBusinessError(
+          AI_BUSINESS_ERROR_CODES.REAUTH_REQUIRED,
+          `Codex connection for ${step.role} requires re-authentication.`,
+        );
+      }
+      if (connection.status === "DISCONNECTED") {
+        throw new AIBusinessError(
+          AI_BUSINESS_ERROR_CODES.CONNECTION_DISCONNECTED,
+          `Codex connection for ${step.role} is disconnected.`,
+        );
+      }
+      const report = await nativeReadinessReport(
+        userId,
+        connection.id,
+        selectedModel,
+        db,
       );
+      if (!report.ok) {
+        throw new AIBusinessError(
+          "NATIVE_SESSION_UNAVAILABLE",
+          "Native Codex session is not available for this connection, model or runtime version",
+          undefined,
+          detailsWithConnectionDisplayName(report.details, selectedDisplayName),
+        );
+      }
+      executionPath = NATIVE_PATH;
+    } else {
+      executionPath = ACCOUNT_BUSINESS_MCP_PATH;
     }
-    if (connection.status === "DISCONNECTED") {
-      throw new AIBusinessError(
-        AI_BUSINESS_ERROR_CODES.CONNECTION_DISCONNECTED,
-        `Codex connection for ${step.role} is disconnected.`,
-      );
-    }
-    const report = await nativeReadinessReport(
-      userId,
-      connection.id,
-      selectedModel,
-      db,
-    );
-    if (!report.ok) {
-      throw new AIBusinessError(
-        "NATIVE_SESSION_UNAVAILABLE",
-        "Native Codex session is not available for this connection, model or runtime version",
-        undefined,
-        report.details,
-      );
-    }
-    executionPath = NATIVE_PATH;
   }
 
   // Pre-validate streaming readiness for non-native steps before starting Step 1 (D07 fail-fast).
-  if (executionPath === APP_PATH) {
-    await checkStreamingTurnReadiness({
-      connection,
-      model: selectedModel,
-      userId,
-    });
+  if (executionPath === APP_PATH || executionPath === ACCOUNT_BUSINESS_MCP_PATH) {
+    try {
+      await checkStreamingTurnReadiness({
+        connection,
+        model: selectedModel,
+        userId,
+        requireBusinessMcp: executionPath === ACCOUNT_BUSINESS_MCP_PATH,
+      });
+    } catch (error) {
+      if (error instanceof AIBusinessError) {
+        throw new AIBusinessError(
+          error.code,
+          error.message,
+          error.receipt,
+          detailsWithConnectionDisplayName(error.details, selectedDisplayName),
+        );
+      }
+      throw error;
+    }
   }
 
   let managedAiProvenance: ManagedAiProvenanceV1 | undefined;
@@ -278,6 +332,7 @@ export async function resolveUnifiedStepConfig(
     model: selectedModel,
     provider: selectedProvider,
     backendKind: selectedBackendKind,
+    connectionDisplayName: selectedDisplayName,
     executionPath,
     configSource,
     connectionClass: cls,

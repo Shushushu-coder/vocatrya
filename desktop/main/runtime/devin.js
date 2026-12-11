@@ -42,6 +42,7 @@ const { writePromptFile } = require("./prompt-input");
 
 const DEVIN_BACKEND_KIND = "DEVIN_RUNTIME";
 const DEVIN_ACCOUNT_PROVIDER = "DEVIN";
+const DEVIN_BUSINESS_MCP_MIN_VERSION = "3000.15.14";
 
 const DEVIN_SMOKE_PROMPT = "Reply with exactly: VOCATRYA_DEVIN_OK";
 const DEVIN_SMOKE_EXPECTED = "VOCATRYA_DEVIN_OK";
@@ -71,13 +72,17 @@ const ANSI_PATTERN = new RegExp(
 
 // Vocatrya-owned minimal config written into every managed profile
 // (<home>\AppData\Roaming\devin\config.json). Deny-by-default permissions
-// pin the tool surface (no shell, no edits/writes, no MCP tools, no reads
-// outside the cwd scope), read_config_from blocks every cross-tool config
-// import (Cursor/Windsurf/Claude/Copilot/OpenCode/VS Code/Zed and the
-// AGENTS.md standard), subagents and the background updater are off, and
-// workspace-trust prompts are skipped because a managed smoke cwd is a
-// fresh Vocatrya temp dir that can never be pre-trusted. `devin.org_id`
-// written by prepareSession is preserved across rewrites.
+// pin the local tool surface (no shell, no edits/writes, no reads outside
+// the cwd scope). MCP is deliberately `ask`, never `deny` and never
+// auto-allowed: a deny rule wins over every allow in Devin, while an allow
+// would bypass the ACP permission request. Vocatrya's per-turn business
+// bridge must therefore see every MCP call and decide it itself with
+// allow_once. read_config_from blocks every cross-tool config import
+// (Cursor/Windsurf/Claude/Copilot/OpenCode/VS Code/Zed and the AGENTS.md
+// standard), subagents and the background updater are off, and workspace-
+// trust prompts are skipped because a managed smoke cwd is a fresh
+// Vocatrya temp dir that can never be pre-trusted. `devin.org_id` written
+// by prepareSession is preserved across rewrites.
 const DEVIN_MANAGED_CONFIG = Object.freeze({
   version: 1,
   auto_update: false,
@@ -97,12 +102,16 @@ const DEVIN_MANAGED_CONFIG = Object.freeze({
     zed: false,
   },
   permissions: {
+    // Deny always wins in Devin. Do not add mcp__* here: that would also
+    // deny vocatrya_business before the ACP client can authorize one exact
+    // per-turn tool. The broad MCP ask rule below sends every foreign and
+    // business MCP call to the ACP permission callback instead.
+    ask: ["mcp__*"],
     deny: [
       // Tool-level denials cover the whole shell/edit surface; scoped
       // rules belt the path-level variants a future version might add.
       "exec",
       "edit",
-      "mcp__*",
       "Write(**)",
       "Write(/**)",
       "Read(/**)",
@@ -550,6 +559,8 @@ function buildDevinAcpInvocation({
   model,
   prompt,
   attachments,
+  nativeBusinessMcp,
+  businessTurn,
 }) {
   writeManagedDevinConfig(profileDir);
   const args = [
@@ -572,6 +583,8 @@ function buildDevinAcpInvocation({
       model,
       workingDirectory,
       attachments,
+      nativeBusinessMcp,
+      businessTurn,
     }),
   };
 }
@@ -704,22 +717,32 @@ const devinAdapter = {
   // to `devin acp --process-model in-process` which streams agent_message_chunk
   // deltas over JSON-RPC.
   buildStreamingInvocation(args) {
-    if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+    if (
+      args?.nativeBusinessMcp ||
+      (Array.isArray(args?.attachments) && args.attachments.length > 0)
+    ) {
       return buildDevinAcpInvocation(args);
     }
     return buildDevinPrintInvocation(args);
   },
   createStreamParser(ctx) {
-    if (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0) {
+    if (
+      ctx?.nativeBusinessMcp ||
+      (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0)
+    ) {
       return createAcpTurnStreamParser({
         prompt: ctx.prompt,
         model: ctx.model,
         workingDirectory: ctx.workingDirectory,
         attachments: ctx.attachments,
+        nativeBusinessMcp: ctx.nativeBusinessMcp,
+        businessTurn: ctx.businessTurn,
       });
     }
     return createPlainTextStreamParser();
   },
+  supportsNativeBusinessMcp: true,
+  nativeBusinessMcpMinVersion: DEVIN_BUSINESS_MCP_MIN_VERSION,
   streamMechanism: "devin -p",
 
   // Same locked-down `devin -p` as every other path; only the prompt differs.
@@ -744,6 +767,7 @@ module.exports = {
   DEVIN_ACCOUNT_PROVIDER,
   DEVIN_AUTH_KINDS,
   DEVIN_BACKEND_KIND,
+  DEVIN_BUSINESS_MCP_MIN_VERSION,
   DEVIN_CAPABILITY_PROBE_PROMPT,
   DEVIN_CAPABILITY_PROBE_TOKEN,
   DEVIN_MANAGED_CONFIG,

@@ -8,6 +8,7 @@ import cursorModule from "./cursor.js";
 const {
   buildCursorLoginInvocation,
   buildCursorPrintInvocation,
+  buildCursorStreamingInvocation,
   cursorAdapter,
   parseCursorAuthStatus,
   parseCursorModelList,
@@ -267,6 +268,46 @@ describe("invocation builders", () => {
       smoke.onStdinReady(stdin);
       expect(stdin.chunk).toBe("Reply with exactly: VOCATRYA_CURSOR_OK");
       expect(stdin.ended).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("carries the print-path lockdown flags into the ACP business invocation", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-acp-"));
+    try {
+      const inv = buildCursorStreamingInvocation({
+        executablePath: NODE_EXE,
+        profileDir: dir,
+        baseEnv: {},
+        workingDirectory: dir,
+        model: "auto",
+        prompt: "business turn",
+        nativeBusinessMcp: {
+          url: "http://127.0.0.1:4319/api/internal/native-business-mcp",
+          envVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+          token: "nbt_test",
+          allowedTools: ["today_plan"],
+          ceilingTools: ["today_plan", "task_write"],
+        },
+        businessTurn: {
+          sessionId: "session-1",
+          turnKey: "turn-1",
+          conversationId: "conv-1",
+        },
+      });
+      const head = inv.args.slice(1).join(" ");
+      // Verified on cursor-agent 2026.12.04: all three flags are real hidden
+      // root options and parse ahead of the `acp` subcommand.
+      expect(head).toContain("--sandbox enabled");
+      expect(head).toContain("--disable-auto-update");
+      expect(head).toContain("--disable-project-configs");
+      expect(head).toContain("--exclude-workspace-context");
+      expect(head).toContain("acp");
+      expect(head.indexOf("--sandbox")).toBeLessThan(head.indexOf("acp"));
+      expect(head).not.toContain("--force");
+      expect(head).not.toContain("--approve-mcps");
+      expect(inv.cwd).toBe(dir);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
