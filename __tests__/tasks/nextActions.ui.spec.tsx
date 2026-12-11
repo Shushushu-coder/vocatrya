@@ -3,11 +3,11 @@
 // hidden rather than disabled, the agent slot only calls open() — passing
 // the stage's role now that multi-agent landed — and the suggestions block
 // disappears entirely on a clean read.
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import JourneySection from "@/components/dashboard/JourneySection";
 import { translate } from "@/i18n/translate";
-import { resetQuickShortcutsPreference } from "@/lib/dashboard/quickShortcuts";
+import { readQuickShortcutIds, resetQuickShortcutsPreference, writeQuickShortcutIds } from "@/lib/dashboard/quickShortcuts";
 import { resetToolbarSkillsPreference } from "@/lib/agent/skills/preferences";
 import NextActions from "@/components/dashboard/NextActions";
 import {
@@ -88,21 +88,20 @@ describe("JourneySection", () => {
     resetToolbarSkillsPreference();
   });
 
-  it("renders the five default compact quick-launch cards with real routes and Voca trigger", () => {
+  it("renders the three default create and subpage shortcuts", () => {
     render(<JourneySection jobsAbRead />);
     expect(screen.getByTestId("journey-overview")).toBeInTheDocument();
     expect(screen.getByText("Quick launch")).toBeInTheDocument();
     for (const [testid, href] of [
       ["quick-shortcut-addJob", "/dashboard/myjobs?add-job=true"],
-      ["quick-shortcut-resumes", "/dashboard/profile/resumes"],
-      ["quick-shortcut-patrol", "/dashboard/patrol"],
       ["quick-shortcut-upcoming", "/dashboard/myjobs?tab=upcoming"],
+      ["quick-shortcut-addTask", "/dashboard/tasks?add-task=true"],
     ] as const) {
       const link = screen.getByTestId(testid);
       expect(link).toHaveAttribute("href", href);
       expect(link.querySelectorAll("svg")).toHaveLength(2);
     }
-    expect(screen.getByTestId("quick-shortcut-voca")).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-voca")).not.toBeInTheDocument();
   });
 
   it("serves aligned zh-CN quick-launch copy from the integrated dictionary", () => {
@@ -111,54 +110,94 @@ describe("JourneySection", () => {
     expect(translate("zh-CN", "dashboard.quickLaunchVocaTitle")).toBe("唤起 Voca");
   });
 
-  it("hides capability-gated shortcuts instead of disabling them", () => {
+  it("preserves gated preferences and shows a temporary fallback when all saved items are unavailable", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("vocatrya:dashboard-quick-shortcuts:v1", JSON.stringify({
+      items: ["resumes", "addJob", "upcoming"],
+    }));
     mocks.surfaces.jobMutationsEnabled = false;
     mocks.surfaces.resumeV1Enabled = false;
-    render(<JourneySection jobsAbRead={false} />);
+    const { rerender } = render(<JourneySection jobsAbRead={false} />);
+
     expect(screen.queryByTestId("quick-shortcut-addJob")).not.toBeInTheDocument();
     expect(screen.queryByTestId("quick-shortcut-resumes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("quick-shortcut-upcoming")).not.toBeInTheDocument();
-    expect(screen.getByTestId("quick-shortcut-patrol")).toBeInTheDocument();
-    expect(screen.getByTestId("quick-shortcut-voca")).toBeInTheDocument();
+    expect(screen.getByTestId("quick-shortcut-addTask")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    expect(screen.getAllByText("Currently unavailable")).toHaveLength(3);
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "resume variants");
+    expect(screen.queryByTestId("quick-shortcut-add-resumes")).not.toBeInTheDocument();
+    expect(readQuickShortcutIds()).toEqual(["resumes", "addJob", "upcoming"]);
+
+    mocks.surfaces.resumeV1Enabled = true;
+    rerender(<JourneySection jobsAbRead={false} />);
+    expect(screen.getByTestId("quick-shortcut-resumes")).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-addTask")).not.toBeInTheDocument();
+    expect(screen.getByTestId("quick-shortcut-remove-resumes")).toBeDisabled();
+    await user.click(screen.getByTestId("quick-shortcut-remove-addJob"));
+    expect(readQuickShortcutIds()).toEqual(["resumes", "upcoming"]);
   });
 
-  it("lets users customize, reorder, persist, and reset shortcuts", async () => {
+  it("searches by bilingual aliases, pins direct destinations, persists order, and resets", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<JourneySection jobsAbRead />);
     await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    const search = screen.getByRole("searchbox");
+    expect(screen.queryByTestId("quick-shortcut-add-settings:data-privacy")).not.toBeInTheDocument();
 
-    // Pin question bank and unpin resumes
-    await user.click(screen.getByTestId("quick-shortcut-toggle-questions"));
-    expect(screen.getByTestId("quick-shortcut-questions")).toHaveAttribute(
-      "href",
-      "/dashboard/questions",
+    await user.type(search, "备份");
+    await user.click(screen.getByTestId("quick-shortcut-add-settings:data-privacy"));
+    expect(search).toHaveValue("备份");
+    expect(screen.getByText("Added")).toBeInTheDocument();
+    expect(screen.getByTestId("quick-shortcut-settings:data-privacy")).toHaveAttribute(
+      "href", "/dashboard/settings?section=data-privacy",
     );
-    await user.click(screen.getByTestId("quick-shortcut-toggle-resumes"));
-    expect(screen.queryByTestId("quick-shortcut-resumes")).not.toBeInTheDocument();
 
-    // Move patrol above addJob
-    await user.click(screen.getByTestId("quick-shortcut-move-up-patrol"));
+    await user.clear(search);
+    await user.type(search, "interview question");
+    expect(screen.getByTestId("quick-shortcut-add-questions")).toBeInTheDocument();
+    await user.click(screen.getByTestId("quick-shortcut-add-addQuestion"));
+    expect(screen.getByTestId("quick-shortcut-addQuestion")).toHaveAttribute(
+      "href", "/dashboard/questions?add-question=true",
+    );
+    await user.click(screen.getByTestId("quick-shortcut-move-up-settings:data-privacy"));
+    await user.click(screen.getByTestId("quick-shortcut-remove-upcoming"));
 
-    // Remount to prove persistence
     unmount();
     render(<JourneySection jobsAbRead />);
-    const renderedIds = Array.from(
-      screen
-        .getByTestId("journey-overview")
-        .querySelectorAll('[data-testid^="quick-shortcut-"]'),
-    ).map((el) => el.getAttribute("data-testid"));
-    expect(renderedIds[0]).toBe("quick-shortcut-patrol");
-    expect(renderedIds[1]).toBe("quick-shortcut-addJob");
-    expect(renderedIds).toContain("quick-shortcut-questions");
+    const overview = within(screen.getByTestId("journey-overview"));
+    expect(overview.getAllByRole("link").map((link) => link.dataset.testid)).toEqual([
+      "quick-shortcut-addJob",
+      "quick-shortcut-settings:data-privacy",
+      "quick-shortcut-addTask",
+      "quick-shortcut-addQuestion",
+    ]);
 
-    // Reset back to defaults
     await user.click(screen.getByTestId("quick-shortcuts-customize"));
     await user.click(screen.getByTestId("quick-shortcuts-reset"));
-    expect(screen.getByTestId("quick-shortcut-resumes")).toBeInTheDocument();
-    expect(screen.queryByTestId("quick-shortcut-questions")).not.toBeInTheDocument();
+    expect(screen.getByTestId("quick-shortcut-upcoming")).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-shortcut-settings:data-privacy")).not.toBeInTheDocument();
   });
 
-  it("opens default Voca directly with zero network side effects", async () => {
+  it("keeps search available at capacity and counts hidden saved shortcuts", async () => {
+    writeQuickShortcutIds(["addJob", "upcoming", "resumes", "addTask", "jobs", "patrol", "questions", "voca"]);
+    mocks.surfaces.resumeV1Enabled = false;
+    const user = userEvent.setup();
+    render(<JourneySection jobsAbRead />);
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    expect(screen.getByText("Pinned 8 / 8")).toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox"), "API KEY");
+    const add = screen.getByTestId("quick-shortcut-add-settings:ai-services");
+    expect(add).toBeDisabled();
+    expect(screen.getByText(/Remove a shortcut to add another/)).toBeVisible();
+    await user.click(screen.getByTestId("quick-shortcut-remove-resumes"));
+    expect(add).toBeEnabled();
+  });
+
+  it("opens a saved Voca shortcut directly with zero network side effects", async () => {
+    writeQuickShortcutIds(["voca"]);
     const user = userEvent.setup();
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

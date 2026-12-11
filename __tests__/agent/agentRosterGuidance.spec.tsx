@@ -110,15 +110,23 @@ describe("homepage and empty state use the global Voca entry", () => {
     open.mockClear();
     render(<JourneySection jobsAbRead />);
 
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    await user.type(screen.getByRole("searchbox"), "Voca");
+    await user.click(screen.getByTestId("quick-shortcut-add-voca"));
+    await user.keyboard("{Escape}");
     await user.click(screen.getByTestId("quick-shortcut-voca"));
     expect(open).toHaveBeenNthCalledWith(1);
 
     await user.click(screen.getByTestId("quick-shortcuts-customize"));
-    await user.click(screen.getByTestId("quick-shortcut-toggle-skill:career-advisor"));
+    await user.type(screen.getByRole("searchbox"), "career-advisor");
+    await user.click(screen.getByTestId("quick-shortcut-add-skill:career-advisor"));
+    await user.keyboard("{Escape}");
     await user.click(screen.getByTestId("quick-shortcut-skill:career-advisor"));
     expect(open).toHaveBeenNthCalledWith(2, { skill: "career-advisor" });
     expect(fetchMock).not.toHaveBeenCalled();
-    resetQuickShortcutsPreference();
+    act(() => {
+      resetQuickShortcutsPreference();
+    });
     vi.unstubAllGlobals();
   });
 

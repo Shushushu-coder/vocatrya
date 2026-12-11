@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { isSettingsSection } from "@/lib/settings/sections";
 import { BUILT_IN_SKILLS } from "@/lib/agent/skills/registry";
 
 const STORAGE_KEY = "vocatrya:dashboard-quick-shortcuts:v1";
@@ -20,6 +21,7 @@ export const STATIC_QUICK_SHORTCUT_IDS = [
   "addTask",
   "tasks",
   "questions",
+  "addQuestion",
   "analytics",
   "extensions",
 ] as const;
@@ -28,10 +30,8 @@ export type StaticQuickShortcutId = (typeof STATIC_QUICK_SHORTCUT_IDS)[number];
 
 export const DEFAULT_QUICK_SHORTCUT_IDS: readonly string[] = [
   "addJob",
-  "resumes",
-  "patrol",
   "upcoming",
-  "voca",
+  "addTask",
 ];
 
 export function skillQuickShortcutId(skillId: string): string {
@@ -49,6 +49,7 @@ export function isValidQuickShortcutId(value: unknown): value is string {
   if ((STATIC_QUICK_SHORTCUT_IDS as readonly string[]).includes(value)) {
     return true;
   }
+  if (value.startsWith("settings:")) return isSettingsSection(value.slice("settings:".length));
   return skillIdFromQuickShortcut(value) !== null;
 }
 
@@ -127,6 +128,16 @@ export function resetQuickShortcutsPreference(): string[] {
   return [...DEFAULT_QUICK_SHORTCUT_IDS];
 }
 
+export function canRemoveQuickShortcut(
+  id: string,
+  selectedIds: readonly string[],
+  availableIds: ReadonlySet<string>,
+): boolean {
+  if (selectedIds.length <= MIN_QUICK_SHORTCUTS || !selectedIds.includes(id)) return false;
+  return !availableIds.has(id) ||
+    selectedIds.some((otherId) => otherId !== id && availableIds.has(otherId));
+}
+
 export function useQuickShortcuts() {
   const [selectedIds, setSelectedIds] = useState<string[]>(() => [
     ...DEFAULT_QUICK_SHORTCUT_IDS,
@@ -146,17 +157,17 @@ export function useQuickShortcuts() {
     };
   }, []);
 
-  const toggleShortcut = useCallback((id: string) => {
+  const addShortcut = useCallback((id: string) => {
     if (!isValidQuickShortcutId(id)) return;
     const current = readQuickShortcutIds();
-    const exists = current.includes(id);
-    if (exists) {
-      if (current.length <= MIN_QUICK_SHORTCUTS) return;
-      setSelectedIds(writeQuickShortcutIds(current.filter((item) => item !== id)));
-      return;
-    }
-    if (current.length >= MAX_QUICK_SHORTCUTS) return;
+    if (current.includes(id) || current.length >= MAX_QUICK_SHORTCUTS) return;
     setSelectedIds(writeQuickShortcutIds([...current, id]));
+  }, []);
+
+  const removeShortcut = useCallback((id: string, availableIds: ReadonlySet<string>) => {
+    const current = readQuickShortcutIds();
+    if (!canRemoveQuickShortcut(id, current, availableIds)) return;
+    setSelectedIds(writeQuickShortcutIds(current.filter((item) => item !== id)));
   }, []);
 
   const moveShortcut = useCallback((id: string, direction: "up" | "down") => {
@@ -185,7 +196,8 @@ export function useQuickShortcuts() {
   return {
     selectedIds,
     isDefault,
-    toggleShortcut,
+    addShortcut,
+    removeShortcut,
     moveShortcut,
     resetShortcuts,
   };

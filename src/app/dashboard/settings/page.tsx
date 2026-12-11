@@ -22,11 +22,8 @@ import InputPreferencesSettings from "@/components/settings/InputPreferencesSett
 import AboutSettings from "@/components/settings/AboutSettings";
 import ReleaseNotesCard from "@/components/settings/ReleaseNotesCard";
 import AdminTabsContainer from "@/components/admin/AdminTabsContainer";
-import SettingsSidebar, {
-  isSettingsSection,
-  useSettingsText,
-  type SettingsSection,
-} from "@/components/settings/SettingsSidebar";
+import SettingsSidebar, { useSettingsText } from "@/components/settings/SettingsSidebar";
+import { isSettingsSection, type SettingsSection } from "@/lib/settings/sections";
 import { useI18n } from "@/i18n";
 import { useCareerSurfaces } from "@/context/CareerSurfacesContext";
 
