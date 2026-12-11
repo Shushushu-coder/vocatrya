@@ -9,7 +9,17 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { serializeInlineSchema } = require("./structured-schema");
-const { createAnthropicStreamParser } = require("./streaming");
+const {
+  STREAM_FAILURE_CODES,
+  createAnthropicStreamParser,
+  createCumulativeDiffer,
+  createNdjsonStreamParser,
+} = require("./streaming");
+const {
+  BUSINESS_MCP_SERVER_NAME,
+  boundedToolResultSummary,
+  createBusinessToolTracker,
+} = require("./business-mcp-stream");
 const { getRuntimeDefinition } = require("./registry");
 const {
   buildRuntimeInvocationArgs,
@@ -255,6 +265,316 @@ function buildClaudeStructuredInvocation(args) {
   const nextArgs = invocation.args.slice();
   nextArgs.push("--json-schema", serialized);
   return { ...invocation, args: nextArgs };
+}
+
+// ---------------------------------------------------------------------------
+// ACT-S2 single-turn vocatrya_business MCP bridge channel.
+//
+// The print invocation above is TEXT_ONLY: --safe-mode strips every MCP
+// server and --disallowedTools mcp__* belts the boundary. The business
+// channel inverts exactly one degree of freedom — the per-turn loopback
+// vocatrya_business MCP server — while keeping every other lockdown
+// property, and drops --safe-mode precisely because safe mode disables
+// MCP servers entirely:
+//   --tools ""                        every built-in tool stays disabled
+//   --allowedTools mcp__vocatrya_business__*
+//                                     pre-approves exactly our server (the
+//                                     backend ticket enforces the dynamic
+//                                     per-turn visible surface server-side)
+//   --permission-mode dontAsk         anything not pre-approved is denied
+//   --strict-mcp-config               .mcp.json / ~/.claude.json / plugin
+//                                     MCP servers never load; only the
+//                                     explicit --mcp-config file applies
+//   --mcp-config <workDir file>       one server: streamable-http loopback
+//                                     bridge; the bearer ticket is carried
+//                                     by ${ENV} expansion, never written
+//   --setting-sources=                equals-form empty value (the SDK-proven
+//                                     spelling): no user/project/local
+//                                     settings, hooks, skills or CLAUDE.md
+//                                     can load — including any .claude tree
+//                                     discovered by walking up from cwd.
+//                                     CLAUDE_CONFIG_DIR is already the
+//                                     managed profile, so this is defense
+//                                     in depth, not the primary boundary.
+//   --no-session-persistence          nothing is written to the session store
+// Flag floor: --strict-mcp-config and --setting-sources both exist since
+// claude 2.1.138, inside the 2.1.203 verified baseline.
+// ---------------------------------------------------------------------------
+const CLAUDE_BUSINESS_MCP_MIN_VERSION = "2.1.203";
+const CLAUDE_BUSINESS_MCP_CONFIG_NAME = "vocatrya-business.mcp.json";
+
+function buildClaudeBusinessMcpInvocation({
+  executablePath,
+  profileDir,
+  baseEnv,
+  workingDirectory,
+  model,
+  prompt,
+  mcp,
+}) {
+  const definition = claudeDefinition();
+  const configPath = path.join(workingDirectory, CLAUDE_BUSINESS_MCP_CONFIG_NAME);
+  fs.writeFileSync(
+    configPath,
+    `${JSON.stringify(
+      {
+        mcpServers: {
+          [BUSINESS_MCP_SERVER_NAME]: {
+            type: "http",
+            url: mcp.url,
+            headers: {
+              Authorization: `Bearer \${${mcp.envVar}}`,
+            },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    { encoding: "utf8" },
+  );
+  const args = [
+    ...buildRuntimeInvocationArgs({ definition, profileDir }),
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--tools",
+    "",
+    "--allowedTools",
+    `mcp__${BUSINESS_MCP_SERVER_NAME}__*`,
+    "--permission-mode",
+    "dontAsk",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--mcp-config",
+    configPath,
+    "--setting-sources=",
+  ];
+  if (typeof model === "string" && model.length > 0) {
+    args.push("--model", model);
+  }
+  return {
+    executable: executablePath,
+    args,
+    cwd: workingDirectory,
+    env: buildRuntimeProcessEnvironment({
+      baseEnv: baseEnv || process.env,
+      definition,
+      profileDir,
+      extraEnv: { [mcp.envVar]: mcp.token },
+    }),
+    stdinPipe: true,
+    onStdinReady: promptStdinWriter(prompt),
+  };
+}
+
+// Stream-json parser for the business channel. Differences from the plain
+// Anthropic mapper are all forced by multi-step tool use:
+//   - stream_event message_stop is NOT terminal — a tool-using turn emits
+//     one per model step; only the result envelope ends the run;
+//   - the canonical answer is the concatenation of every assistant text
+//     delta across all steps (the native channel's semantics), never the
+//     result envelope's final-message-only text;
+//   - assistant tool_use blocks become native-event tool_call frames and
+//     user tool_result blocks become native-event tool_result frames,
+//     deduplicated by tool_use id and validated against the ceiling.
+function createClaudeBusinessEventMapper({ ceilingTools, turnSessionId, turnKey, conversationId } = {}) {
+  const MCP_PREFIX = `mcp__${BUSINESS_MCP_SERVER_NAME}__`;
+  const tracker = createBusinessToolTracker({
+    ceilingTools,
+    turnSessionId,
+    turnKey,
+    conversationId,
+  });
+  const toolNameByUseId = new Map();
+  const messageDiffers = new Map();
+  const messageOrder = [];
+  let sawDeltas = false;
+  let deltaText = "";
+  let sawResult = false;
+  let inconsistent = false;
+  let terminal = null;
+
+  function accumulatedText() {
+    if (sawDeltas) return deltaText;
+    return messageOrder.map((id) => messageDiffers.get(id).snapshot()).join("");
+  }
+
+  function stripWireName(name) {
+    if (typeof name !== "string" || !name.startsWith(MCP_PREFIX)) return null;
+    return name.slice(MCP_PREFIX.length);
+  }
+
+  function settle(event) {
+    if (!terminal) terminal = event;
+    return terminal;
+  }
+
+  function violation() {
+    return settle({ type: "error", code: "CLI_BUSINESS_UNEXPECTED_TOOL" });
+  }
+
+  function mapToolUseBlock(block, events) {
+    if (terminal) return;
+    const id = typeof block.id === "string" ? block.id : null;
+    if (!id || toolNameByUseId.has(id)) return;
+    const stripped = stripWireName(block.name);
+    if (stripped === null) {
+      events.push(violation());
+      return;
+    }
+    const resolution = tracker.resolveTool(stripped);
+    if (!resolution) return;
+    if (resolution.violation) {
+      events.push(violation());
+      return;
+    }
+    const event = tracker.toolCall({
+      itemId: id,
+      tool: resolution.tool,
+      input: block.input,
+    });
+    if (event && event.violation) {
+      events.push(violation());
+      return;
+    }
+    toolNameByUseId.set(id, resolution.tool);
+    if (event) events.push(event);
+  }
+
+  function mapToolResultBlock(block, events) {
+    if (terminal) return;
+    const useId = typeof block.tool_use_id === "string" ? block.tool_use_id : null;
+    const tool = useId ? toolNameByUseId.get(useId) : null;
+    // Results for ids never seen as a vocatrya_business call are ignored —
+    // they cannot occur in a correct locked-down stream and carry no
+    // business evidence either way.
+    if (!useId || !tool) return;
+    const output =
+      typeof block.content === "string"
+        ? block.content
+        : boundedToolResultSummary(block.content) ??
+          (typeof block.error === "string" ? block.error : undefined);
+    const event = tracker.toolResult({
+      itemId: useId,
+      tool,
+      output,
+      isError: block.is_error === true,
+    });
+    if (event && event.violation) {
+      events.push(violation());
+      return;
+    }
+    if (event) events.push(event);
+  }
+
+  function mapAssistantMessage(message, events) {
+    if (!message || typeof message !== "object") return;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const block of content) {
+      if (block && block.type === "tool_use") mapToolUseBlock(block, events);
+    }
+    if (sawDeltas || terminal) return;
+    const id = typeof message.id === "string" ? message.id : "";
+    const text = content
+      .filter((block) => block && block.type === "text")
+      .map((block) => (typeof block.text === "string" ? block.text : ""))
+      .join("");
+    if (!messageDiffers.has(id)) {
+      messageDiffers.set(id, createCumulativeDiffer());
+      messageOrder.push(id);
+    }
+    const diff = messageDiffers.get(id).push(text);
+    if (diff.inconsistent) {
+      inconsistent = true;
+      events.push(
+        settle({
+          type: "error",
+          code: STREAM_FAILURE_CODES.STREAM_COMPLETION_INCONSISTENT,
+        }),
+      );
+      return;
+    }
+    if (diff.delta) events.push({ type: "text-delta", delta: diff.delta });
+  }
+
+  return {
+    mapEvent(event) {
+      if (!event || typeof event !== "object" || terminal) return null;
+      if (event.type === "result") {
+        sawResult = true;
+        const reportedError =
+          event.is_error === true ||
+          (typeof event.subtype === "string" && /^error/.test(event.subtype));
+        if (reportedError) {
+          return settle({
+            type: "error",
+            code: STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR,
+          });
+        }
+        return settle({ type: "completed", text: accumulatedText() });
+      }
+      if (event.is_error === true || event.type === "error") {
+        return settle({
+          type: "error",
+          code: STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR,
+        });
+      }
+      const events = [];
+      if (event.type === "assistant") {
+        mapAssistantMessage(event.message, events);
+      } else if (event.type === "user") {
+        const content = Array.isArray(event.message?.content) ? event.message.content : [];
+        for (const block of content) {
+          if (block && block.type === "tool_result") mapToolResultBlock(block, events);
+        }
+      } else {
+        const inner =
+          event.type === "stream_event" &&
+          event.event &&
+          typeof event.event === "object"
+            ? event.event
+            : event;
+        if (inner.type === "content_block_delta") {
+          const delta = inner.delta;
+          if (
+            delta &&
+            typeof delta === "object" &&
+            delta.type === "text_delta" &&
+            typeof delta.text === "string" &&
+            delta.text
+          ) {
+            sawDeltas = true;
+            deltaText += delta.text;
+            events.push({ type: "text-delta", delta: delta.text });
+          }
+        }
+        // message_stop and every other control frame are progress, never
+        // content and never terminal — tool-using turns emit one per step.
+      }
+      return events.length ? events : null;
+    },
+    finishEvent() {
+      if (terminal || inconsistent) return null;
+      // A clean stream-json run always ends in the result envelope; its
+      // absence means the vendor stream broke mid-turn — never pass a
+      // truncated answer off as complete.
+      if (!sawResult) {
+        return { type: "error", code: STREAM_FAILURE_CODES.STREAM_PROTOCOL_PARSE_FAILED };
+      }
+      return null;
+    },
+  };
+}
+
+function createClaudeBusinessStreamParser(params) {
+  const mapper = createClaudeBusinessEventMapper(params);
+  return createNdjsonStreamParser({
+    mapEvent: mapper.mapEvent,
+    finishEvent: mapper.finishEvent,
+  });
 }
 
 // Anthropic managed-settings locations (read-only check — spec §9). A
@@ -562,6 +882,18 @@ const claudeAdapter = {
   streamMechanism:
     "claude -p --output-format stream-json --verbose --include-partial-messages",
 
+  // ACT-S2 single-turn business MCP channel — the locked-down streaming
+  // invocation above plus exactly one MCP server (the per-turn loopback
+  // vocatrya_business bridge). Present only on adapters whose runtime can
+  // carry the channel; connection-service fails closed when it is absent.
+  buildBusinessMcpInvocation(args) {
+    return buildClaudeBusinessMcpInvocation(args);
+  },
+  createBusinessStreamParser: createClaudeBusinessStreamParser,
+  businessMcpMinVersion: CLAUDE_BUSINESS_MCP_MIN_VERSION,
+  businessMcpMechanism:
+    "claude -p --output-format stream-json --verbose --include-partial-messages --strict-mcp-config --mcp-config <file> --setting-sources=",
+
   // NATIVE_JSON_SCHEMA — `claude -p --json-schema <schema>`; the schema is
   // an inline argv element, never a caller-supplied path.
   buildStructuredInvocation(args) {
@@ -580,9 +912,11 @@ const claudeAdapter = {
 module.exports = {
   CLAUDE_AUTH_KINDS,
   CLAUDE_BACKEND_KIND,
+  CLAUDE_BUSINESS_MCP_MIN_VERSION,
   CLAUDE_CURATED_MODELS,
   CLAUDE_SMOKE_EXPECTED,
   CLAUDE_SMOKE_PROMPT,
+  buildClaudeBusinessMcpInvocation,
   buildClaudeLoginInvocation,
   buildClaudeLogoutInvocation,
   buildClaudePrintInvocation,
@@ -590,6 +924,7 @@ module.exports = {
   buildClaudeStructuredInvocation,
   buildClaudeStatusInvocation,
   claudeAdapter,
+  createClaudeBusinessStreamParser,
   detectManagedLoginPolicy,
   parseClaudeAuthStatus,
   parseClaudePrintResult,
