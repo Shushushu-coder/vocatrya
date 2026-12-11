@@ -1,6 +1,7 @@
 import "server-only";
 import { isLoopbackHostedEndpoint } from "./managed-availability";
 import { ManagedError, MANAGED_ERROR_CODES, type ManagedInvocationReceipt, type ManagedInvocation, type ManagedTextResult, type ManagedStreamEvent, type ManagedModelDTO, type ManagedToolCall } from "./managed-contract";
+import { MANAGED_REASONING_HEADER } from "./managed-contract";
 import { managedAiProvenanceV1Schema, type ManagedAiProvenanceV1 } from "./managed-provenance";
 import { invalidateManagedPreflightCacheForUser } from "./managed-preflight-cache";
 
@@ -188,6 +189,9 @@ export class HostedManagedClient {
           authorization: `Bearer ${token}`,
           "content-type": "application/json",
           ...(hasLargePayload ? { "x-vocatrya-multimodal": "1" } : {}),
+          ...((body as ManagedInvocation | undefined)?.messages
+            ? { [MANAGED_REASONING_HEADER]: "1" }
+            : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body), signal: requestSignal });
       if (!response.ok) {

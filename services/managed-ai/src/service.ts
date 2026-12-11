@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
   MANAGED_ADAPTER_REVISION,
+  MANAGED_MAX_MESSAGE_TEXT_CHARS as MAX_MESSAGE_TEXT_CHARS,
+  MANAGED_REASONING_HEADER,
   ManagedError,
   type ManagedChatMessage,
   type ManagedInvocation,
@@ -21,7 +23,6 @@ const DEFAULT_UNKNOWN_GRACE_MS = 60_000;
 const MIN_UNKNOWN_GRACE_MS = 1_000;
 const MAX_UNKNOWN_GRACE_MS = 3_600_000;
 const MAX_MESSAGES = 512;
-const MAX_MESSAGE_TEXT_CHARS = 256 * 1024;
 const MAX_TOOL_CALLS_PER_MESSAGE = 32;
 const MAX_TOOLS = 128;
 const MAX_TOOL_SCHEMA_BYTES = 64 * 1024;
@@ -334,6 +335,9 @@ export class HostedManagedService {
     this.store.reconcileStaleUnknown(this.now(), this.unknownGraceMs);
     const admission = this.admit(user, path, body);
     if (admission.kind === "replay") return admission.response;
+    if (admission.input.messages && request.headers.get(MANAGED_REASONING_HEADER) === "1") {
+      admission.input.returnReasoning = true;
+    }
     if (path === "/v1/stream") return this.stream(admission.usage, admission.binding, admission.input, request);
     return this.complete(admission.usage, admission.binding, admission.input, path, request);
   }

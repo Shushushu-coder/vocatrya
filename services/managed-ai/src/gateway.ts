@@ -1,4 +1,4 @@
-import { ManagedError, type ManagedInvocation, type ManagedStreamEvent, type ManagedTextResult, type ManagedToolCall } from "../../../src/lib/ai/managed-contract";
+import { MANAGED_MAX_MESSAGE_TEXT_CHARS, ManagedError, type ManagedInvocation, type ManagedStreamEvent, type ManagedTextResult, type ManagedToolCall } from "../../../src/lib/ai/managed-contract";
 import { provenance, type ManagedAiBinding } from "./store";
 
 export const VERIFIED_GATEWAY_CAPABILITIES = { text: true, streaming: true, structuredOutput: true, tools: true };
@@ -161,8 +161,8 @@ export class ManagedGatewayRuntime {
       const message = choice?.message;
       if (!message || typeof choice.finish_reason !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
       const toolCalls = parseCompleteToolCalls(message.tool_calls);
-      const reasoning = input.messages ? message.reasoning_content : undefined;
-      if (reasoning != null && typeof reasoning !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
+      const reasoning = input.returnReasoning ? message.reasoning_content : undefined;
+      if (reasoning != null && (typeof reasoning !== "string" || reasoning.length > MANAGED_MAX_MESSAGE_TEXT_CHARS)) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
       if (typeof message.content !== "string" && !(message.content == null && toolCalls?.length)) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
       const text = typeof message.content === "string" ? message.content : "";
       return { text, model: binding.modelKey, provenance: provenance(binding),
@@ -189,6 +189,7 @@ export class ManagedGatewayRuntime {
       let stopReason: string | undefined;
       let streamUsage: { inputTokens: number; outputTokens: number } | undefined;
       let generated = false;
+      let reasoningChars = 0;
       const toolCalls = new Map<number, PendingToolCall>();
       const finishToolInputs = function* (): Generator<ManagedStreamEvent> {
         for (const [, call] of [...toolCalls.entries()].sort(([a], [b]) => a - b)) {
@@ -248,10 +249,12 @@ export class ManagedGatewayRuntime {
           if (!choice || !choice.delta || typeof choice.delta !== "object" || (choice.delta.content != null && typeof choice.delta.content !== "string")) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
           if (finished) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
           if (frameUsage && choice.finish_reason == null) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
-          const reasoning = input.messages ? choice.delta.reasoning_content : undefined;
+          const reasoning = input.returnReasoning ? choice.delta.reasoning_content : undefined;
+          if (typeof choice.delta.reasoning_content === "string" && choice.delta.reasoning_content) generated = true;
           if (reasoning != null && typeof reasoning !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
           if (reasoning) {
-            generated = true;
+            reasoningChars += reasoning.length;
+            if (reasoningChars > MANAGED_MAX_MESSAGE_TEXT_CHARS) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
             yield { type: "reasoning-delta", delta: reasoning };
           }
           if (choice.delta.content) {

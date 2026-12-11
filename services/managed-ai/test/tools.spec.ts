@@ -5,6 +5,7 @@ import { HostedStore } from "../src/store";
 import { HostedManagedService } from "../src/service";
 import { PlanAuthority } from "../src/plan";
 import { bind, call, catalogConfig, planConfig, provision, secret } from "./helpers";
+import { MANAGED_MAX_MESSAGE_TEXT_CHARS, MANAGED_REASONING_HEADER } from "../../../src/lib/ai/managed-contract";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
@@ -175,6 +176,31 @@ describe("managed-ai native messages/tools protocol", () => {
     const events = ndjson(await response.text());
     expect(events.map(event => event.type)).toEqual(["tool-input-start", "tool-input-delta", "error"]);
     expect(events.at(-1)).toMatchObject({ code: "GATEWAY_RESPONSE" });
+  });
+
+  it("keeps reasoning opt-in and rejects oversized reasoning before publishing calls", async () => {
+    const delta = "x".repeat(MANAGED_MAX_MESSAGE_TEXT_CHARS / 2 + 1);
+    const { store, token, service } = make(async () => sse([
+      { model: "vendor-v1", choices: [{ delta: { reasoning_content: delta } }] },
+      { model: "vendor-v1", choices: [{ delta: { reasoning_content: delta } }] },
+      { model: "vendor-v1", choices: [{ delta: { tool_calls: [{
+        index: 0, id: "over-limit-call", type: "function",
+        function: { name: "today_plan", arguments: "{}" },
+      }] }, finish_reason: "tool_calls" }] },
+    ]));
+    provision(store, "hosted-a", "ACTIVE");
+    const { managedBindingId } = await bind(service, token);
+    const oldResponse = await call(service, token, "stream", invocationBody(managedBindingId));
+    const oldEvents = ndjson(await oldResponse.text());
+    expect(oldEvents.map(event => event.type)).toEqual(["tool-input-start", "tool-input-delta", "tool-input-end", "tool-call", "completed"]);
+    const newResponse = await service.handle(new Request("https://hosted.example/v1/stream", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [MANAGED_REASONING_HEADER]: "1" },
+      body: JSON.stringify(invocationBody(managedBindingId, "op-tools:turn:message-1:step:1")),
+    }));
+    const newEvents = ndjson(await newResponse.text());
+    expect(newEvents.map(event => event.type)).toEqual(["reasoning-delta", "error"]);
+    expect(newEvents.at(-1)).toMatchObject({ code: "GATEWAY_RESPONSE" });
   });
 
   it("returns non-streaming assistant tool_calls and preserves assistant/tool history roles", async () => {

@@ -1,5 +1,7 @@
 /** Public wire contract. Contains no deployment configuration or credentials. */
 export const MANAGED_ADAPTER_REVISION = "managed-gateway-v1";
+export const MANAGED_REASONING_HEADER = "x-vocatrya-reasoning";
+export const MANAGED_MAX_MESSAGE_TEXT_CHARS = 256 * 1024;
 export const MANAGED_ERROR_CODES = [
   "MANAGED_AI_DISABLED", "MANAGED_AUTH_REQUIRED", "MANAGED_BINDING_UNAVAILABLE",
   "MANAGED_RUNTIME_UNAVAILABLE", "MODEL_DISABLED", "CAPABILITY_UNSUPPORTED", "TOOLS_NOT_SUPPORTED",
@@ -88,6 +90,8 @@ export interface ManagedInvocation {
   messages?: ManagedChatMessage[];
   tools?: ManagedToolDefinition[];
   toolChoice?: ManagedToolChoice;
+  /** Hosted gateway flag set from the client's response capability header. */
+  returnReasoning?: true;
   /** Optional multimodal attachments (image / audio / video), legacy prompt lane only. */
   attachments?: ManagedMediaAttachment[];
   /** Durable business operation identity — Hosted validates it, never trusts client cost data. */
