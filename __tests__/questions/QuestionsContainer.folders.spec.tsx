@@ -262,7 +262,7 @@ describe("QuestionsContainer folder workflows", () => {
     await waitFor(() => expect(createQuestionFolder).toHaveBeenCalledWith("Algorithms"));
   });
 
-  it("lazily loads the next page while navigating the focus dialog", async () => {
+  it("lazily loads the next results page in focus mode and keeps it after closing", async () => {
     const user = userEvent.setup();
     rows = Array.from({ length: 26 }, (_, index) =>
       makeQuestion(`q${index + 1}`, `Question ${index + 1}`),
@@ -270,8 +270,11 @@ describe("QuestionsContainer folder workflows", () => {
     renderContainer();
     await user.click(await screen.findByTestId("question-folder-all"));
     await screen.findByText("Question 25");
+    fireEvent.change(screen.getByPlaceholderText("Search questions..."), { target: { value: "Question" } });
+    await waitFor(() => expect(getQuestionsList).toHaveBeenLastCalledWith(1, 25, undefined, "Question", undefined));
 
-    await user.click(screen.getAllByTestId("question-open-focus")[24]);
+    const trigger = screen.getAllByTestId("question-open-focus")[24];
+    await user.click(trigger);
     expect(await screen.findByTestId("question-focus-dialog")).toBeInTheDocument();
     expect(screen.getByTestId("question-focus-text")).toHaveTextContent("Question 25");
 
@@ -280,7 +283,14 @@ describe("QuestionsContainer folder workflows", () => {
     await waitFor(() =>
       expect(screen.getByTestId("question-focus-text")).toHaveTextContent("Question 26"),
     );
-    expect(getQuestionsList).toHaveBeenCalledWith(2, 25, undefined, undefined, undefined);
+    expect(getQuestionsList).toHaveBeenLastCalledWith(2, 25, undefined, "Question", undefined);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(screen.getByText("Question 26")).toBeInTheDocument();
+    expect(getQuestionsList).toHaveBeenLastCalledWith(2, 25, undefined, "Question", undefined);
   });
 
   it("does not duplicate the next-page request when focus next is clicked rapidly", async () => {

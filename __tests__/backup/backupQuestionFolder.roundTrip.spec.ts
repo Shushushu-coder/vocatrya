@@ -53,6 +53,8 @@ describe("question folder backup round trip", () => {
         folderId: folder.id,
         folderSortOrder: 2,
         locale: null,
+        presetBankKey: "iqb-test-bank",
+        presetItemKey: "intro",
         tags: { connect: [{ id: tag.id }] },
       },
     });
@@ -87,6 +89,8 @@ describe("question folder backup round trip", () => {
     const hidden = restored.find((row) => row.question === "隐藏题")!;
     expect(visible.folderSortOrder).toBe(2);
     expect(visible.locale).toBeNull();
+    expect(visible.presetBankKey).toBeNull();
+    expect(visible.presetItemKey).toBeNull();
     expect(visible.tags.map((row) => row.label)).toEqual(["React"]);
     expect(hidden.folderSortOrder).toBe(3);
     expect(hidden.isActive).toBe(false);

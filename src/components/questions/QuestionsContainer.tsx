@@ -142,7 +142,7 @@ function QuestionsContainer({
 
   const countsRequest = useRef(0);
   const questionsRequest = useRef(0);
-  const hasSearched = useRef(false);
+  const appliedSearchRef = useRef("");
   const orderWriteRef = useRef(false);
   const focusNextInFlightRef = useRef(false);
   const searchDebounceVersionRef = useRef(0);
@@ -261,6 +261,7 @@ function QuestionsContainer({
   }, [filterKey, effectiveScopeFolderId, currentScopeKey]);
 
   useEffect(() => {
+    appliedSearchRef.current = searchQuery;
     loadQuestions(1, filterKey, searchQuery || undefined, effectiveScopeFolderId);
     refreshTagCounts(searchQuery || undefined, effectiveScopeFolderId);
     loadFolderOverview();
@@ -271,11 +272,7 @@ function QuestionsContainer({
   // main area to a global flat result list; inside a folder the scope toggle
   // decides whether the same criteria stay local or search all questions.
   useEffect(() => {
-    if (focusIndex != null) return;
-    if (searchQuery !== "") {
-      hasSearched.current = true;
-    }
-    if (searchQuery === "" && !hasSearched.current) return;
+    if (focusIndex != null || searchQuery === appliedSearchRef.current) return;
 
     const debounceVersion = searchDebounceVersionRef.current;
     const timer = setTimeout(() => {
@@ -283,6 +280,7 @@ function QuestionsContainer({
       // own immediate reload. Do not let the stale timer become the newest
       // request afterwards and overwrite that scope's results.
       if (debounceVersion !== searchDebounceVersionRef.current) return;
+      appliedSearchRef.current = searchQuery;
       loadQuestions(1, filterKey, searchQuery || undefined, effectiveScopeFolderId);
       refreshTagCounts(searchQuery || undefined, effectiveScopeFolderId);
     }, 300);

@@ -363,15 +363,13 @@ const Question = z.object({
   createdAt: dt,
   updatedAt: dt,
   createdVia: optStr,
-  // Interview metadata and folder/ordering columns are optional so pre-v19
-  // backups remain loadable; when present they must round-trip verbatim.
+  // User-owned interview metadata stays optional for pre-v19 backups.
+  // Preset keys are database-global and stay with the seeded reference data.
   sourceKind: optStr.optional(),
   category: optStr.optional(),
   locale: optStr.optional(),
   isActive: z.boolean().optional(),
   deletedAt: optDt.optional(),
-  presetBankKey: optStr.optional(),
-  presetItemKey: optStr.optional(),
   folderId: optId.optional(),
   folderSortOrder: optInt.optional(),
 });
