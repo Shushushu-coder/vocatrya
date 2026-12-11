@@ -154,6 +154,29 @@ describe("managed-ai native messages/tools protocol", () => {
     });
   });
 
+  it("does not publish executable calls when the upstream disconnects before DONE", async () => {
+    const frames = [
+      {
+        model: "vendor-v1",
+        choices: [{ delta: { tool_calls: [{
+          index: 0, id: "incomplete-call", type: "function",
+          function: { name: "today_plan", arguments: '{"action":"add","items":["note"]}' },
+        }] } }],
+      },
+      { model: "vendor-v1", choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    ];
+    const { store, token, service } = make(async () => new Response(
+      frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    ));
+    provision(store, "hosted-a", "ACTIVE");
+    const { managedBindingId } = await bind(service, token);
+    const response = await call(service, token, "stream", invocationBody(managedBindingId));
+    const events = ndjson(await response.text());
+    expect(events.map(event => event.type)).toEqual(["tool-input-start", "tool-input-delta", "error"]);
+    expect(events.at(-1)).toMatchObject({ code: "GATEWAY_RESPONSE" });
+  });
+
   it("returns non-streaming assistant tool_calls and preserves assistant/tool history roles", async () => {
     let upstreamBody: Record<string, unknown> | undefined;
     const history = [

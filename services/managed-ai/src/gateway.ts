@@ -6,8 +6,8 @@ export interface GatewayConfig { baseUrl: string; apiKey: string; timeoutMs?: nu
 type GatewayPayload = {
   model?: unknown;
   choices?: {
-    message?: { content?: unknown; tool_calls?: unknown };
-    delta?: { content?: unknown; tool_calls?: unknown };
+    message?: { content?: unknown; tool_calls?: unknown; reasoning_content?: unknown };
+    delta?: { content?: unknown; tool_calls?: unknown; reasoning_content?: unknown };
     finish_reason?: unknown;
   }[];
   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
@@ -161,12 +161,15 @@ export class ManagedGatewayRuntime {
       const message = choice?.message;
       if (!message || typeof choice.finish_reason !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
       const toolCalls = parseCompleteToolCalls(message.tool_calls);
+      const reasoning = input.messages ? message.reasoning_content : undefined;
+      if (reasoning != null && typeof reasoning !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
       if (typeof message.content !== "string" && !(message.content == null && toolCalls?.length)) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
       const text = typeof message.content === "string" ? message.content : "";
       return { text, model: binding.modelKey, provenance: provenance(binding),
         structuredStrategy: input.structuredOutput ? "PROMPT_AND_VALIDATE" : null, stopReason: choice.finish_reason,
         inputTokens: usageNumber(payload.usage?.prompt_tokens), outputTokens: usageNumber(payload.usage?.completion_tokens),
-        ...(toolCalls?.length ? { toolCalls } : {}) };
+        ...(toolCalls?.length ? { toolCalls } : {}),
+        ...(reasoning ? { reasoning } : {}) };
     } catch (error) { throw this.normalize(error, combined); }
   }
   generateStructured(binding: ManagedAiBinding, input: ManagedInvocation, signal?: AbortSignal): Promise<ManagedTextResult> {
@@ -208,6 +211,7 @@ export class ManagedGatewayRuntime {
           if (!data) continue;
           if (data === "[DONE]") {
             if (!finished || buffer.trim()) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
+            yield* finishToolInputs();
             yield { type: "completed", model: binding.modelKey, provenance: provenance(binding), stopReason, ...streamUsage };
             return;
           }
@@ -244,6 +248,12 @@ export class ManagedGatewayRuntime {
           if (!choice || !choice.delta || typeof choice.delta !== "object" || (choice.delta.content != null && typeof choice.delta.content !== "string")) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
           if (finished) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
           if (frameUsage && choice.finish_reason == null) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
+          const reasoning = input.messages ? choice.delta.reasoning_content : undefined;
+          if (reasoning != null && typeof reasoning !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
+          if (reasoning) {
+            generated = true;
+            yield { type: "reasoning-delta", delta: reasoning };
+          }
           if (choice.delta.content) {
             generated = true;
             yield { type: "text-delta", delta: choice.delta.content as string };
@@ -280,8 +290,7 @@ export class ManagedGatewayRuntime {
           if (choice.finish_reason != null) {
             if (typeof choice.finish_reason !== "string") throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
             stopReason = choice.finish_reason;
-            if (stopReason === "tool_calls" && toolCalls.size === 0) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
-            for (const event of finishToolInputs()) yield event;
+            if ((stopReason === "tool_calls") !== (toolCalls.size > 0)) throw new GatewayFailure("GATEWAY_RESPONSE", "COMMITTED");
             finished = true;
           }
           if (frameUsage) streamUsage = frameUsage;

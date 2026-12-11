@@ -179,13 +179,13 @@ describe("createManagedLanguageModel", () => {
       "tool-input-delta",
       "tool-input-delta",
       "tool-input-end",
-      "tool-call",
       "text-start",
       "text-delta",
       "text-end",
+      "tool-call",
       "finish",
     ]);
-    expect(parts[5]).toMatchObject({
+    expect(parts.at(-2)).toMatchObject({
       type: "tool-call",
       toolCallId: "call-1",
       toolName: "today_plan",
@@ -243,14 +243,31 @@ describe("createManagedLanguageModel", () => {
       "text-end",
       "tool-input-start",
       "tool-input-end",
-      "tool-call",
       "text-start",
       "text-delta",
       "text-end",
+      "tool-call",
       "finish",
     ]);
     expect(parts[1]).toMatchObject({ id: "managed-text-1" });
-    expect(parts[7]).toMatchObject({ id: "managed-text-2" });
+    expect(parts[6]).toMatchObject({ id: "managed-text-2" });
+  });
+
+  it("withholds executable calls when the managed stream never completes", async () => {
+    const { client } = fakeStreamingClient([
+      { type: "tool-call", toolCallId: "call-1", toolName: "today_plan", input: "{}" },
+    ]);
+    const { stream } = await modelWith(client).doStream(callOptions());
+    const received: LanguageModelV3StreamPart[] = [];
+    const reader = stream.getReader();
+    await expect((async () => {
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        received.push(part.value);
+      }
+    })()).rejects.toThrow();
+    expect(received.some(part => part.type === "tool-call")).toBe(false);
   });
 
   it("mints independent turn-step keys in real upstream-call order and preserves nested toolCallId keys", async () => {

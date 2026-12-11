@@ -19,6 +19,7 @@ import {
 } from "@/lib/ai/managed-dispatch";
 import type {
   ManagedChatMessage,
+  ManagedStreamEvent,
   ManagedToolChoice,
   ManagedToolDefinition,
   ManagedUserMessageContentPart,
@@ -350,8 +351,10 @@ export function createManagedLanguageModel({
         const result = await executeManagedText(input, client);
         const content = [] as Array<
           | { type: "text"; text: string }
+          | { type: "reasoning"; text: string }
           | { type: "tool-call"; toolCallId: string; toolName: string; input: string }
         >;
+        if (result.reasoning) content.push({ type: "reasoning", text: result.reasoning });
         if (result.text.length > 0) content.push({ type: "text", text: result.text });
         for (const call of result.toolCalls ?? []) {
           content.push({
@@ -380,7 +383,14 @@ export function createManagedLanguageModel({
           let terminal = false;
           let openTextId: string | null = null;
           let nextTextIndex = 1;
-          let sawToolCall = false;
+          const toolCalls: Extract<ManagedStreamEvent, { type: "tool-call" }>[] = [];
+          let reasoningId: string | null = null;
+          let nextReasoningIndex = 1;
+          const closeReasoning = () => {
+            if (!reasoningId) return;
+            controller.enqueue({ type: "reasoning-end", id: reasoningId });
+            reasoningId = null;
+          };
           const closeText = () => {
             if (!openTextId) return;
             controller.enqueue({ type: "text-end", id: openTextId });
@@ -390,7 +400,16 @@ export function createManagedLanguageModel({
             for await (const event of executeManagedChatStream(input, client)) {
               if (terminal) break;
               switch (event.type) {
+                case "reasoning-delta":
+                  closeText();
+                  if (!reasoningId) {
+                    reasoningId = `managed-reasoning-${nextReasoningIndex++}`;
+                    controller.enqueue({ type: "reasoning-start", id: reasoningId });
+                  }
+                  controller.enqueue({ type: "reasoning-delta", id: reasoningId, delta: event.delta });
+                  break;
                 case "text-delta": {
+                  closeReasoning();
                   if (!openTextId) {
                     openTextId = `managed-text-${nextTextIndex}`;
                     nextTextIndex += 1;
@@ -400,6 +419,7 @@ export function createManagedLanguageModel({
                   break;
                 }
                 case "tool-input-start":
+                  closeReasoning();
                   closeText();
                   controller.enqueue({ type: "tool-input-start", id: event.toolCallId, toolName: event.toolName });
                   break;
@@ -410,20 +430,16 @@ export function createManagedLanguageModel({
                   controller.enqueue({ type: "tool-input-end", id: event.toolCallId });
                   break;
                 case "tool-call":
-                  sawToolCall = true;
-                  controller.enqueue({
-                    type: "tool-call",
-                    toolCallId: event.toolCallId,
-                    toolName: event.toolName,
-                    input: event.input,
-                  });
+                  toolCalls.push(event);
                   break;
                 case "completed":
                   terminal = true;
+                  closeReasoning();
                   closeText();
+                  for (const call of toolCalls) controller.enqueue(call);
                   controller.enqueue({
                     type: "finish",
-                    finishReason: finishReasonOf(event.stopReason, sawToolCall),
+                    finishReason: finishReasonOf(event.stopReason, toolCalls.length > 0),
                     usage: emptyUsage(event.inputTokens, event.outputTokens),
                   });
                   controller.close();

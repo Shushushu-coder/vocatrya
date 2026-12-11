@@ -231,6 +231,7 @@ export class HostedManagedClient {
     if (!parsed.success || parsed.data.managedBindingId !== input.bindingId || parsed.data.requestedModelKey !== input.modelKey ||
       body.structuredStrategy !== (input.structuredOutput ? "PROMPT_AND_VALIDATE" : null) || (body.stopReason !== null && typeof body.stopReason !== "string")) throw new ManagedError("GATEWAY_RESPONSE");
     const toolCalls = parseManagedToolCalls(body.toolCalls);
+    if (body.reasoning !== undefined && typeof body.reasoning !== "string") throw new ManagedError("GATEWAY_RESPONSE");
     return {
       executionState: "EXECUTED",
       text: body.text,
@@ -241,6 +242,7 @@ export class HostedManagedClient {
       inputTokens: optionalUsageNumber(body.inputTokens),
       outputTokens: optionalUsageNumber(body.outputTokens),
       ...(toolCalls?.length ? { toolCalls } : {}),
+      ...(typeof body.reasoning === "string" && body.reasoning ? { reasoning: body.reasoning } : {}),
     };
   }
   async *streamText(userId: string, input: ManagedInvocation, signal?: AbortSignal): AsyncGenerator<ManagedStreamEvent> {
@@ -268,6 +270,7 @@ export class HostedManagedClient {
           buffer = buffer.slice(index + 1);
           if (event?.type === "error") throw new ManagedError(MANAGED_ERROR_CODES.includes(event.code) ? event.code : "GATEWAY_RESPONSE");
           if (event?.type === "text-delta" && typeof event.delta === "string") yield { type: "text-delta", delta: event.delta };
+          else if (input.messages && event?.type === "reasoning-delta" && typeof event.delta === "string") yield { type: "reasoning-delta", delta: event.delta };
           else if (event?.type === "tool-input-start" && typeof event.toolCallId === "string" && event.toolCallId.length > 0 && typeof event.toolName === "string" && event.toolName.length > 0) {
             yield { type: "tool-input-start", toolCallId: event.toolCallId, toolName: event.toolName };
           } else if (event?.type === "tool-input-delta" && typeof event.toolCallId === "string" && event.toolCallId.length > 0 && typeof event.delta === "string") {

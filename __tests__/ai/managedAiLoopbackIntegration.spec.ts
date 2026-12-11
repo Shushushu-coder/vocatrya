@@ -1207,6 +1207,7 @@ describe("Managed AI real-HTTP loopback closed loop", () => {
                   type: "function",
                   function: { name: "today_plan", arguments: toolArguments.slice(0, splitAt) },
                 }],
+                reasoning_content: "The user asked to save four tasks.",
               },
             }],
           },
@@ -1283,7 +1284,7 @@ describe("Managed AI real-HTTP loopback closed loop", () => {
       tool_choice?: unknown;
     };
     const secondPayload = JSON.parse(String(upstreamCalls[1]?.body)) as {
-      messages?: Array<{ role?: string; content?: unknown; tool_calls?: Array<{ function?: { name?: string; arguments?: string } }> }>;
+      messages?: Array<{ role?: string; content?: unknown; reasoning_content?: string; tool_calls?: Array<{ function?: { name?: string; arguments?: string } }> }>;
       tools?: Array<{ function?: { name?: string } }>;
     };
 
@@ -1308,6 +1309,7 @@ describe("Managed AI real-HTTP loopback closed loop", () => {
     const assistantWithCall = secondMessages.find((message) =>
       message.role === "assistant" && message.tool_calls?.some((call) => call.function?.name === "today_plan"));
     expect(assistantWithCall?.tool_calls?.[0]?.function?.arguments).toBe(toolArguments);
+    expect(assistantWithCall?.reasoning_content).toBe("The user asked to save four tasks.");
     const toolResultMessages = secondPayload.messages?.filter((message) => message.role === "tool") ?? [];
     expect(toolResultMessages).toHaveLength(1);
     expect(String(toolResultMessages[0]?.content)).toContain('"status":"ok"');

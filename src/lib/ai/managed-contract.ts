@@ -104,9 +104,11 @@ export interface ManagedTextResult {
   structuredStrategy: "PROMPT_AND_VALIDATE" | null; stopReason: string | null;
   inputTokens?: number; outputTokens?: number;
   toolCalls?: ManagedToolCall[];
+  reasoning?: string;
 }
 export type ManagedStreamEvent =
   | { type: "text-delta"; delta: string }
+  | { type: "reasoning-delta"; delta: string }
   | { type: "tool-input-start"; toolCallId: string; toolName: string }
   | { type: "tool-input-delta"; toolCallId: string; delta: string }
   | { type: "tool-input-end"; toolCallId: string }
