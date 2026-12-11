@@ -308,10 +308,18 @@ export function PatrolDashboardClient({
                       {source.seedKeywords.map((keyword) => <Badge key={keyword} variant="secondary">{keyword}</Badge>)}
                       {source.locations.map((location) => <Badge key={location} variant="outline">{location}</Badge>)}
                     </div>
-                    <div className="text-xs text-muted-foreground">
-                      {source.lastErrorCode && source.lastErrorCode !== "EMPTY_LIST" ? `${t("patrol.lastError")}: ${errorText(t, source.lastErrorCode, source.lastErrorCode)} · ` : ""}
-                      {t("patrol.lastFound", { count: source.lastFoundTotal })}
-                    </div>
+                    {source.lastErrorCode ? (
+                      <p className={cn(
+                        "text-xs leading-relaxed",
+                        source.lastErrorCode === "EMPTY_LIST" ? "text-muted-foreground" : "text-destructive",
+                      )}>
+                        {errorText(t, t("patrol.errors.sourceFailed"), source.lastErrorCode)}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        {t("patrol.lastFound", { count: source.lastFoundTotal })}
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-1">
                       <Button type="button" size="sm" variant="ghost" disabled={!source.isEnabled || starting || isSourceRunning} onClick={() => void startRun(source.id)}>
                         <RefreshCw className={cn("h-3.5 w-3.5", isSourceRunning && "animate-spin")} />

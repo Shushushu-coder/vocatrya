@@ -3,7 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { isBlockedAddress, isBlockedHostname, defaultResolver, type HostResolver } from "@/lib/agent/webpage/netGuard";
-import { PATROL_FETCHER, type PatrolFetchFailureCode } from "./types";
+import { PATROL_FETCHER, type PatrolFetchFailureCode, type PatrolRenderFailureCode } from "./types";
 
 export interface PatrolHttpSuccess {
   ok: true;
@@ -17,7 +17,7 @@ export interface PatrolHttpSuccess {
 
 export interface PatrolHttpFailure {
   ok: false;
-  code: Exclude<PatrolFetchFailureCode, "MANUAL_CHECK_REQUIRED" | "EMPTY_LIST" | "PARSE_ERROR" | "DESKTOP_RENDER_UNAVAILABLE" | "RENDER_UNAVAILABLE" | "RENDER_FAILED">;
+  code: Exclude<PatrolFetchFailureCode, "MANUAL_CHECK_REQUIRED" | "EMPTY_LIST" | "PARSE_ERROR" | PatrolRenderFailureCode>;
   finalUrl?: string;
   status?: number;
   message?: string;

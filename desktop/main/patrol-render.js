@@ -273,6 +273,38 @@ const STABILITY_SCRIPT = `new Promise((resolve) => {
   setTimeout(check, ${STABILITY_QUIET_MS});
 })`;
 
+// A list can already be usable while unrelated subresources delay did-finish-load.
+const LIST_READY_SCRIPT = `new Promise((resolve) => {
+  const listUrl = new URL(location.href);
+  const listPath = listUrl.pathname.replace(/\\/+$/, "");
+  if (!/\\/(jobs?|positions?|openings?|vacancies)$/i.test(listPath)) return resolve(null);
+  const started = performance.now();
+  let previous = "";
+  let changedAt = started;
+  function check() {
+    const now = performance.now();
+    if (location.href !== listUrl.href || now - started >= ${HARD_TIMEOUT_MS}) return resolve(null);
+    const urls = new Set();
+    for (const anchor of document.querySelectorAll("a[href]")) {
+      let url;
+      try { url = new URL(anchor.href); } catch { continue; }
+      if (url.origin === listUrl.origin && url.pathname.startsWith(listPath + "/")
+        && anchor.getClientRects().length && anchor.checkVisibility({ visibilityProperty: true }) && anchor.innerText.trim()) {
+        urls.add(url.pathname.replace(/\\/+$/, ""));
+      }
+    }
+    urls.delete(listPath);
+    const current = [...urls].sort().join("\\n");
+    if (current !== previous) {
+      previous = current;
+      changedAt = now;
+    }
+    if (urls.size >= 2 && now - changedAt >= ${STABILITY_QUIET_MS}) return resolve(listUrl.href);
+    setTimeout(check, 100);
+  }
+  check();
+})`;
+
 const EXTRACTION_SCRIPT = `(() => {
   const maxLinks = ${MAX_CANDIDATES};
   const clean = (value, max) => String(value || "")
@@ -508,6 +540,9 @@ function installNetworkGuards(contents, session, validateUrl, state) {
   if (typeof session.webRequest.onResponseStarted === "function") {
     session.webRequest.onResponseStarted((details) => {
       observeConnectionIp(contents, details, state);
+      if (details.resourceType === "mainFrame" && Number.isFinite(details.statusCode)) {
+        state.mainFrameStatus = details.statusCode;
+      }
     });
   }
   if (typeof session.webRequest.onCompleted === "function") {
@@ -608,16 +643,40 @@ async function performRender(rawUrl, state, deps) {
     contents.on("did-navigate-in-page", updateFinalUrl);
   }
   assertNotCancelled(state);
-  await hidden.loadURL(inputUrl.href);
+  let onDomReady;
+  const readyList = new Promise((resolve) => {
+    onDomReady = async () => {
+      try {
+        const url = await contents.mainFrame?.executeJavaScript(LIST_READY_SCRIPT);
+        resolve(url && url === contents.getURL() ? url : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    contents.once("dom-ready", onDomReady);
+  });
+  let earlyUrl;
+  try {
+    const loaded = hidden.loadURL(inputUrl.href);
+    earlyUrl = await Promise.race([
+      loaded.then(() => null),
+      readyList.then(url => url || loaded.then(() => null)),
+    ]);
+  } finally {
+    contents.removeListener("dom-ready", onDomReady);
+  }
   assertNotCancelled(state);
   assertSafeConnection(state);
   state.finalUrl = typeof contents.getURL === "function" && contents.getURL() ? contents.getURL() : inputUrl.href;
-  const stability = await contents.executeJavaScript(STABILITY_SCRIPT);
+  const early = earlyUrl === state.finalUrl;
+  const stability = early ? { stable: true } : await contents.executeJavaScript(STABILITY_SCRIPT);
   assertNotCancelled(state);
   assertSafeConnection(state);
   let raw;
   try {
-    raw = await contents.executeJavaScript(EXTRACTION_SCRIPT);
+    raw = early
+      ? await contents.mainFrame.executeJavaScript(EXTRACTION_SCRIPT)
+      : await contents.executeJavaScript(EXTRACTION_SCRIPT);
   } catch {
     throw new PatrolRenderError(CODES.EXTRACTION_FAILED);
   }

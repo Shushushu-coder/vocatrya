@@ -126,6 +126,27 @@ afterEach(() => {
 });
 
 describe("patrol render service", () => {
+  it("extracts a ready job list even when a subresource keeps navigation pending", async () => {
+    const listUrl = "https://jobs.example.com/positions";
+    const executeJavaScript = vi.fn(async (script) => script.includes("urls.size")
+      ? listUrl
+      : extraction({ finalUrl: listUrl }));
+    const { service, windows } = setup({
+      load: async (window) => {
+        window.webContents.mainFrame = { executeJavaScript };
+        window.webContents.emit("dom-ready");
+        await new Promise((resolve) => window.once("closed", resolve));
+      },
+    });
+
+    const result = await service.extract(listUrl);
+
+    expect(result).toMatchObject({ ok: true, finalUrl: listUrl, candidateCount: 1 });
+    expect(executeJavaScript).toHaveBeenCalledTimes(2);
+    expect(windows[0].webContents.executeJavaScript).not.toHaveBeenCalled();
+    expect(windows[0].destroy).toHaveBeenCalledOnce();
+  });
+
   it("renders in a hidden in-memory sandbox partition and returns sanitized candidates", async () => {
     const dirtyTitle = " AI\u0007 产品经理\u200e ";
     const candidates = [

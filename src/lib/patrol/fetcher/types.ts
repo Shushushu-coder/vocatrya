@@ -23,6 +23,14 @@ export type PatrolAdapterKind = (typeof PATROL_ADAPTER_KINDS)[number];
 
 export type PatrolRunStatus = "OK" | "MANUAL_CHECK_REQUIRED" | "FETCH_ERROR";
 
+export type PatrolRenderFailureCode =
+  | "DESKTOP_RENDER_UNAVAILABLE"
+  | "RENDER_UNAVAILABLE"
+  | "RENDER_FAILED"
+  | "RENDER_TIMEOUT"
+  | "RENDER_LOAD_FAILED"
+  | "RENDER_EXTRACTION_FAILED";
+
 export type PatrolFetchFailureCode =
   | "INVALID_URL"
   | "BLOCKED_ADDRESS"
@@ -35,9 +43,7 @@ export type PatrolFetchFailureCode =
   | "PARSE_ERROR"
   | "EMPTY_LIST"
   | "MANUAL_CHECK_REQUIRED"
-  | "DESKTOP_RENDER_UNAVAILABLE"
-  | "RENDER_UNAVAILABLE"
-  | "RENDER_FAILED";
+  | PatrolRenderFailureCode;
 
 export type PatrolManualReason =
   | "CAPTCHA_DETECTED"

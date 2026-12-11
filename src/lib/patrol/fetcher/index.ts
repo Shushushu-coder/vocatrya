@@ -9,6 +9,7 @@ import {
   manualReasonForHttpStatus,
   manualReasonForUrl,
   type PatrolFetchInput,
+  type PatrolFetchFailureCode,
   type PatrolFetchResult,
   type PatrolPostingCandidate,
 } from "./types";
@@ -42,6 +43,19 @@ function manualFromResponse(status: number, finalUrl: string, redirectUrls: stri
     if (urlReason) return manualFailure(urlReason, { finalUrl });
   }
   return null;
+}
+
+function renderFailureCode(code: string): PatrolFetchFailureCode {
+  switch (code) {
+    case "TIMEOUT": return "RENDER_TIMEOUT";
+    case "LOAD_FAILED": return "RENDER_LOAD_FAILED";
+    case "EXTRACTION_FAILED": return "RENDER_EXTRACTION_FAILED";
+    case "BLOCKED_ADDRESS":
+    case "RESOLUTION_FAILED":
+    case "INVALID_URL":
+    case "RENDER_UNAVAILABLE": return code;
+    default: return "RENDER_FAILED";
+  }
 }
 
 export async function fetchPatrolPostings(
@@ -189,7 +203,7 @@ export async function fetchPatrolPostings(
     if (!rendered.ok && rendered.code === "DESKTOP_RENDER_UNAVAILABLE") {
       return finish(fetchFailure("DESKTOP_RENDER_UNAVAILABLE", { finalUrl: page.finalUrl, reason: rendered.reason }));
     }
-    if (!rendered.ok) return finish(fetchFailure("RENDER_FAILED", { finalUrl: rendered.finalUrl ?? page.finalUrl, reason: rendered.code }));
+    if (!rendered.ok) return finish(fetchFailure(renderFailureCode(rendered.code), { finalUrl: rendered.finalUrl ?? page.finalUrl }));
   }
   return finish(tier1Failure ?? fetchFailure("EMPTY_LIST", { finalUrl: page.finalUrl }));
 }
