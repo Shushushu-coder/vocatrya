@@ -344,6 +344,9 @@ describe("unifiedTurnOrchestrator — ACCOUNT_BUSINESS_MCP_V1", () => {
       "load_tool_group",
       "task_write",
     ]);
+    expect(nativeParts[0].data).toMatchObject({
+      todayPlanReceipt: { status: "ok", saved: true, undoable: true, operationId: expect.any(String) },
+    });
     expect(nativeParts[2].data).toMatchObject({
       status: "approval_required",
       proposalId,

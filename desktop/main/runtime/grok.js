@@ -916,12 +916,9 @@ const grokAdapter = {
     }
     return createAnthropicStreamParser();
   },
-  supportsNativeBusinessMcp: true,
-  // The root-flag ordering and search_tool/use_tool mediation were proven
-  // from the installed 1.0.106 help/bundled protocol documentation. Older
-  // versions may share the mechanism, but Vocatrya has no proof and must
-  // fail closed instead of inferring it.
-  nativeBusinessMcpMinVersion: "1.0.106",
+  // CLI help documents the flags. Business turns stay blocked until a
+  // specific Windows build demonstrates enforcement of those restrictions.
+  supportsNativeBusinessMcp: false,
   streamMechanism:
     "grok --prompt-file --output-format streaming-messages-json --include-partial-messages",
 

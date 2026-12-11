@@ -116,6 +116,7 @@ import {
   validateLocalProposalInput,
 } from "@/lib/agent/localProposalWrite";
 import type { ConversationRequest } from "./conversationRequest";
+import type { TodayPlanWriteResult } from "@/lib/todayPlan/types";
 import {
   getApplicationProfileForAgent,
   getJobSearchMetricsForAgent,
@@ -362,6 +363,7 @@ export interface NativeBusinessTicketRecord {
   longTermMemoryEnabled: boolean;
   /** Proposal IDs genuinely created by THIS turn's MCP calls — prevents spoofed approval cards. */
   mintedProposalIds: Set<string>;
+  todayPlanReceipts: Map<string, Extract<TodayPlanWriteResult, { status: "ok" }>>;
   /** Same-turn read_webpage/get_job evidence visible only to this ticket. */
   writeGrounding?: WriteGroundingRuntimeState;
   expiresAt: number;
@@ -490,6 +492,7 @@ export function mintNativeBusinessTicket(input: {
     pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
     longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
     mintedProposalIds: new Set<string>(),
+    todayPlanReceipts: new Map(),
     writeGrounding: createWriteGroundingState(),
     expiresAt: now + NATIVE_BUSINESS_TICKET_TTL_MS,
   };
@@ -1646,6 +1649,7 @@ export async function executeNativeBusinessToolCall(input: {
         operationKey: `native-mcp:${record.requestId}:${randomUUID()}`,
         db,
       });
+      if (result.status === "ok") record.todayPlanReceipts.set(result.operationId, result);
       return okJson(result);
     } catch (error) {
       log.error("[native-mcp] today_plan direct write failed", nativeMcpLogFields(record, name, error));

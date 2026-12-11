@@ -8,6 +8,7 @@ import {
   AgentWriteFieldDiffList,
 } from "@/components/agent/AgentApprovalCard";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
+import { TodayPlanWriteResult } from "@/components/agent/AgentResultCard/TodayPlanResult";
 import {
   safeActionInputSummary,
   safeActionResultSummary,
@@ -145,7 +146,9 @@ export function AgentNativeToolCard({
         </p>
       ) : null}
 
-      {resultSummary ? (
+      {data.tool === "today_plan" && data.status === "completed" && data.todayPlanReceipt ? (
+        <TodayPlanWriteResult output={data.todayPlanReceipt} />
+      ) : resultSummary ? (
         <p className="mt-1 break-words whitespace-pre-wrap text-xs text-muted-foreground">
           {resultSummary}
         </p>

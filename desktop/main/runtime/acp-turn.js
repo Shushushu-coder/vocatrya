@@ -283,9 +283,10 @@ function textFromContentBlocks(value, depth = 0) {
 
 function resultSummaryFromToolState(state) {
   const direct = textFromContentBlocks(state?.rawOutput);
-  if (direct) return boundedJsonSummary(direct);
+  if (direct) return direct;
   const contentText = textFromContentBlocks(state?.content);
-  if (contentText) return boundedJsonSummary(contentText);
+  if (contentText) return contentText;
+  if (isPlainObject(state?.rawOutput)) return JSON.stringify(state.rawOutput);
   return boundedJsonSummary(state?.rawOutput);
 }
 
@@ -427,7 +428,7 @@ function createAcpTurnStreamParser({
     });
   };
 
-  const emitBusinessToolEvents = (toolCallId, state) => {
+  const emitBusinessToolEvents = (toolCallId, state, promptFinished = false) => {
     if (!businessTracker || !toolCallId) return;
     const identity = extractBusinessToolIdentity(state);
     if (!identity || identity.server !== BUSINESS_SERVER_NAME) return;
@@ -459,14 +460,14 @@ function createAcpTurnStreamParser({
     const status = typeof state.status === "string" ? state.status : "";
     const terminal =
       status === "completed" || status === "failed" || status === "error";
-    if (terminal && !emitted.terminal) {
+    const output = resultSummaryFromToolState(state);
+    // Some adapters report completion before delivering rawOutput in a
+    // subsequent update. Keep that result open until output or prompt end.
+    if (terminal && !emitted.terminal && (output || promptFinished || status !== "completed")) {
       const event = businessTracker.toolResult({
         itemId: toolCallId,
         tool: identity.tool,
-        output:
-          resultSummaryFromToolState(state) ??
-          state?.rawOutput ??
-          state?.content,
+        output,
         isError: status !== "completed",
       });
       if (event?.violation === true) {
@@ -555,6 +556,9 @@ function createAcpTurnStreamParser({
         }
         const fallbackText =
           typeof msg.result?.text === "string" ? msg.result.text : "";
+        for (const [toolCallId, state] of toolCallStates) {
+          emitBusinessToolEvents(toolCallId, state, true);
+        }
         emitCompleted(fallbackText);
         break;
       }

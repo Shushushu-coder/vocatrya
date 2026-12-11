@@ -189,6 +189,27 @@ describe("ACP vocatrya_business turn driver", () => {
     expect(native[1].payload.status).toBe("completed");
   });
 
+  it("emits an approval receipt supplied after a completed update", () => {
+    const h = harness();
+    h.openSession();
+    h.toolUpdate({
+      toolCallId: "approval",
+      name: "mcp__vocatrya_business__task_write",
+      kind: "other",
+    });
+    expect(h.toolPatch({ toolCallId: "approval", status: "completed" })).toEqual([]);
+    const receipt = JSON.stringify({
+      status: "approval_required", saved: false, tool: "task_write", proposalId: "proposal-1",
+    });
+    expect(h.toolPatch({
+      toolCallId: "approval",
+      rawOutput: { content: [{ type: "text", text: receipt }] },
+    })).toMatchObject([{
+      kind: "tool_result", payload: { status: "completed", resultSummary: receipt },
+    }]);
+    expect(h.toolPatch({ toolCallId: "approval", rawOutput: receipt })).toEqual([]);
+  });
+
   it("approves Devin qualified MCP names and Grok use_tool mediation structurally", () => {
     const h = harness();
     h.openSession();

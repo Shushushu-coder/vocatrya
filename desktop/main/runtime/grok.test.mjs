@@ -119,6 +119,10 @@ function assertManagedEnv(env) {
 }
 
 describe("GROK_RUNTIME registry entry", () => {
+  it("does not advertise the business bridge without Windows isolation evidence", () => {
+    expect(grokAdapter.supportsNativeBusinessMcp).toBe(false);
+  });
+
   it("keeps XAI as the sole supported account provider", () => {
     const def = getRuntimeDefinition("GROK_RUNTIME");
     expect(def.supportedAccountProviders).toEqual(["XAI"]);

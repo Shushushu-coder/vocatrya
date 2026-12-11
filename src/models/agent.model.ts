@@ -951,6 +951,7 @@ export type AgentNativeToolPartData = {
   status: AgentNativeToolCallStatus;
   argumentsSummary?: string;
   resultSummary?: string;
+  todayPlanReceipt?: Extract<AgentTodayPlanWriteResult, { status: "ok" }>;
   /** Durable proposal identity when status is approval_required or queued. */
   proposalId?: string;
   approvalId?: string;

@@ -181,6 +181,7 @@ describe("agent harness boundary contract", () => {
           pastConversationsSearchEnabled: true,
           longTermMemoryEnabled: true,
           mintedProposalIds: new Set<string>(),
+          todayPlanReceipts: new Map(),
           expiresAt: Date.now() + 60_000,
         }, name);
         if (!apiTool || !nativeTool) continue;

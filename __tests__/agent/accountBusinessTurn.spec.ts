@@ -10,6 +10,7 @@ import {
   resolveNativeBusinessTicket,
 } from "@/lib/agent/nativeBusinessMcp.server";
 import { getOperationProposal } from "@/lib/agent/operationProposal";
+import { undoTodayPlanOperation } from "@/lib/todayPlan/service";
 import db from "@/lib/db";
 
 const ctx = await vi.hoisted(async () => {
@@ -188,7 +189,7 @@ async function collectTurn(args: {
 }
 
 describe("executeAccountBusinessTurn — single-turn vocatrya_business orchestration", () => {
-  it("runs first-turn today_plan(add) through the controlled bridge, writes directly, and revokes the ticket", async () => {
+  it.each([false, true])("writes first-turn today_plan(add) with a trusted undo receipt (truncated output: %s)", async (truncated) => {
     const { conversation, requestId, stepId, sessionId } = await createOwnedConversation("ask");
     const items = [
       "听完 Claude 产品录音并写笔记",
@@ -198,6 +199,7 @@ describe("executeAccountBusinessTurn — single-turn vocatrya_business orchestra
     ];
     let captured: StreamInput | undefined;
     let token = "";
+    let operationId = "";
 
     streamMock.executeAIConnectionTextStream.mockImplementation(async function* (input: StreamInput) {
       captured = input;
@@ -211,6 +213,8 @@ describe("executeAccountBusinessTurn — single-turn vocatrya_business orchestra
         db,
       });
       if (!result.ok) throw new Error(`today_plan failed: ${result.error}`);
+      const receipt = receiptText(result);
+      operationId = JSON.parse(receipt).operationId;
       yield nativeToolEvent({
         conversationId: conversation.id,
         sessionId,
@@ -229,7 +233,7 @@ describe("executeAccountBusinessTurn — single-turn vocatrya_business orchestra
         kind: "tool_result",
         tool: "today_plan",
         status: "completed",
-        resultSummary: receiptText(result),
+        resultSummary: truncated ? receipt.slice(0, 80) + "…" : receipt,
       });
       yield { type: "text-delta", delta: "已创建 4 条今日计划。" };
       yield { type: "completed", text: "已创建 4 条今日计划。" };
@@ -261,6 +265,14 @@ describe("executeAccountBusinessTurn — single-turn vocatrya_business orchestra
     expect(persisted).toHaveLength(4);
     expect(persisted.map((row) => row.task.title)).toEqual(expect.arrayContaining(items));
     expect(resolveNativeBusinessTicket(token)).toBeNull();
+    expect(events.filter(event =>
+      (event as { payload?: { todayPlanReceipt?: unknown } }).payload?.todayPlanReceipt,
+    )).toMatchObject([{
+      kind: "tool_result",
+      payload: { todayPlanReceipt: { operationId, undoable: true, saved: true } },
+    }]);
+    expect(await undoTodayPlanOperation({ userId, conversationId: conversation.id }, operationId, db))
+      .toMatchObject({ status: "ok", reverted: 4 });
   });
 
   it("supports same-turn load_tool_group then task_write, persists the approval proposal, and revokes the ticket", async () => {

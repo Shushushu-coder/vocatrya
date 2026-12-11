@@ -76,6 +76,7 @@ function mergeNativeToolPart(
     ...(payload.resultSummary ?? previous?.resultSummary
       ? { resultSummary: payload.resultSummary ?? previous?.resultSummary }
       : {}),
+    ...(payload.todayPlanReceipt ? { todayPlanReceipt: payload.todayPlanReceipt } : {}),
     ...(payload.proposalId ?? previous?.proposalId
       ? { proposalId: payload.proposalId ?? previous?.proposalId }
       : {}),

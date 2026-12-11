@@ -32,6 +32,9 @@ import {
 import type { PermissionMode } from "./preferences";
 import type { ToolGroupId } from "./toolGroups";
 import type { AIMediaAttachment } from "@/lib/ai/media";
+import type { TodayPlanWriteResult } from "@/lib/todayPlan/types";
+
+type TodayPlanReceipt = Extract<TodayPlanWriteResult, { status: "ok" }>;
 
 export const NATIVE_PATH = "NATIVE_CODEX_V1";
 export const APP_PATH = "APP_ORCHESTRATED";
@@ -249,6 +252,7 @@ export type NativeSessionToolPayload = {
   approvalId?: string;
   taskId?: string;
   expiresAt?: string;
+  todayPlanReceipt?: TodayPlanReceipt;
 };
 export type NativeSessionNeutralEvent = {
   type: "native-event";
@@ -366,6 +370,7 @@ export function normalizeNativeToolEvent(
     allowedTools: readonly string[];
     /** Proposal IDs genuinely minted during this turn — prevents untrusted tool text from spoofing approval cards. */
     mintedProposalIds?: ReadonlySet<string>;
+    todayPlanReceipts?: Map<string, TodayPlanReceipt>;
   },
 ): NativeSessionNeutralEvent | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -396,6 +401,7 @@ export function normalizeNativeToolEvent(
   let approvalId: string | undefined;
   let taskId: string | undefined;
   let expiresAt: string | undefined;
+  let todayPlanReceipt: TodayPlanReceipt | undefined;
 
   if (
     event.kind === "tool_result" &&
@@ -405,6 +411,10 @@ export function normalizeNativeToolEvent(
   ) {
     try {
       const parsed = JSON.parse(resultSummary) as Record<string, unknown>;
+      if (tool === "today_plan" && typeof parsed?.operationId === "string") {
+        todayPlanReceipt = expected.todayPlanReceipts?.get(parsed.operationId);
+        if (todayPlanReceipt) expected.todayPlanReceipts?.delete(parsed.operationId);
+      }
       const candidateProposalId = boundedString(parsed?.proposalId, 128);
       const mintedOk =
         candidateProposalId !== null &&
@@ -445,8 +455,33 @@ export function normalizeNativeToolEvent(
       ...(approvalId ? { approvalId } : {}),
       ...(taskId ? { taskId } : {}),
       ...(expiresAt ? { expiresAt } : {}),
+      ...(todayPlanReceipt ? { todayPlanReceipt } : {}),
     },
   };
+}
+
+// A vendor may omit or truncate its tool output. The backend ticket still
+// owns the committed receipts and can publish any that lacked a matching frame.
+function* remainingTodayPlanReceipts(
+  receipts: Map<string, TodayPlanReceipt>,
+  conversationId: string,
+  nativeSessionId: string,
+  nativeTurnId: string | null,
+): Generator<NativeSessionNeutralEvent> {
+  for (const [operationId, todayPlanReceipt] of receipts) {
+    receipts.delete(operationId);
+    yield {
+      type: "native-event",
+      version: 1,
+      kind: "tool_result",
+      conversationId,
+      nativeSessionId,
+      nativeTurnId,
+      itemId: `today-plan-receipt-${operationId}`,
+      occurredAt: new Date().toISOString(),
+      payload: { tool: "today_plan", status: "completed", todayPlanReceipt },
+    };
+  }
 }
 
 export async function saveNativeBinding(
@@ -729,11 +764,16 @@ export async function* executeNativeTurn(input: {
                 nativeSessionId: currentThreadId,
                 allowedTools: businessTicket.allowedTools,
                 mintedProposalIds: businessTicket.mintedProposalIds,
+                todayPlanReceipts: businessTicket.todayPlanReceipts,
               });
           if (!normalized) throw lost();
           yield normalized;
         } else if (event.type === "text-delta" && sawSession && typeof event.delta === "string") yield event;
-        else if (event.type === "completed" && sawSession && typeof event.text === "string") { yield event; return; }
+        else if (event.type === "completed" && sawSession && currentThreadId && typeof event.text === "string") {
+          yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, currentThreadId, null);
+          yield event;
+          return;
+        }
         else throw lost();
       }
     }
@@ -860,6 +900,7 @@ export async function* executeAccountBusinessTurn(input: {
         continue;
       }
       if (event.type === "completed") {
+        yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, sessionId, turnKey);
         yield { type: "completed", text: event.text ?? "" };
         continue;
       }
@@ -879,6 +920,7 @@ export async function* executeAccountBusinessTurn(input: {
         nativeSessionId: sessionId,
         allowedTools: businessTicket.allowedTools,
         mintedProposalIds: businessTicket.mintedProposalIds,
+        todayPlanReceipts: businessTicket.todayPlanReceipts,
       });
       if (!normalized) {
         throw new AIBusinessError(
