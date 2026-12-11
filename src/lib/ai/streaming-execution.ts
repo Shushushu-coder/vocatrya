@@ -598,6 +598,19 @@ export async function checkStreamingTurnReadiness(input: {
     const entry = catalog.models.find(entry => entry.modelKey === model);
     if (!entry?.available) fail(AI_BUSINESS_ERROR_CODES.MODEL_DISABLED, "Managed model unavailable");
     if (!entry.capabilities.streaming) fail(AI_BUSINESS_ERROR_CODES.CAPABILITY_UNSUPPORTED, "Managed streaming unavailable");
+    if (!entry.capabilities.tools) {
+      const connectionId = (connection as { id?: unknown }).id;
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.TOOLS_NOT_SUPPORTED,
+        `Managed connection VOCATRYA / model ${model} does not support tools`,
+        undefined,
+        {
+          connectionProvider: "VOCATRYA",
+          ...(typeof connectionId === "string" && connectionId ? { connectionId } : {}),
+          model,
+        },
+      );
+    }
     // Parity with the assignment write gate: a streaming turn also runs the
     // structured decision step — refuse before opening the stream, not
     // mid-turn at the /v1/structured admission.

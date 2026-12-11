@@ -1,12 +1,19 @@
 import "server-only";
 import { AIBusinessError } from "./connections";
-import { ManagedError, type ManagedInvocation, type ManagedMediaAttachment } from "./managed-contract";
+import { ManagedError, type ManagedChatMessage, type ManagedInvocation, type ManagedMediaAttachment, type ManagedStreamEvent, type ManagedToolChoice, type ManagedToolDefinition } from "./managed-contract";
 import { HostedManagedClient } from "./managed-client";
 import { managedAiProvenanceV1Schema, type ManagedAiProvenanceV1 } from "./managed-provenance";
 import { invalidateManagedPreflightCacheForUser } from "./managed-preflight-cache";
 
 export interface ManagedDispatchInput {
-  userId: string; model: string; prompt: string; signal?: AbortSignal; timeoutMs?: number;
+  userId: string; model: string;
+  /** Legacy TEXT_ONLY lane. Exactly one of `prompt` or `messages` is sent. */
+  prompt?: string;
+  /** Native structured chat lane for the managed LanguageModel adapter. */
+  messages?: ManagedChatMessage[];
+  tools?: ManagedToolDefinition[];
+  toolChoice?: ManagedToolChoice;
+  signal?: AbortSignal; timeoutMs?: number;
   attachments?: ManagedMediaAttachment[];
   managedAiProvenance?: ManagedAiProvenanceV1;
   managedResource?: { business: string; resourceKey: string };
@@ -40,7 +47,10 @@ export async function prepareManagedInvocation(input: ManagedDispatchInput, clie
   return {
     bindingId: snapshot.managedBindingId,
     modelKey: input.model.trim(),
-    prompt: input.prompt,
+    ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+    ...(input.messages !== undefined ? { messages: input.messages } : {}),
+    ...(input.tools?.length ? { tools: input.tools } : {}),
+    ...(input.toolChoice !== undefined ? { toolChoice: input.toolChoice } : {}),
     operationId,
     invocationKey,
     attemptIndex,
@@ -61,6 +71,7 @@ const PREFLIGHT_INVALIDATING_CODES = new Set<string>([
   "MODEL_DISABLED",
   "MODEL_NOT_ALLOWED",
   "CAPABILITY_UNSUPPORTED",
+  "TOOLS_NOT_SUPPORTED",
   "NOT_ENTITLED",
 ]);
 
@@ -84,7 +95,7 @@ export async function executeManagedText(input: ManagedDispatchInput, client = n
   }
   catch (error) { maybeInvalidatePreflightCache(input.userId, error); throw managedBusinessError(error); }
 }
-export async function* executeManagedStream(input: ManagedDispatchInput, client = new HostedManagedClient()) {
+export async function* executeManagedChatStream(input: ManagedDispatchInput, client = new HostedManagedClient()): AsyncGenerator<ManagedStreamEvent> {
   const signal = AbortSignal.any([AbortSignal.timeout(Math.min(Math.max(input.timeoutMs ?? 120_000, 1000), 300_000)), ...(input.signal ? [input.signal] : [])]);
   try {
     const invocation = await prepareManagedInvocation({ ...input, signal }, client);
@@ -94,4 +105,17 @@ export async function* executeManagedStream(input: ManagedDispatchInput, client 
     }
   }
   catch (error) { maybeInvalidatePreflightCache(input.userId, error); throw managedBusinessError(error); }
+}
+
+/**
+ * Legacy TEXT_ONLY stream. It intentionally exposes only the historical
+ * text/completed event shape consumed by the desktop execution seam; tool
+ * events are impossible for a conformant no-tools request and are treated as
+ * a malformed gateway response if an upstream misbehaves.
+ */
+export async function* executeManagedStream(input: ManagedDispatchInput, client = new HostedManagedClient()): AsyncGenerator<Extract<ManagedStreamEvent, { type: "text-delta" | "completed" }>> {
+  for await (const event of executeManagedChatStream(input, client)) {
+    if (event.type !== "text-delta" && event.type !== "completed") throw new ManagedError("GATEWAY_RESPONSE");
+    yield event;
+  }
 }

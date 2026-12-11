@@ -90,7 +90,7 @@ const CATALOG = {
         text: true,
         streaming: true,
         structuredOutput: true,
-        tools: false,
+        tools: true,
       },
     },
   ],
@@ -923,7 +923,7 @@ describe("review hardening �� managed surfaces that must not degrade", () =>
       );
       expect(bodies).toHaveLength(2);
       expect(bodies[0].invocationKey).toBe(
-        `dialogue:${row.id}:req-1:turn:resp-1:0`,
+        `dialogue:${row.id}:req-1:turn:resp-1:step:0`,
       );
       expect(bodies[1].invocationKey).toBe(bodies[0].invocationKey);
       await prisma.chatConversation.delete({ where: { id: row.id } });

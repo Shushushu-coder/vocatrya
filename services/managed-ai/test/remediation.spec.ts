@@ -74,13 +74,16 @@ Atomics.add(gate,0,1); Atomics.notify(gate,0); Atomics.wait(gate,1,0);
 service.handle(new Request('https://hosted.example/v1/text',{method:'POST',headers:{authorization:'Bearer '+d.token,'content-type':'application/json'},body:JSON.stringify(d.input)})).then(async response=>{parentPort.postMessage({status:response.status,body:await response.json()});store.close();});`;
     const data = { catalog: catalogConfig(), plans: config, token, input: { bindingId: binding.id, modelKey: binding.modelKey, prompt: "race", operationId: "op-race", invocationKey: "op-race:0", attemptIndex: 0 } };
     const a = worker(file, gate, script, data), b = worker(file, gate, script, data);
-    await vi.waitFor(() => expect(Atomics.load(cells, 0)).toBe(2));
-    Atomics.store(cells, 1, 1); Atomics.notify(cells, 1);
-    const results = await Promise.all([a.result, b.result]);
-    expect(results.map(result => result.status)).toEqual([200, 200]);
-    expect(Atomics.load(cells, 2)).toBe(1); invariant(store, 1);
-    expect(results.map(result => (result.body as { executionState: string }).executionState).sort()).toEqual(expect.arrayContaining(["EXECUTED"]));
-    await Promise.all([a.job.terminate(), b.job.terminate()]);
+    try {
+      await vi.waitFor(() => expect(Atomics.load(cells, 0)).toBe(2), { timeout: 5000 });
+      Atomics.store(cells, 1, 1); Atomics.notify(cells, 1);
+      const results = await Promise.all([a.result, b.result]);
+      expect(results.map(result => result.status)).toEqual([200, 200]);
+      expect(Atomics.load(cells, 2)).toBe(1); invariant(store, 1);
+      expect(results.map(result => (result.body as { executionState: string }).executionState).sort()).toEqual(expect.arrayContaining(["EXECUTED"]));
+    } finally {
+      await Promise.allSettled([a.job.terminate(), b.job.terminate()]);
+    }
   });
   it.each(["success", "401", "network"])("recovery + reconciliation + late %s preserves terminal truth and one charge", async kind => {
     let finish!: (response: Response) => void, reject!: (error: Error) => void;

@@ -90,14 +90,20 @@ describe("Hosted identity and immutable authority", () => {
 });
 
 describe("Versioned catalog", () => {
-  it("rejects duplicate keys, bad revision, limits, capabilities, defaults, upstream mappings and tools", () => {
+  it("rejects duplicate keys, bad revision, limits, capabilities, defaults and upstream mappings", () => {
     const variants = [
       (c: ManagedCatalog) => c.models.push(c.models[0]), (c: ManagedCatalog) => { c.models[0].mappingRevision = " "; },
       (c: ManagedCatalog) => { c.models[0].upstreamModelId = ""; }, (c: ManagedCatalog) => { c.models[0].maxInputTokens = -1; },
-      (c: ManagedCatalog) => { c.defaultModelKey = "unknown"; }, (c: ManagedCatalog) => { c.models[0].capabilities.tools = true; },
+      (c: ManagedCatalog) => { c.defaultModelKey = "unknown"; },
       (c: ManagedCatalog) => { c.models[0].capabilities.text = "true" as unknown as boolean; },
+      (c: ManagedCatalog) => { c.models[0].capabilities.tools = "true" as unknown as boolean; },
     ];
     for (const change of variants) { const c = catalogConfig(); change(c); expect(() => validateCatalog(c)).toThrow(); }
+
+    const toolCapable = catalogConfig();
+    toolCapable.models[0].capabilities.tools = true;
+    expect(() => validateCatalog(toolCapable)).not.toThrow();
+    expect(new ModelCatalog(toolCapable, VERIFIED_GATEWAY_CAPABILITIES).dto().models[0]?.capabilities.tools).toBe(true);
   });
   it("fails closed for kill switch, disabled/unknown model and unverified capabilities", async () => {
     const c = catalogConfig(); c.managedAiEnabled = false;

@@ -69,6 +69,9 @@ import {
   getManagedAiOverview,
   redeemManagedAiSession,
 } from "@/actions/managedAi.actions";
+import { admitConversationRequest } from "@/lib/agent/conversationRequest";
+import { runNativeStreamingTurn } from "@/lib/agent/nativeStreamingTurn";
+import type { UIMessage } from "ai";
 
 // ---------------------------------------------------------------------------
 // prisma + auth seams: a real disposable SQLite DB, requireUser bound to the
@@ -114,7 +117,7 @@ const CATALOG = {
       mappingRevision: "mapping-1",
       maxInputTokens: 32000,
       maxOutputTokens: 4096,
-      capabilities: { text: true, streaming: true, structuredOutput: true, tools: false },
+      capabilities: { text: true, streaming: true, structuredOutput: true, tools: true },
     },
     {
       modelKey: "vocatrya-plus",
@@ -181,6 +184,14 @@ const upstream: typeof fetch = async (_url, init) => {
   return upstreamImpl(init ?? undefined);
 };
 
+function sseFrames(frames: unknown[]): Response {
+  return new Response(
+    frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") +
+      "data: [DONE]\n\n",
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
 function sseUpstream(model: string, chunks: string[]): Response {
   const frames = [
     ...chunks.slice(0, -1).map((content) => ({
@@ -193,11 +204,7 @@ function sseUpstream(model: string, chunks: string[]): Response {
     },
     { model, choices: [], usage: { prompt_tokens: 4, completion_tokens: 2 } },
   ];
-  return new Response(
-    frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") +
-      "data: [DONE]\n\n",
-    { headers: { "content-type": "text/event-stream" } },
-  );
+  return sseFrames(frames);
 }
 
 const defaultUpstream = async (init: RequestInit | undefined) => {
@@ -968,6 +975,423 @@ describe("Managed AI real-HTTP loopback closed loop", () => {
     expect(upstreamCalls).toHaveLength(6);
     const usage = await new HostedManagedClient().usage(seam.userId);
     expect(usage).toMatchObject({ committedUnits: 6, reservedUnits: 0 });
+  });
+
+  it("maps an upstream tools rejection to an attributed TOOLS_NOT_SUPPORTED failure and releases the only reserved step", async () => {
+    provision("hosted-upstream-no-tools", "pro");
+    const client = new HostedManagedClient();
+    const conversation = await prisma().chatConversation.create({
+      data: { userId: seam.userId, messages: "[]" },
+    });
+    const userMessage: UIMessage = {
+      id: "user-upstream-no-tools",
+      role: "user",
+      parts: [{ type: "text", text: "帮我创建今天的待办" }],
+    };
+    const request = await admitConversationRequest({
+      userId: seam.userId,
+      conversationId: conversation.id,
+      requestId: "req-upstream-no-tools",
+      expectedRevision: conversation.revision,
+      operation: "send",
+      newMessage: userMessage,
+    }, prisma());
+    const responseMessageId = "assistant-upstream-no-tools";
+    request.responseMessageId = responseMessageId;
+    const resourceKey = `conversation:${conversation.id}`;
+    const provenance = await client.bind(seam.userId, {
+      modelKey: "vocatrya-fast",
+      business: "CAREER_DIALOGUE",
+      resourceKey,
+    });
+    upstreamImpl = async () => new Response(
+      JSON.stringify({ error: { message: "this model does not support tool use" } }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+
+    const writer = {
+      write: () => {},
+      merge: () => {},
+      onError: undefined,
+    } as never;
+    const operationId = `dialogue:${conversation.id}:req-upstream-no-tools`;
+    await expect(runNativeStreamingTurn({
+      userId: seam.userId,
+      conversationId: conversation.id,
+      connectionId: "managed-connection-loopback",
+      provider: "VOCATRYA",
+      backendKind: "MANAGED_GATEWAY",
+      managed: { provenance, resourceKey, operationId },
+      modelName: "vocatrya-fast",
+      systemPrompt: "You are Voca.",
+      messages: request.messages,
+      request,
+      permissionMode: "ask",
+      voca: true,
+      unified: true,
+      writer,
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: "TOOLS_NOT_SUPPORTED",
+      message: expect.stringContaining("vocatrya-fast"),
+      details: { connectionProvider: "VOCATRYA", model: "vocatrya-fast" },
+    });
+
+    expect(upstreamCalls).toHaveLength(1);
+    const key0 = `${operationId}:turn:${responseMessageId}:step:0`;
+    const key1 = `${operationId}:turn:${responseMessageId}:step:1`;
+    expect(store.usage("hosted-upstream-no-tools", key0)).toMatchObject({
+      status: "FAILED",
+      settlement: "RELEASED",
+      chargedUnits: 0,
+      errorCategory: "TOOLS_NOT_SUPPORTED",
+    });
+    expect(store.usage("hosted-upstream-no-tools", key1)).toBeNull();
+    expect((await client.usage(seam.userId)).committedUnits).toBe(0);
+  });
+
+  it("settles only the first managed model step when a today_plan suggest call pauses for approval", async () => {
+    provision("hosted-approval-pause", "pro");
+    const client = new HostedManagedClient();
+    const conversation = await prisma().chatConversation.create({
+      data: { userId: seam.userId, messages: "[]" },
+    });
+    const userMessage: UIMessage = {
+      id: "user-approval-pause",
+      role: "user",
+      parts: [{ type: "text", text: "帮我规划一下今天可以做什么" }],
+    };
+    const request = await admitConversationRequest({
+      userId: seam.userId,
+      conversationId: conversation.id,
+      requestId: "req-approval-pause",
+      expectedRevision: conversation.revision,
+      operation: "send",
+      newMessage: userMessage,
+    }, prisma());
+    const responseMessageId = "assistant-approval-pause";
+    request.responseMessageId = responseMessageId;
+    const resourceKey = `conversation:${conversation.id}`;
+    const provenance = await client.bind(seam.userId, {
+      modelKey: "vocatrya-fast",
+      business: "CAREER_DIALOGUE",
+      resourceKey,
+    });
+    const toolArguments = JSON.stringify({
+      action: "suggest",
+      target: "today",
+      items: ["梳理本周求职重点"],
+    });
+    upstreamImpl = async (init) => {
+      const payload = JSON.parse(String(init?.body)) as { model: string };
+      return sseFrames([
+        {
+          model: payload.model,
+          choices: [{
+            delta: {
+              tool_calls: [{
+                index: 0,
+                id: "call_today_plan_suggest",
+                type: "function",
+                function: { name: "today_plan", arguments: toolArguments },
+              }],
+            },
+          }],
+        },
+        {
+          model: payload.model,
+          choices: [{ delta: {}, finish_reason: "tool_calls" }],
+          usage: { prompt_tokens: 77, completion_tokens: 21 },
+        },
+      ]);
+    };
+
+    const chunks: Array<{ type: string }> = [];
+    const writer = {
+      write: (part: { type: string }) => chunks.push(part),
+      merge: () => {},
+      onError: undefined,
+    } as never;
+    const operationId = `dialogue:${conversation.id}:req-approval-pause`;
+    const result = await runNativeStreamingTurn({
+      userId: seam.userId,
+      conversationId: conversation.id,
+      connectionId: "managed-connection-loopback",
+      provider: "VOCATRYA",
+      backendKind: "MANAGED_GATEWAY",
+      managed: { provenance, resourceKey, operationId },
+      modelName: "vocatrya-fast",
+      systemPrompt: "You are Voca.",
+      messages: request.messages,
+      request,
+      permissionMode: "ask",
+      voca: true,
+      unified: true,
+      writer,
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toMatchObject({ paused: true, steps: 1 });
+    expect(upstreamCalls).toHaveLength(1);
+    expect(chunks.some((chunk) => chunk.type === "tool-approval-request")).toBe(true);
+    expect(await prisma().todayPlanItem.count({
+      where: { userId: seam.userId, conversationId: conversation.id },
+    })).toBe(0);
+    const key0 = `${operationId}:turn:${responseMessageId}:step:0`;
+    const key1 = `${operationId}:turn:${responseMessageId}:step:1`;
+    expect(store.usage("hosted-approval-pause", key0)).toMatchObject({
+      status: "SUCCEEDED",
+      settlement: "COMMITTED",
+      chargedUnits: 1,
+      inputTokens: 77,
+      outputTokens: 21,
+    });
+    expect(store.usage("hosted-approval-pause", key1)).toBeNull();
+    expect((await client.usage(seam.userId)).committedUnits).toBe(1);
+  });
+
+  it("runs a first-turn managed today_plan tool loop over structured messages and settles two independent model steps", async () => {
+    provision("hosted-native-tools", "pro");
+    const client = new HostedManagedClient();
+    const conversation = await prisma().chatConversation.create({
+      data: { userId: seam.userId, messages: "[]" },
+    });
+    const userMessage: UIMessage = {
+      id: "user-native-tools",
+      role: "user",
+      parts: [{
+        type: "text",
+        text: "听完这 4 个 AI 产品录音并分别写笔记：DeepSeek、Kimi、豆包、Qwen。",
+      }],
+    };
+    const request = await admitConversationRequest({
+      userId: seam.userId,
+      conversationId: conversation.id,
+      requestId: "req-native-tools",
+      expectedRevision: conversation.revision,
+      operation: "send",
+      newMessage: userMessage,
+    }, prisma());
+    const responseMessageId = "assistant-native-tools";
+    request.responseMessageId = responseMessageId;
+    const resourceKey = `conversation:${conversation.id}`;
+    const provenance = await client.bind(seam.userId, {
+      modelKey: "vocatrya-fast",
+      business: "CAREER_DIALOGUE",
+      resourceKey,
+    });
+
+    const titles = [
+      "听完 DeepSeek 录音并写笔记",
+      "听完 Kimi 录音并写笔记",
+      "听完豆包录音并写笔记",
+      "听完 Qwen 录音并写笔记",
+    ];
+    const toolArguments = JSON.stringify({ action: "add", target: "today", items: titles });
+    const splitAt = Math.floor(toolArguments.length / 2);
+    upstreamImpl = async (init) => {
+      const payload = JSON.parse(String(init?.body)) as {
+        model: string;
+        messages?: Array<{ role?: unknown }>;
+      };
+      const hasToolResult = payload.messages?.some((message) => message.role === "tool") === true;
+      if (!hasToolResult) {
+        return sseFrames([
+          {
+            model: payload.model,
+            choices: [{
+              delta: {
+                tool_calls: [{
+                  index: 0,
+                  id: "call_today_plan_4",
+                  type: "function",
+                  function: { name: "today_plan", arguments: toolArguments.slice(0, splitAt) },
+                }],
+              },
+            }],
+          },
+          {
+            model: payload.model,
+            choices: [{
+              delta: {
+                tool_calls: [{ index: 0, function: { arguments: toolArguments.slice(splitAt) } }],
+              },
+            }],
+          },
+          {
+            model: payload.model,
+            choices: [{ delta: {}, finish_reason: "tool_calls" }],
+          },
+          { model: payload.model, choices: [], usage: { prompt_tokens: 101, completion_tokens: 37 } },
+        ]);
+      }
+      return sseFrames([
+        {
+          model: payload.model,
+          choices: [{
+            delta: { content: "已把 4 项录音笔记任务加入今日清单。" },
+            finish_reason: "stop",
+          }],
+          usage: { prompt_tokens: 140, completion_tokens: 19 },
+        },
+      ]);
+    };
+
+    const chunks: Array<{ type: string; [key: string]: unknown }> = [];
+    const writer = {
+      write: (part: { type: string }) => chunks.push(part as { type: string }),
+      merge: () => {},
+      onError: undefined,
+    } as never;
+    const operationId = `dialogue:${conversation.id}:req-native-tools`;
+    const mediaAttachments = ["DeepSeek", "Kimi", "豆包", "Qwen"].map((name, index) => ({
+      type: "audio" as const,
+      mediaType: "audio/mpeg",
+      dataUrl: `data:audio/mpeg;base64,${Buffer.from(`synthetic-audio-${index}`).toString("base64")}`,
+      name: `${name}.mp3`,
+    }));
+
+    const result = await runNativeStreamingTurn({
+      userId: seam.userId,
+      conversationId: conversation.id,
+      connectionId: "managed-connection-loopback",
+      provider: "VOCATRYA",
+      backendKind: "MANAGED_GATEWAY",
+      managed: {
+        provenance,
+        resourceKey,
+        operationId,
+      },
+      modelName: "vocatrya-fast",
+      systemPrompt: "You are Voca.",
+      messages: request.messages,
+      mediaAttachments,
+      request,
+      permissionMode: "ask",
+      voca: true,
+      unified: true,
+      writer,
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toMatchObject({ paused: false, steps: 2 });
+    expect(result.usage).toMatchObject({ inputTokens: 241, outputTokens: 56 });
+    expect(upstreamCalls).toHaveLength(2);
+    const firstPayload = JSON.parse(String(upstreamCalls[0]?.body)) as {
+      messages?: Array<{ role?: string; content?: unknown; tool_calls?: unknown[] }>;
+      tools?: Array<{ function?: { name?: string } }>;
+      tool_choice?: unknown;
+    };
+    const secondPayload = JSON.parse(String(upstreamCalls[1]?.body)) as {
+      messages?: Array<{ role?: string; content?: unknown; tool_calls?: Array<{ function?: { name?: string; arguments?: string } }> }>;
+      tools?: Array<{ function?: { name?: string } }>;
+    };
+
+    const firstToolNames = firstPayload.tools?.map((tool) => tool.function?.name) ?? [];
+    expect(firstToolNames).toContain("today_plan");
+    expect(firstToolNames).toEqual([...firstToolNames].sort());
+    expect(firstPayload.messages?.[0]?.role).toBe("system");
+    expect(firstPayload.messages?.some((message) => message.role === "tool")).toBe(false);
+    const audioParts = (firstPayload.messages ?? []).flatMap((message) =>
+      Array.isArray(message.content) ? message.content as Array<{ type?: string; input_audio?: { data?: string; format?: string } }> : [])
+      .filter((part) => part.type === "input_audio");
+    expect(audioParts).toHaveLength(4);
+    expect(audioParts.every((part) => part.input_audio?.format === "mp3")).toBe(true);
+    expect(audioParts.map((part) => part.input_audio?.data)).toEqual(
+      mediaAttachments.map((item) => item.dataUrl.slice(item.dataUrl.indexOf(",") + 1)),
+    );
+
+    const firstMessages = firstPayload.messages ?? [];
+    const secondMessages = secondPayload.messages ?? [];
+    expect(secondMessages.slice(0, firstMessages.length)).toEqual(firstMessages);
+    expect(secondPayload.tools).toEqual(firstPayload.tools);
+    const assistantWithCall = secondMessages.find((message) =>
+      message.role === "assistant" && message.tool_calls?.some((call) => call.function?.name === "today_plan"));
+    expect(assistantWithCall?.tool_calls?.[0]?.function?.arguments).toBe(toolArguments);
+    const toolResultMessages = secondPayload.messages?.filter((message) => message.role === "tool") ?? [];
+    expect(toolResultMessages).toHaveLength(1);
+    expect(String(toolResultMessages[0]?.content)).toContain('"status":"ok"');
+    expect(String(toolResultMessages[0]?.content)).toContain('"undoable":true');
+
+    const planItems = await prisma().todayPlanItem.findMany({
+      where: { userId: seam.userId, conversationId: conversation.id },
+      include: { task: true },
+      orderBy: { position: "asc" },
+    });
+    expect(planItems.map((item) => item.task.title)).toEqual(titles);
+    expect(chunks.some((chunk) => chunk.type === "tool-output-available")).toBe(true);
+    expect(chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join(""))
+      .toContain("已把 4 项录音笔记任务加入今日清单");
+
+    const key0 = `${operationId}:turn:${responseMessageId}:step:0`;
+    const key1 = `${operationId}:turn:${responseMessageId}:step:1`;
+    expect(store.usage("hosted-native-tools", key0)).toMatchObject({
+      status: "SUCCEEDED",
+      settlement: "COMMITTED",
+      chargedUnits: 1,
+      inputTokens: 101,
+      outputTokens: 37,
+    });
+    expect(store.usage("hosted-native-tools", key1)).toMatchObject({
+      status: "SUCCEEDED",
+      settlement: "COMMITTED",
+      chargedUnits: 1,
+      inputTokens: 140,
+      outputTokens: 19,
+    });
+    expect((await client.usage(seam.userId)).committedUnits).toBe(2);
+  });
+
+  it("turn readiness fails closed with connection and model attribution when the managed catalog lacks tools", async () => {
+    const variant = new HostedManagedService(
+      store,
+      new ModelCatalog(
+        {
+          ...CATALOG,
+          models: CATALOG.models.map((m) => ({
+            ...m,
+            capabilities: { ...m.capabilities, tools: false },
+          })),
+        },
+        VERIFIED_GATEWAY_CAPABILITIES,
+      ),
+      new PlanAuthority(PLANS),
+      new ManagedGatewayRuntime(
+        { baseUrl: "https://upstream.invalid/v1", apiKey: "SYNTHETIC_MANAGED_GATEWAY_SECRET_M2" },
+        upstream,
+      ),
+    );
+    const variantServer = createHostedServer(variant);
+    await new Promise<void>((resolve) =>
+      variantServer.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const variantBase = `http://127.0.0.1:${(variantServer.address() as AddressInfo).port}`;
+      const variantClient = new HostedManagedClient(undefined, variantBase);
+      provision("hosted-no-tools-readiness", "starter");
+      await assignManagedBusinessAiSource({
+        purpose: "MATCH_ANALYSIS",
+        modelKey: "vocatrya-fast",
+      });
+      const connection = await managedConnection();
+      await expect(
+        checkStreamingTurnReadiness({
+          userId: seam.userId,
+          connection,
+          model: "vocatrya-fast",
+          deps: { managedClient: variantClient },
+        }),
+      ).rejects.toMatchObject({
+        code: "TOOLS_NOT_SUPPORTED",
+        message: expect.stringContaining("VOCATRYA"),
+        details: { connectionProvider: "VOCATRYA", model: "vocatrya-fast" },
+      });
+      expect(upstreamCalls).toHaveLength(0);
+    } finally {
+      await new Promise<void>((resolve) =>
+        variantServer.close(() => resolve()),
+      );
+    }
   });
 
   it("turn readiness refuses a managed model that cannot emit structured decisions", async () => {
