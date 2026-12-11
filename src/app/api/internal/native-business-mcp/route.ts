@@ -19,7 +19,7 @@ function buildServer(record: NativeBusinessTicketRecord): McpServer {
     { name: NATIVE_BUSINESS_MCP_SERVER_KEY, version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
-  for (const name of record.allowedTools) {
+  for (const name of record.unlockableTools) {
     const definition = findNativeBusinessTool(record, name);
     if (!definition) continue;
     server.registerTool(

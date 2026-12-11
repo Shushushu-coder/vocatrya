@@ -25,6 +25,11 @@ const fs = require("node:fs");
 const { createHash } = require("node:crypto");
 const { resolveCodexInstalls } = require("./codex-install");
 const { NATIVE_MIN_VERSION, NATIVE_VERSION, NATIVE_VERIFIED_VERSIONS, NATIVE_MODELS, NATIVE_CONFIG_HASH, isNativeVersionSupported, nativeSessionReady, runNativeSession } = require("./native-session");
+const {
+  sanitizeBusinessMcpDescriptor,
+  sanitizeBusinessTurnContext,
+} = require("./business-mcp-stream");
+const { writeGitDiscoveryBoundary } = require("./git-boundary");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { getRuntimeDefinition } = require("./registry");
@@ -105,6 +110,8 @@ const CONNECTION_OP_CODES = Object.freeze({
   MODEL_DISCOVERY_UNAVAILABLE: "MODEL_DISCOVERY_UNAVAILABLE",
   MODEL_UNAVAILABLE: "MODEL_UNAVAILABLE",
   PERMISSION_BOUNDARY_NOT_READY: "PERMISSION_BOUNDARY_NOT_READY",
+  TOOL_BRIDGE_UNAVAILABLE: "TOOL_BRIDGE_UNAVAILABLE",
+  TOOLS_NOT_SUPPORTED: "TOOLS_NOT_SUPPORTED",
   INFERENCE_FAILED: "INFERENCE_FAILED",
   UNSUPPORTED_BACKEND: "UNSUPPORTED_BACKEND",
   INVALID_TICKET: "INVALID_TICKET",
@@ -130,6 +137,49 @@ function summarizeSanitizedStderr(rawStderr, maxChars = 500) {
   if (trimmed.length <= maxChars) return trimmed;
   const half = Math.floor(maxChars / 2) - 3;
   return `${trimmed.slice(0, half)}...${trimmed.slice(-half)}`;
+}
+
+// Runtime versions are vendor-specific (`1.0.106`, `1.5.27`, or Cursor's
+// `2026.12.04-3564be9`). For the business bridge we compare only the first
+// numeric triple; suffixes are build metadata, never a semantic downgrade.
+function compareRuntimeVersionTriple(actual, minimum) {
+  const parse = (value) => {
+    const match = typeof value === "string" ? value.match(/(\d+)\.(\d+)\.(\d+)/) : null;
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const a = parse(actual);
+  const b = parse(minimum);
+  if (!a || !b) return null;
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] - b[index];
+  }
+  return 0;
+}
+
+const TOOLS_UNSUPPORTED_OUTPUT_RE =
+  /does not support tools?(?: use| calling)?|tool (use|calling) (is )?not supported|no endpoints found that support tool use|function calling (is )?not supported|tools are not supported/i;
+const BUSINESS_BRIDGE_OUTPUT_RE =
+  /vocatrya_business|mcp (server|client|handshake)|streamable http|401 unauthorized|403 forbidden|invalid bearer|bearer token|econnrefused|socket hang up/i;
+
+// The CLI owns tool/protocol support once a business turn starts. Classify
+// only explicit vendor evidence; raw stderr/stdout still never crosses the
+// boundary. Absence of a match remains generic INFERENCE_FAILED.
+function classifyBusinessProcessFailure(result) {
+  const output = `${result?.stderr || ""}\n${result?.stdout || ""}`.slice(0, 32 * 1024);
+  if (TOOLS_UNSUPPORTED_OUTPUT_RE.test(output)) return "TOOLS_NOT_SUPPORTED";
+  if (BUSINESS_BRIDGE_OUTPUT_RE.test(output)) return "TOOL_BRIDGE_UNAVAILABLE";
+  return null;
+}
+
+function passthroughBusinessTerminalCode(code) {
+  return [
+    "STREAM_COMPLETION_INCONSISTENT",
+    "ACP_MCP_HTTP_UNSUPPORTED",
+    "CLI_BUSINESS_UNEXPECTED_TOOL",
+    "CLI_BUSINESS_PROTOCOL_VIOLATION",
+    "TOOL_BRIDGE_UNAVAILABLE",
+    "TOOLS_NOT_SUPPORTED",
+  ].includes(code);
 }
 
 function createConnectionService({
@@ -501,6 +551,7 @@ function createConnectionService({
         const probeDir = fs.mkdtempSync(
           path.join(probeRoot, `${adapter.backendKind.toLowerCase()}-probe-`),
         );
+        writeGitDiscoveryBoundary(probeDir);
         try {
           const verdicts = await runRuntimeCapabilityProbe({
             adapter,
@@ -1257,6 +1308,7 @@ function createConnectionService({
       workDir = fs.mkdtempSync(
         path.join(smokeWorkRoot, `${adapter.backendKind.toLowerCase()}-smoke-`),
       );
+      writeGitDiscoveryBoundary(workDir);
       const invocation = adapter.buildSmokeInvocation({
         executablePath: runtime.executable,
         profileDir,
@@ -1483,6 +1535,7 @@ function createConnectionService({
       workDir = fs.mkdtempSync(
         path.join(execRoot, `${adapter.backendKind.toLowerCase()}-exec-`),
       );
+      writeGitDiscoveryBoundary(workDir);
       const invocationInput = {
         executablePath: runtime.executable,
         profileDir,
@@ -1705,6 +1758,8 @@ function createConnectionService({
     prompt,
     attachments,
     onEvent,
+    nativeBusinessMcp,
+    businessTurn,
     verificationProbe = false,
     timeoutMs,
     signal,
@@ -1719,13 +1774,32 @@ function createConnectionService({
       if (signal.aborted) controller.abort();
       else signal.addEventListener("abort", onExternalAbort, { once: true });
     }
+    const earlyFail = (code) => {
+      if (signal) signal.removeEventListener("abort", onExternalAbort);
+      release(guardKeys);
+      return fail(code);
+    };
     if (typeof prompt !== "string" || prompt.length === 0) {
-      return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
+      return earlyFail(CONNECTION_OP_CODES.INFERENCE_FAILED);
     }
     const sanitizedAttachments =
       attachments === undefined ? [] : sanitizeMediaAttachments(attachments);
     if (sanitizedAttachments === null) {
-      return fail(CONNECTION_OP_CODES.INFERENCE_FAILED);
+      return earlyFail(CONNECTION_OP_CODES.INFERENCE_FAILED);
+    }
+    const hasBusinessBridge = nativeBusinessMcp !== undefined && nativeBusinessMcp !== null;
+    const hasBusinessTurn = businessTurn !== undefined && businessTurn !== null;
+    const businessMcp = hasBusinessBridge
+      ? sanitizeBusinessMcpDescriptor(nativeBusinessMcp)
+      : null;
+    const businessTurnContext = businessMcp
+      ? sanitizeBusinessTurnContext(businessTurn)
+      : null;
+    if (
+      hasBusinessBridge !== hasBusinessTurn ||
+      (hasBusinessBridge && (!businessMcp || !businessTurnContext))
+    ) {
+      return earlyFail(CONNECTION_OP_CODES.PERMISSION_BOUNDARY_NOT_READY);
     }
     let workDir = null;
     let runtimeMeta = null;
@@ -1813,6 +1887,9 @@ function createConnectionService({
       if (resolved.error) return resolved.error;
       const { adapter, connection } = resolved;
       completedOperationId = resolved.resolved.operationId;
+      if (businessMcp && adapter.supportsNativeBusinessMcp !== true) {
+        return fail(CONNECTION_OP_CODES.PERMISSION_BOUNDARY_NOT_READY);
+      }
 
       if (
         codexPersistentRuntime &&
@@ -1850,6 +1927,7 @@ function createConnectionService({
       // capabilityGate below rather than static matrix flags.
       const streamingByCache = capabilityCache.manages(adapter.backendKind);
       if (
+        !businessMcp &&
         verificationProbe !== true &&
         !streamingByCache &&
         (execCaps.execution.streaming !== true ||
@@ -1864,6 +1942,7 @@ function createConnectionService({
       const runtime = resolveRuntime(adapter, "exec");
       if (runtime.error) return runtime.error;
       if (
+        !businessMcp &&
         verificationProbe !== true &&
         !streamingByCache &&
         !streamingRuntimeVersionMatches(
@@ -1883,6 +1962,15 @@ function createConnectionService({
           });
         }
         return fail("STREAMING_NOT_VERIFIED");
+      }
+      if (businessMcp && typeof adapter.nativeBusinessMcpMinVersion === "string") {
+        const versionComparison = compareRuntimeVersionTriple(
+          runtime.version,
+          adapter.nativeBusinessMcpMinVersion,
+        );
+        if (versionComparison === null || versionComparison < 0) {
+          return fail(CONNECTION_OP_CODES.RUNTIME_UPDATE_REQUIRED);
+        }
       }
       const profileDir = profileManager.ensureProfile(
         connection.runtimeProfileRef,
@@ -1916,7 +2004,7 @@ function createConnectionService({
         execModel = resolvedModel.model;
       }
 
-      if (streamingByCache && verificationProbe !== true) {
+      if (!businessMcp && streamingByCache && verificationProbe !== true) {
         const code = await capabilityGate({
           adapter,
           runtime,
@@ -1947,6 +2035,7 @@ function createConnectionService({
       workDir = fs.mkdtempSync(
         path.join(execRoot, `${adapter.backendKind.toLowerCase()}-stream-`),
       );
+      writeGitDiscoveryBoundary(workDir);
       const boundedTimeout = Math.min(
         Math.max(timeoutMs ?? execTimeoutMs, 1_000),
         EXEC_MAX_TIMEOUT_MS,
@@ -2017,7 +2106,17 @@ function createConnectionService({
         }
       }
       if (!result) {
-        const invocation = adapter.buildStreamingInvocation({
+        const buildInvocation =
+          businessMcp && typeof adapter.buildBusinessMcpInvocation === "function"
+            ? adapter.buildBusinessMcpInvocation
+            : adapter.buildStreamingInvocation;
+        const invocation = buildInvocation({
+          ...(businessMcp
+            ? {
+                nativeBusinessMcp: businessMcp,
+                businessTurn: businessTurnContext,
+              }
+            : {}),
           executablePath: runtime.executable,
           profileDir,
           baseEnv: deps.env,
@@ -2030,12 +2129,22 @@ function createConnectionService({
         });
         // Protocol drivers (codex app-server / ACP) need the turn params to
         // write their JSON-RPC handshake; plain mappers ignore the context.
+        const createParser =
+          businessMcp && typeof adapter.createBusinessStreamParser === "function"
+            ? adapter.createBusinessStreamParser
+            : adapter.createStreamParser;
         const parser =
           invocation.streamParser ||
-          adapter.createStreamParser({
+          createParser({
             prompt,
             model: execModel,
             workingDirectory: workDir,
+            ...(businessMcp
+              ? {
+                  nativeBusinessMcp: businessMcp,
+                  businessTurn: businessTurnContext,
+                }
+              : {}),
             ...(sanitizedAttachments.length > 0
               ? { attachments: sanitizedAttachments }
               : {}),
@@ -2102,7 +2211,9 @@ function createConnectionService({
         });
         return withRuntime({
           ok: false,
-          code: CONNECTION_OP_CODES.INFERENCE_FAILED,
+          code:
+            (businessMcp ? classifyBusinessProcessFailure(result) : null) ??
+            CONNECTION_OP_CODES.INFERENCE_FAILED,
           stream: streamStats(parserStats),
         });
       }
@@ -2113,10 +2224,9 @@ function createConnectionService({
         });
         return withRuntime({
           ok: false,
-          code:
-            terminalErrorCode === "STREAM_COMPLETION_INCONSISTENT"
-              ? "STREAM_COMPLETION_INCONSISTENT"
-              : CONNECTION_OP_CODES.INFERENCE_FAILED,
+          code: passthroughBusinessTerminalCode(terminalErrorCode)
+            ? terminalErrorCode
+            : CONNECTION_OP_CODES.INFERENCE_FAILED,
           stream: streamStats(parserStats),
         });
       }
@@ -2322,10 +2432,23 @@ function createConnectionService({
       baseCapabilities,
       runtime.error ? null : runtime.version,
     );
+    const businessMcpSupported = adapter.supportsNativeBusinessMcp === true;
+    const nativeBusinessMcp = {
+      supported: businessMcpSupported,
+      minVersion:
+        typeof adapter.nativeBusinessMcpMinVersion === "string"
+          ? adapter.nativeBusinessMcpMinVersion
+          : null,
+      mechanism:
+        (typeof adapter.nativeBusinessMcpMechanism === "string" && adapter.nativeBusinessMcpMechanism) ||
+        (typeof adapter.businessMcpMechanism === "string" && adapter.businessMcpMechanism) ||
+        (businessMcpSupported ? "acp" : null),
+    };
     if (runtime.error) {
       return {
         ok: true,
         capabilities,
+        nativeBusinessMcp,
         runtimeVersion: null,
         runtimeReady: false,
         runtimeCode: runtime.error.code,
@@ -2335,6 +2458,7 @@ function createConnectionService({
     return {
       ok: true,
       capabilities,
+      nativeBusinessMcp,
       runtimeVersion: runtime.version,
       runtimeReady: true,
       ...(runtime.installs ? { runtimePath: runtime.executable, installs: runtime.installs, verifiedVersions: runtime.verifiedVersions } : {}),

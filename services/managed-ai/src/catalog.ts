@@ -20,7 +20,7 @@ export function validateCatalog(raw: unknown): ManagedCatalog {
       !Number.isSafeInteger(model.maxInputTokens) || model.maxInputTokens < 1 || model.maxInputTokens > 1_000_000 ||
       !Number.isSafeInteger(model.maxOutputTokens) || model.maxOutputTokens < 1 || model.maxOutputTokens > 1_000_000 ||
       !model.capabilities || Object.keys(model.capabilities).sort().join() !== "streaming,structuredOutput,text,tools" ||
-      Object.values(model.capabilities).some(value => typeof value !== "boolean") || model.capabilities.tools !== false ||
+      Object.values(model.capabilities).some(value => typeof value !== "boolean") ||
       (model.allowedModelAliases !== undefined && (!Array.isArray(model.allowedModelAliases) || model.allowedModelAliases.some(alias => !nonempty(alias))))) {
       throw new Error("Invalid Managed catalog model");
     }
@@ -48,7 +48,8 @@ export class ModelCatalog {
       capabilities: {
         text: model.capabilities.text && this.verified.text,
         streaming: model.capabilities.streaming && this.verified.streaming,
-        structuredOutput: model.capabilities.structuredOutput && this.verified.structuredOutput, tools: false,
+        structuredOutput: model.capabilities.structuredOutput && this.verified.structuredOutput,
+        tools: model.capabilities.tools && this.verified.tools,
       },
     })) };
   }

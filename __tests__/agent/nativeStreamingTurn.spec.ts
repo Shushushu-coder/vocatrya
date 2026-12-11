@@ -443,37 +443,29 @@ describe("runNativeStreamingTurn (MHNL-S1)", () => {
     expect(executedInputs).toEqual([{ jobId: "job-42" }]);
   });
 
-  it("runs non-MCP ACCOUNT_LOGIN runtimes as honest text-only stream without pretending tool capabilities", async () => {
-    (executeAIConnectionTextStream as any).mockImplementation(async function* () {
-      yield { type: "text-delta", delta: "Text-only reply." };
-      yield { type: "completed", text: "Text-only reply." };
-    });
-
+  it("fails closed when an ACCOUNT_LOGIN runtime reaches the removed legacy app-orchestrated path", async () => {
     const { writer, chunks } = captureWriter();
-    const result = await runNativeStreamingTurn({
-      userId: "u1",
-      conversationId: "conv-text-only",
-      connectionId: "conn-devin",
-      provider: "DEVIN",
-      backendKind: "DEVIN_RUNTIME",
-      modelName: "swe-2",
-      systemPrompt: "System",
-      messages: [userMsg("How can I use Feishu?")],
-      feishuTools: ["feishu_read_doc"],
-      writer,
-      signal: new AbortController().signal,
-    });
+    await expect(
+      runNativeStreamingTurn({
+        userId: "u1",
+        conversationId: "conv-legacy-account",
+        connectionId: "conn-devin",
+        provider: "DEVIN",
+        backendKind: "DEVIN_RUNTIME",
+        modelName: "swe-2",
+        systemPrompt: "System",
+        messages: [userMsg("How can I use Feishu?")],
+        feishuTools: ["feishu_read_doc"],
+        writer,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({
+      code: "PERMISSION_BOUNDARY_NOT_READY",
+    } satisfies Partial<AIBusinessError>);
 
-    expect(result.paused).toBe(false);
-    expect(result.answerChars).toBe("Text-only reply.".length);
     expect(buildAgentTools).not.toHaveBeenCalled();
-    expect(chunks.some((c) => c.type === "text-delta")).toBe(true);
-    const callArg = (executeAIConnectionTextStream as any).mock.calls[0][0] as {
-      prompt: string;
-    };
-    expect(callArg.prompt).toContain("text-only mode with no Vocatrya business tools");
-    expect(callArg.prompt).toContain("Feishu passed capability checks in Extensions");
-    expect(callArg.prompt).toContain("the AI connection used for this turn cannot call Feishu tools");
+    expect(executeAIConnectionTextStream).not.toHaveBeenCalled();
+    expect(chunks.some((c) => c.type === "text-delta")).toBe(false);
   });
 
   it("splits mixed read and approval-gated write calls: reads finish, write pauses without execution", async () => {

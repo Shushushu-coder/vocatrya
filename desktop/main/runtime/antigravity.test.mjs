@@ -249,6 +249,59 @@ describe("antigravity adapter", () => {
     fs.rmSync(work, { recursive: true, force: true });
   });
 
+  it("passes the business turn context into the ACP fallback parser", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "agy-work-"));
+    try {
+      const parser = antigravityAdapter.createStreamParser({
+        prompt: "business turn",
+        model: "gemini-3.8-flash-low",
+        workingDirectory: work,
+        nativeBusinessMcp: {
+          url: "http://127.0.0.1:43110/api/internal/native-business-mcp",
+          envVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+          token: "nbt_test_token",
+          allowedTools: ["today_plan"],
+          ceilingTools: ["today_plan", "task_write"],
+        },
+        businessTurn: {
+          conversationId: "conv-1",
+          turnKey: "turn-1",
+          sessionId: "business-turn-1",
+        },
+      });
+      const writes = [];
+      parser.attachStdin({
+        write: (line) => writes.push(JSON.parse(line)),
+        end: () => {},
+      });
+      expect(writes[0]?.method).toBe("initialize");
+      const events = parser.push(
+        Buffer.from(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              agentCapabilities: {
+                mcpCapabilities: { http: true },
+                promptCapabilities: {},
+              },
+            },
+          })}\n`,
+        ),
+      );
+      expect(events).toEqual([]);
+      expect(writes[1]?.method).toBe("authenticate");
+      expect(
+        parser.push(
+          Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: 2, result: {} })}\n`),
+        ),
+      ).toEqual([]);
+      expect(writes[2]?.method).toBe("session/new");
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("writes the structured schema inside the run cwd and passes only its path", () => {
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-profile-"));
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "agy-work-"));
@@ -294,7 +347,9 @@ describe("antigravity adapter", () => {
     // Multimodal structured turns stay on ACP; the service classifies that
     // schema path as prompt+validate rather than native enforcement.
     expect(typeof acpInvocation.streamParser?.attachStdin).toBe("function");
-    expect(fs.readdirSync(attachmentWork)).toEqual([]);
+    // No schema file is materialized in ACP mode — the only workdir entry is
+    // the git-discovery boundary skeleton.
+    expect(fs.readdirSync(attachmentWork)).toEqual([".git"]);
     fs.rmSync(profileDir, { recursive: true, force: true });
     fs.rmSync(work, { recursive: true, force: true });
     fs.rmSync(attachmentWork, { recursive: true, force: true });

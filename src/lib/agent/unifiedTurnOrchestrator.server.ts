@@ -65,17 +65,25 @@ import {
   runCareerDialogueTurn,
 } from "./careerDialogueTurn";
 import {
+  ACCOUNT_BUSINESS_MCP_PATH,
   APP_PATH,
+  executeAccountBusinessTurn,
   executeNativeTurn,
   LEGACY_NATIVE_ROLE_KEY,
   NATIVE_PATH,
 } from "./nativeSession.server";
+import {
+  buildNativeModelMessages,
+  buildNativeSystemPrompt,
+  prepareWorkspaceTruthDelta,
+} from "./nativeContextBuilder";
 import { resolveTurnExecutionPlan } from "./turnExecutionPlan";
 import {
   AGENT_NATIVE_SEARCH_PART_TYPE,
   AGENT_NATIVE_TOOL_PART_TYPE,
   isAgentImagePart,
   isAgentMediaPart,
+  isAgentNativeToolPart,
   type AgentNativeSearchPartData,
   type AgentNativeToolPartData,
 } from "@/models/agent.model";
@@ -195,6 +203,114 @@ function hasPendingTodoDraft(messages: UIMessage[]): boolean {
         p.state === "approval-requested",
     ),
   );
+}
+
+type SingleTurnModelMessages = Awaited<
+  ReturnType<typeof buildNativeModelMessages>
+>["modelMessages"];
+
+function serializedToolValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value ?? null);
+  } catch {
+    return "null";
+  }
+}
+
+/**
+ * Serializes the already budgeted/paired model transcript for a CLI that owns
+ * its tool loop inside one single-turn process. This is intentionally not the
+ * old AI-SDK wrapper loop: tool-call/tool-result adjacency is preserved as
+ * explicit labeled history, while binary media bytes never enter the prompt
+ * (fresh attachments travel in the execution body's attachment channel).
+ */
+function flattenSingleTurnModelMessages(
+  systemPrompt: string,
+  modelMessages: SingleTurnModelMessages,
+  priorBusinessToolHistory?: string,
+): string {
+  const lines: string[] = [`System:\n${systemPrompt.trim()}`];
+  const finalUserIndex = modelMessages.reduce(
+    (latest, message, index) => (message.role === "user" ? index : latest),
+    -1,
+  );
+  for (const [messageIndex, message] of modelMessages.entries()) {
+    if (messageIndex === finalUserIndex && priorBusinessToolHistory?.trim()) {
+      lines.push(`User:\n${priorBusinessToolHistory.trim()}`);
+    }
+    const role =
+      message.role === "assistant"
+        ? "Assistant"
+        : message.role === "tool"
+          ? "Tool"
+          : message.role === "system"
+            ? "System"
+            : "User";
+    if (typeof message.content === "string") {
+      if (message.content.trim()) lines.push(`${role}:\n${message.content}`);
+      continue;
+    }
+    const parts = (message.content as unknown as Array<Record<string, unknown>>).map((part) => {
+      if (!part || typeof part !== "object") return "";
+      if (part.type === "text" && typeof part.text === "string") return part.text;
+      if (part.type === "tool-call") {
+        return `[called tool ${String(part.toolName)} with ${serializedToolValue(part.input ?? {})}]`;
+      }
+      if (part.type === "tool-result") {
+        return `[tool ${String(part.toolName)} returned ${serializedToolValue(part.output ?? null)}]`;
+      }
+      if (part.type === "file" || part.type === "image") {
+        const name = typeof part.filename === "string"
+          ? part.filename
+          : typeof part.name === "string"
+            ? part.name
+            : "attachment";
+        return `[attached media: ${name}]`;
+      }
+      return "";
+    });
+    const text = parts.filter(Boolean).join("\n");
+    if (text.trim()) lines.push(`${role}:\n${text}`);
+  }
+  return lines.join("\n\n");
+}
+
+function compactHistoryValue(value: string | undefined, maxChars = 700): string {
+  if (!value) return "";
+  const compact = value.replace(/\s+/g, " ").trim();
+  return compact.length > maxChars ? `${compact.slice(0, maxChars)}…` : compact;
+}
+
+/**
+ * Native tool cards are UI data parts, not AI SDK tool messages, so
+ * convertToModelMessages cannot carry them into a fresh single-turn CLI.
+ * Re-serialize each item as one paired argument/result line; a non-terminal
+ * status remains explicitly unfinished instead of looking like a dangling
+ * successful call.
+ */
+function nativeBusinessToolHistoryBlock(messages: UIMessage[]): string {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.parts ?? []) {
+      if (!isAgentNativeToolPart(part)) continue;
+      const data = part.data;
+      if (seen.has(data.itemId) || lines.length >= 24) continue;
+      seen.add(data.itemId);
+      const args = compactHistoryValue(data.argumentsSummary, 500);
+      const result = compactHistoryValue(data.resultSummary, 700);
+      lines.push(
+        `- ${data.tool}: status=${data.status}` +
+          (args ? `; arguments=${args}` : "") +
+          (result ? `; result=${result}` : "; no terminal result was recorded"),
+      );
+    }
+  }
+  return lines.length
+    ? `[CONTROLLED BUSINESS TOOL HISTORY]\nThese prior vocatrya_business calls are paired evidence from earlier turns. Do not repeat a write merely because it appears here; use the recorded result as the source of truth.\n${lines.join("\n")}`
+    : "";
 }
 
 /**
@@ -476,6 +592,17 @@ export async function unifiedChatResponse(input: {
   let lastManagedStep: ResolvedUnifiedStepTarget | null = null;
   let createdTurnId: string | null = existingRetryTurn?.id ?? null;
   const producedMessages: UIMessage[] = [];
+  const receiptMessages = new Map<string, UIMessage>();
+  const recordTodayPlanReceipt = (messageId: string, metadata: UIMessage["metadata"], data: AgentNativeToolPartData) => {
+    if (!data.todayPlanReceipt) return;
+    const message: UIMessage = receiptMessages.get(messageId) ?? { id: messageId, role: "assistant", metadata, parts: [] };
+    message.parts.push({
+      type: AGENT_NATIVE_TOOL_PART_TYPE,
+      id: `native-tool-${data.itemId}`,
+      data,
+    } as UIMessage["parts"][number]);
+    receiptMessages.set(messageId, message);
+  };
   request.responseMessageIds = [];
 
   const stream = createUIMessageStream({
@@ -851,6 +978,7 @@ export async function unifiedChatResponse(input: {
                   status: payload.status as AgentNativeToolPartData["status"],
                   ...(payload.argumentsSummary ? { argumentsSummary: String(payload.argumentsSummary) } : {}),
                   ...(payload.resultSummary ? { resultSummary: String(payload.resultSummary) } : {}),
+                  ...(payload.todayPlanReceipt ? { todayPlanReceipt: payload.todayPlanReceipt } : {}),
                   ...(payload.proposalId ? { proposalId: String(payload.proposalId) } : {}),
                   ...(payload.approvalId ? { approvalId: String(payload.approvalId) } : {}),
                   ...(payload.taskId ? { taskId: String(payload.taskId) } : {}),
@@ -858,6 +986,7 @@ export async function unifiedChatResponse(input: {
                   occurredAt: event.occurredAt,
                 };
                 toolParts.set(event.itemId, merged);
+                recordTodayPlanReceipt(stepMessageId, stepMetadata, merged);
                 writer.write({
                   type: AGENT_NATIVE_TOOL_PART_TYPE,
                   id: `native-tool-${event.itemId}`,
@@ -875,6 +1004,18 @@ export async function unifiedChatResponse(input: {
             }
             closeText();
 
+            const persistedNativeParts = [
+              ...[...searchParts.values()].map((data) => ({
+                type: AGENT_NATIVE_SEARCH_PART_TYPE,
+                id: `native-search-${data.itemId}`,
+                data,
+              })),
+              ...[...toolParts.values()].map((data) => ({
+                type: AGENT_NATIVE_TOOL_PART_TYPE,
+                id: `native-tool-${data.itemId}`,
+                data,
+              })),
+            ] as UIMessage["parts"];
             const stepMessage: UIMessage = {
               id: stepMessageId,
               role: "assistant",
@@ -888,7 +1029,267 @@ export async function unifiedChatResponse(input: {
                     }
                   : {}),
               },
-              parts: collectedText ? [{ type: "text", text: collectedText }] : [],
+              parts: [
+                ...persistedNativeParts,
+                ...(collectedText ? [{ type: "text" as const, text: collectedText }] : []),
+              ],
+            };
+            producedMessages.push(stepMessage);
+            workingMessages.push(stepMessage);
+
+            if (nativeCreatedProposal) {
+              await prisma.chatTurnStep.update({
+                where: { id: stepId },
+                data: { status: "BLOCKED_APPROVAL" },
+              });
+              if (stepRowIds[i + 1]) {
+                await prisma.chatTurnStep.update({
+                  where: { id: stepRowIds[i + 1] },
+                  data: { status: "SKIPPED", errorCode: "STEP1_APPROVAL_REQUIRED" },
+                });
+                emitStatus({
+                  phase: "step_blocked",
+                  turnId: createdTurnId!,
+                  stepIndex: i,
+                  stepCount: lockedSteps.length,
+                  ...(stepAgentRole ? { role: stepAgentRole } : {}),
+                  ...(lockedSteps[i + 1] ? { nextRole: lockedSteps[i + 1].role as AgentRole } : {}),
+                });
+              }
+              writer.write({ type: "finish" });
+              lastCompletedRole = step.role;
+              break;
+            }
+
+            await prisma.chatTurnStep.update({
+              where: { id: stepId },
+              data: { status: "COMPLETED" },
+            });
+            lastCompletedRole = step.role;
+            writer.write({ type: "finish" });
+          } else if (step.executionPath === ACCOUNT_BUSINESS_MCP_PATH) {
+            // --- Single-turn account CLI business MCP step ---
+            // The CLI owns its in-turn MCP tool loop. The backend assembles a
+            // budgeted, tool-result-paired transcript once, mints the turn
+            // ticket, then only projects verified bridge events into the UI.
+            const nativeMemory = await nativeMemoryBlockForConversation(userId, conversationId);
+            const resolvedBudgets = resolveCareerDialogueBudgets({
+              model: step.model,
+              upstreamModelId: undefined,
+              provider: step.provider,
+              backendKind: step.backendKind,
+            });
+            if (currentUserExceedsContextBudget(workingMessages, resolvedBudgets.budgets)) {
+              throw new AIBusinessError(
+                "AI_REQUEST_TOO_LARGE",
+                "Current user message exceeds the Career Dialogue input budget",
+              );
+            }
+
+            const summaryStatus = await loadConversationSummaryStatus({
+              userId,
+              conversationId,
+              messages: workingMessages,
+              maxSummaryTokens: resolvedBudgets.budgets.summaryTokens,
+            });
+
+            let businessAnchorLine: string | undefined;
+            if (summaryStatus.freshSummary) {
+              try {
+                const timeZone = await getUserTimeZone(userId).catch(() => "UTC");
+                const anchors = await resolveVerifiedBusinessAnchors(prisma, {
+                  userId,
+                  conversationId,
+                  context: conversationContext,
+                  locale,
+                  timeZone,
+                });
+                if (anchors.renderedBlock) businessAnchorLine = anchors.renderedBlock;
+              } catch {
+                // Best-effort grounding; never fail a live turn.
+              }
+            }
+
+            const workspaceTruthDelta: Awaited<ReturnType<typeof prepareWorkspaceTruthDelta>> =
+              await prepareWorkspaceTruthDelta({
+                userId,
+                conversationId,
+                conversationContext,
+                path: "codex",
+                db: prisma,
+              }).catch(() => ({}));
+            if (workspaceTruthDelta.context) {
+              conversationContext.observedEntityState = workspaceTruthDelta.context.observedEntityState;
+            }
+
+            const systemPrompt = buildNativeSystemPrompt({
+              baseSystemPrompt:
+                buildAgentChatSystemPrompt(locale, {
+                  freshNativeFull,
+                  agentRole: stepAgentRole,
+                  voca: stepIsVoca,
+                  notionTools,
+                  feishuTools,
+                  taskExtraTools: taskSession?.extraTools,
+                  unified: true,
+                }) +
+                personalInstructionsBlock(personalInstructions) +
+                permissionInstructions(permissionMode) +
+                handoffInstruction,
+              longTermMemoryLine: nativeMemory,
+              toolsEnabled: true,
+              hasVerifiedFeishuCapabilities: Boolean(feishuTools.length),
+            });
+
+            const built = await buildNativeModelMessages({
+              systemPrompt,
+              messages: workingMessages,
+              pageContext,
+              conversationContext: workspaceTruthDelta.context ?? conversationContext,
+              workspaceTruthDeltaBlock: workspaceTruthDelta.block,
+              pastedText: i === 0 ? pastedText : undefined,
+              fileTexts: i === 0 ? fileTexts : undefined,
+              mediaAttachments: i === 0 ? request.mediaAttachments : undefined,
+              summary: summaryStatus.freshSummary,
+              businessAnchorLine,
+              longTermMemoryLine: nativeMemory,
+              agentTaskId: taskSession?.taskId,
+              budgets: resolvedBudgets.budgets,
+              autoCompactTriggerTokens: isStep2
+                ? Number.MAX_SAFE_INTEGER
+                : resolvedBudgets.autoCompactTriggerTokens,
+              lastAssistantTimestampMs: input.lastAssistantTimestampMs,
+              freshNativeFull,
+              agentRole: stepAgentRole,
+              request,
+            });
+            const promptText = flattenSingleTurnModelMessages(
+              systemPrompt,
+              built.modelMessages,
+              nativeBusinessToolHistoryBlock(workingMessages),
+            );
+
+            const toolParts = new Map<string, AgentNativeToolPartData>();
+            let textPartIndex = 0;
+            let activeTextId: string | null = null;
+            let collectedText = "";
+            let nativeCreatedProposal = false;
+
+            const closeText = () => {
+              if (!activeTextId) return;
+              writer.write({ type: "text-end", id: activeTextId });
+              activeTextId = null;
+            };
+            const openTextIfNeeded = () => {
+              if (activeTextId) return;
+              activeTextId = textPartIndex === 0 ? stepMessageId : `${stepMessageId}-text-${textPartIndex}`;
+              textPartIndex += 1;
+              writer.write({ type: "text-start", id: activeTextId });
+            };
+
+            writer.write({
+              type: "start",
+              messageId: stepMessageId,
+              messageMetadata: stepMetadata,
+            });
+
+            for await (const event of executeAccountBusinessTurn({
+              request,
+              connectionId: step.connectionId,
+              provider: step.provider,
+              connectionDisplayName: step.connectionDisplayName,
+              model: step.model,
+              prompt: promptText,
+              attachments: i === 0 ? request.mediaAttachments : undefined,
+              signal: turnSignal,
+              origin: req.nextUrl.origin,
+              allowedBusinessTools: executionPlan.allowedToolNames,
+              unlockableBusinessTools: executionPlan.unlockableToolNames,
+              unlockedToolGroups: executionPlan.unlockedToolGroups,
+              permissionMode,
+              agentRole: stepAgentRole,
+              voca: stepIsVoca,
+              turnKey: userMessageId ?? request.requestId,
+              freshNativeFull,
+              canonicalJobs,
+              pageJobId: pageContext?.jobId ?? null,
+              pageResumeId: pageContext?.resumeId ?? null,
+              taskExtraTools: executionPlan.taskExtraTools,
+              pastConversationsSearchEnabled: executionPlan.memoryFlags.pastConversationsSearchEnabled,
+              longTermMemoryEnabled: executionPlan.memoryFlags.longTermMemoryEnabled,
+              unified: true,
+              stepId,
+              forceTodayPlanSuggestOnly: isStep2,
+            })) {
+              if (turnSignal.aborted) throw new DOMException("Stopped", "AbortError");
+              if (event.type === "native-event" && event.kind !== "search") {
+                closeText();
+                const payload = event.payload as Extract<
+                  typeof event.payload,
+                  { tool?: unknown }
+                >;
+                if (
+                  payload.status === "approval_required" &&
+                  payload.tool !== "today_plan"
+                ) {
+                  nativeCreatedProposal = true;
+                }
+                const merged: AgentNativeToolPartData = {
+                  version: 1,
+                  kind: "tool",
+                  itemId: event.itemId,
+                  tool: String(payload.tool ?? ""),
+                  status: payload.status as AgentNativeToolPartData["status"],
+                  ...(payload.argumentsSummary ? { argumentsSummary: String(payload.argumentsSummary) } : {}),
+                  ...(payload.resultSummary ? { resultSummary: String(payload.resultSummary) } : {}),
+                  ...(payload.todayPlanReceipt ? { todayPlanReceipt: payload.todayPlanReceipt } : {}),
+                  ...(payload.proposalId ? { proposalId: String(payload.proposalId) } : {}),
+                  ...(payload.approvalId ? { approvalId: String(payload.approvalId) } : {}),
+                  ...(payload.taskId ? { taskId: String(payload.taskId) } : {}),
+                  ...(payload.expiresAt ? { expiresAt: String(payload.expiresAt) } : {}),
+                  occurredAt: event.occurredAt,
+                };
+                toolParts.set(event.itemId, merged);
+                recordTodayPlanReceipt(stepMessageId, stepMetadata, merged);
+                writer.write({
+                  type: AGENT_NATIVE_TOOL_PART_TYPE,
+                  id: `native-tool-${event.itemId}`,
+                  data: merged,
+                });
+              } else if (event.type === "text-delta") {
+                openTextIfNeeded();
+                collectedText += event.delta;
+                writer.write({ type: "text-delta", id: activeTextId!, delta: event.delta });
+              } else if (event.type === "completed" && !collectedText && event.text) {
+                openTextIfNeeded();
+                collectedText = event.text;
+                writer.write({ type: "text-delta", id: activeTextId!, delta: event.text });
+              }
+            }
+            closeText();
+
+            const persistedNativeParts = [...toolParts.values()].map((data) => ({
+              type: AGENT_NATIVE_TOOL_PART_TYPE,
+              id: `native-tool-${data.itemId}`,
+              data,
+            })) as UIMessage["parts"];
+            const stepMessage: UIMessage = {
+              id: stepMessageId,
+              role: "assistant",
+              metadata: {
+                ...stepMetadata,
+                ...(nativeCreatedProposal && lockedSteps[i + 1]
+                  ? {
+                      stepStatus: "BLOCKED_APPROVAL",
+                      skippedNextRole: lockedSteps[i + 1].role as AgentRole,
+                      skippedNextObjective: lockedSteps[i + 1].objective,
+                    }
+                  : {}),
+              },
+              parts: [
+                ...persistedNativeParts,
+                ...(collectedText ? [{ type: "text" as const, text: collectedText }] : []),
+              ],
             };
             producedMessages.push(stepMessage);
             workingMessages.push(stepMessage);
@@ -1182,6 +1583,7 @@ export async function unifiedChatResponse(input: {
             const stepMapped = formatAgentStreamError(stepError, {
               provider: step.provider,
               model: step.model,
+              connectionDisplayName: step.connectionDisplayName,
               conversationId,
               requestId: request.requestId,
               turnKey: userMessageId ?? request.requestId,
@@ -1249,7 +1651,16 @@ export async function unifiedChatResponse(input: {
             })
             .catch(() => undefined);
         }
-        await cancelConversationRequest(userId, conversationId, request.requestId);
+        if (receiptMessages.size > 0) {
+          const completed = new Set(producedMessages.map(message => message.id));
+          await finishConversationRequest(request, stubConsumedPastes([
+            ...messages,
+            ...producedMessages,
+            ...[...receiptMessages.values()].filter(message => !completed.has(message.id)),
+          ]));
+        } else {
+          await cancelConversationRequest(userId, conversationId, request.requestId);
+        }
         return;
       }
 
@@ -1287,6 +1698,18 @@ export async function unifiedChatResponse(input: {
         }
       } else {
         persistedMessages = finalMessages;
+      }
+      for (const [id, receiptMessage] of receiptMessages) {
+        const messageIndex = persistedMessages.findIndex(message => message.id === id);
+        if (messageIndex === -1) persistedMessages.push(receiptMessage);
+        else {
+          const message = persistedMessages[messageIndex];
+          const receiptIds = new Set(message.parts.filter(isAgentNativeToolPart)
+            .filter(part => part.data.todayPlanReceipt).map(part => part.data.itemId));
+          const missing = receiptMessage.parts.filter(part =>
+            isAgentNativeToolPart(part) && !receiptIds.has(part.data.itemId));
+          if (missing.length > 0) persistedMessages[messageIndex] = { ...message, parts: [...message.parts, ...missing] };
+        }
       }
       await finishConversationRequest(request, stubConsumedPastes(persistedMessages));
       await prisma.chatConversation

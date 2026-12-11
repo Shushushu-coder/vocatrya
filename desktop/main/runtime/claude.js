@@ -310,9 +310,15 @@ function buildClaudeBusinessMcpInvocation({
   workingDirectory,
   model,
   prompt,
+  attachments,
   mcp,
+  nativeBusinessMcp,
 }) {
+  const bridge = mcp ?? nativeBusinessMcp;
   const definition = claudeDefinition();
+  const hasImages =
+    Array.isArray(attachments) &&
+    attachments.some((item) => item && item.type === "image");
   const configPath = path.join(workingDirectory, CLAUDE_BUSINESS_MCP_CONFIG_NAME);
   fs.writeFileSync(
     configPath,
@@ -321,9 +327,9 @@ function buildClaudeBusinessMcpInvocation({
         mcpServers: {
           [BUSINESS_MCP_SERVER_NAME]: {
             type: "http",
-            url: mcp.url,
+            url: bridge.url,
             headers: {
-              Authorization: `Bearer \${${mcp.envVar}}`,
+              Authorization: `Bearer \${${bridge.envVar}}`,
             },
           },
         },
@@ -338,6 +344,7 @@ function buildClaudeBusinessMcpInvocation({
     "-p",
     "--output-format",
     "stream-json",
+    ...(hasImages ? ["--input-format", "stream-json"] : []),
     "--verbose",
     "--include-partial-messages",
     "--tools",
@@ -363,10 +370,12 @@ function buildClaudeBusinessMcpInvocation({
       baseEnv: baseEnv || process.env,
       definition,
       profileDir,
-      extraEnv: { [mcp.envVar]: mcp.token },
+      extraEnv: { [bridge.envVar]: bridge.token },
     }),
     stdinPipe: true,
-    onStdinReady: promptStdinWriter(prompt),
+    onStdinReady: promptStdinWriter(
+      hasImages ? buildClaudeStreamJsonUserLine(prompt, attachments) : prompt,
+    ),
   };
 }
 
@@ -380,6 +389,25 @@ function buildClaudeBusinessMcpInvocation({
 //   - assistant tool_use blocks become native-event tool_call frames and
 //     user tool_result blocks become native-event tool_result frames,
 //     deduplicated by tool_use id and validated against the ceiling.
+function classifyClaudeBusinessError(event) {
+  const message = [
+    event?.result,
+    event?.error?.message,
+    event?.error,
+    event?.message,
+    event?.subtype,
+  ]
+    .filter((item) => typeof item === "string")
+    .join("\n");
+  if (/does not support tools?(?: use| calling)?|tool (use|calling) (is )?not supported|function calling (is )?not supported|tools are not supported/i.test(message)) {
+    return "TOOLS_NOT_SUPPORTED";
+  }
+  if (/vocatrya_business|mcp (server|client|handshake)|401 unauthorized|403 forbidden|invalid bearer|bearer token|econnrefused|socket hang up/i.test(message)) {
+    return "TOOL_BRIDGE_UNAVAILABLE";
+  }
+  return STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR;
+}
+
 function createClaudeBusinessEventMapper({ ceilingTools, turnSessionId, turnKey, conversationId } = {}) {
   const MCP_PREFIX = `mcp__${BUSINESS_MCP_SERVER_NAME}__`;
   const tracker = createBusinessToolTracker({
@@ -511,7 +539,7 @@ function createClaudeBusinessEventMapper({ ceilingTools, turnSessionId, turnKey,
         if (reportedError) {
           return settle({
             type: "error",
-            code: STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR,
+            code: classifyClaudeBusinessError(event),
           });
         }
         return settle({ type: "completed", text: accumulatedText() });
@@ -519,7 +547,7 @@ function createClaudeBusinessEventMapper({ ceilingTools, turnSessionId, turnKey,
       if (event.is_error === true || event.type === "error") {
         return settle({
           type: "error",
-          code: STREAM_FAILURE_CODES.STREAM_VENDOR_ERROR,
+          code: classifyClaudeBusinessError(event),
         });
       }
       const events = [];
@@ -889,7 +917,18 @@ const claudeAdapter = {
   buildBusinessMcpInvocation(args) {
     return buildClaudeBusinessMcpInvocation(args);
   },
-  createBusinessStreamParser: createClaudeBusinessStreamParser,
+  createBusinessStreamParser(args) {
+    return createClaudeBusinessStreamParser({
+      ceilingTools: args?.nativeBusinessMcp?.ceilingTools,
+      turnSessionId: args?.businessTurn?.sessionId,
+      turnKey: args?.businessTurn?.turnKey,
+      conversationId: args?.businessTurn?.conversationId,
+    });
+  },
+  supportsNativeBusinessMcp: true,
+  nativeBusinessMcpMinVersion: CLAUDE_BUSINESS_MCP_MIN_VERSION,
+  nativeBusinessMcpMechanism:
+    "claude -p --output-format stream-json --verbose --include-partial-messages --strict-mcp-config --mcp-config <file> --setting-sources=",
   businessMcpMinVersion: CLAUDE_BUSINESS_MCP_MIN_VERSION,
   businessMcpMechanism:
     "claude -p --output-format stream-json --verbose --include-partial-messages --strict-mcp-config --mcp-config <file> --setting-sources=",

@@ -10,6 +10,7 @@ const {
   BUSINESS_MCP_TOKEN_ENV,
   createBusinessToolTracker,
   sanitizeBusinessMcpDescriptor,
+  sanitizeBusinessTurnContext,
 } = businessStream;
 
 const {
@@ -68,6 +69,26 @@ describe("business-mcp-stream shared single-turn contract", () => {
       sanitizeBusinessMcpDescriptor({
         ...VALID_DESCRIPTOR,
         extra: true,
+      }),
+    ).toBeNull();
+    expect(sanitizeBusinessMcpDescriptor(clean)).toEqual(clean);
+
+    expect(
+      sanitizeBusinessTurnContext({
+        conversationId: "conv-1",
+        turnKey: "msg-1",
+        sessionId: "business-turn-1",
+      }),
+    ).toEqual({
+      conversationId: "conv-1",
+      turnKey: "msg-1",
+      sessionId: "business-turn-1",
+    });
+    expect(
+      sanitizeBusinessTurnContext({
+        conversationId: "conv-1",
+        turnKey: "bad turn",
+        sessionId: "business-turn-1",
       }),
     ).toBeNull();
   });
@@ -147,6 +168,38 @@ describe("Claude ACT-S2 single-turn vocatrya_business MCP adapter", () => {
     expect(inv.env[BUSINESS_MCP_TOKEN_ENV]).toBe(VALID_DESCRIPTOR.token);
     expect(inv.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(inv.env.CLAUDE_CONFIG_DIR).toBe("C:\\managed\\profiles\\claude_p1");
+  });
+
+  it("preserves image input through the Claude stream-json business invocation", () => {
+    const workDir = makeTmp();
+    const mcp = sanitizeBusinessMcpDescriptor(VALID_DESCRIPTOR);
+    const attachments = [
+      { type: "image", mediaType: "image/png", base64: "AAAA" },
+    ];
+    const inv = buildClaudeBusinessMcpInvocation({
+      executablePath: "C:\\runtimes\\claude.exe",
+      profileDir: "C:\\managed\\profiles\\claude_p1",
+      baseEnv: { PATH: "C:\\Windows" },
+      workingDirectory: workDir,
+      model: "sonnet",
+      prompt: "看图写笔记",
+      attachments,
+      mcp,
+    });
+    expect(inv.args).toContain("--input-format");
+    expect(inv.args[inv.args.indexOf("--input-format") + 1]).toBe("stream-json");
+    let payload = "";
+    inv.onStdinReady({
+      write(chunk) { payload += chunk; },
+      end(chunk) { if (typeof chunk === "string") payload += chunk; },
+      on() {},
+    });
+    const parsed = JSON.parse(payload.trim());
+    expect(parsed.message.content[0]).toEqual({ type: "text", text: "看图写笔记" });
+    expect(parsed.message.content[1]).toEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "AAAA" },
+    });
   });
 
   it("streams multi-step tool_use + tool_result + text deltas in one process and fails closed on foreign tools", () => {
@@ -242,5 +295,35 @@ describe("Claude ACT-S2 single-turn vocatrya_business MCP adapter", () => {
       })}\n`,
     );
     expect(breach).toEqual([{ type: "error", code: "CLI_BUSINESS_UNEXPECTED_TOOL" }]);
+  });
+
+  it("classifies Claude terminal tool-capability and bridge handshake failures distinctly", () => {
+    const params = {
+      ceilingTools: ["today_plan"],
+      turnSessionId: "claude-errors",
+      turnKey: "turn-errors",
+      conversationId: "conv-errors",
+    };
+    const unsupported = createClaudeBusinessStreamParser(params);
+    expect(
+      unsupported.push(
+        `${JSON.stringify({
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          result: "The selected model does not support tool use",
+        })}\n`,
+      ),
+    ).toEqual([{ type: "error", code: "TOOLS_NOT_SUPPORTED" }]);
+
+    const handshake = createClaudeBusinessStreamParser(params);
+    expect(
+      handshake.push(
+        `${JSON.stringify({
+          type: "error",
+          error: { message: "MCP server vocatrya_business handshake failed: 401 Unauthorized" },
+        })}\n`,
+      ),
+    ).toEqual([{ type: "error", code: "TOOL_BRIDGE_UNAVAILABLE" }]);
   });
 });

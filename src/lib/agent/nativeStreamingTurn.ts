@@ -29,7 +29,7 @@ import {
   AGENT_CHAT_TERMINAL_TOOLS,
   questionsWriteSettled,
 } from "@/models/agent.model";
-import { createAccountRuntimeLanguageModel } from "./accountLanguageModel";
+import { createManagedLanguageModel } from "./managedLanguageModel";
 import { ConversationRequestError } from "./conversationRequest";
 import { rememberConversationSummaryForkSnapshot } from "./conversationSummaryForkCache";
 import { isToolsUnsupportedError } from "./errors";
@@ -95,10 +95,13 @@ const addJobSettledStop: StopCondition<ToolSet> = ({ steps }) =>
 const questionsWriteSettledStop: StopCondition<ToolSet> = ({ steps }) =>
   questionsWriteSettled(steps[steps.length - 1] ?? {});
 
-function terminalStopConditions(): StopCondition<ToolSet>[] {
+function terminalStopConditions(options: { continueAfterTodayPlan?: boolean } = {}): StopCondition<ToolSet>[] {
+  const terminalTools = options.continueAfterTodayPlan
+    ? AGENT_CHAT_TERMINAL_TOOLS.filter((name) => name !== "today_plan")
+    : AGENT_CHAT_TERMINAL_TOOLS;
   return [
     stepCountIs(APP_CONSTANTS.AGENT_CHAT_MAX_STEPS),
-    ...AGENT_CHAT_TERMINAL_TOOLS.map((name) => {
+    ...terminalTools.map((name) => {
       if (name === "add_job") return addJobSettledStop;
       if (name === "questions_write") return questionsWriteSettledStop;
       return (({ steps }) => {
@@ -251,6 +254,7 @@ export async function runNativeStreamingTurn(
 
   let resolvedModel: LanguageModel;
   let toolsEnabled: boolean;
+  let managedNativeToolLoop = false;
   let resolvedProvider = provider;
 
   if (input.deps?.languageModel) {
@@ -265,11 +269,11 @@ export async function runNativeStreamingTurn(
     resolvedModel = byok.model;
     resolvedProvider = byok.provider;
     toolsEnabled = true;
-  } else {
-    // Non-MCP ACCOUNT_LOGIN / current MANAGED_GATEWAY text-only bridge:
-    // stream directly via streamText without JSON simulation and without
-    // claiming tool capabilities that the runtime does not expose.
-    resolvedModel = createAccountRuntimeLanguageModel({
+  } else if (input.managed) {
+    // Managed gateways speak the native messages[]/tools[] contract. Keep the
+    // structured prompt intact so append-only history preserves the upstream
+    // KV-cache prefix, and expose the permission-filtered business tools.
+    resolvedModel = createManagedLanguageModel({
       userId,
       connectionId,
       modelName,
@@ -277,7 +281,17 @@ export async function runNativeStreamingTurn(
       managed: input.managed,
       deps: input.deps,
     });
-    toolsEnabled = false;
+    toolsEnabled = true;
+    // Managed tool calling must complete the model-visible loop: the direct
+    // today_plan receipt has to go back into the next upstream step so the
+    // model can stream the user-facing close-out instead of being cut off by
+    // the legacy settled-card terminal optimization.
+    managedNativeToolLoop = true;
+  } else {
+    throw new AIBusinessError(
+      AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+      "Account CLI foreground turns require the single-turn business MCP orchestration path",
+    );
   }
 
   const metadataSkill = declarativeSkillById(activeSkillActivationFromMessages(messages)?.skillId);
@@ -508,10 +522,11 @@ export async function runNativeStreamingTurn(
   };
 
   const providerOptions: Record<string, Record<string, unknown>> = {};
-  if (!toolsEnabled && input.managed) {
-    // A text-only managed turn has no tool call; the response message id is
-    // the durable turn identity minted with the conversation request row,
-    // billed under a `:turn:` key (nested generations use `:nested:`).
+  if (input.managed) {
+    // The response message id is the durable turn identity minted with the
+    // conversation request row. The managed adapter appends the real model
+    // step index (`:turn:<id>:step:<n>`); nested generations instead carry a
+    // durable toolCallId and keep their `:nested:` key.
     providerOptions.vocatrya = { turnMessageId: messageId };
   }
   if (resolvedProvider.toUpperCase() === "OLLAMA") {
@@ -526,7 +541,7 @@ export async function runNativeStreamingTurn(
     system: systemParam,
     messages: finalMessages,
     ...(toolsEnabled ? { tools: rawTools } : {}),
-    ...(toolsEnabled ? { stopWhen: terminalStopConditions() } : {}),
+    ...(toolsEnabled ? { stopWhen: terminalStopConditions({ continueAfterTodayPlan: managedNativeToolLoop }) } : {}),
     ...(toolsEnabled ? { experimental_repairToolCall: repairToolCall } : {}),
     ...(toolsEnabled
       ? {
@@ -777,6 +792,12 @@ export async function runNativeStreamingTurn(
 
   if (hasCapturedError) {
     if (isToolsUnsupportedError(capturedError)) {
+      if (
+        capturedError instanceof AIBusinessError &&
+        capturedError.code === AI_BUSINESS_ERROR_CODES.TOOLS_NOT_SUPPORTED
+      ) {
+        throw capturedError;
+      }
       throw new AIBusinessError(
         AI_BUSINESS_ERROR_CODES.TOOLS_NOT_SUPPORTED,
         "The selected model does not support native tool calling",

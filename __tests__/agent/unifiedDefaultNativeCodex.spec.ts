@@ -22,6 +22,7 @@ vi.mock("@/lib/ai/assignments", () => ({
   resolveBusinessAIConfig: (...a: unknown[]) => mock.resolveBusinessAIConfig(...a),
 }));
 vi.mock("@/lib/agent/nativeSession.server", () => ({
+  ACCOUNT_BUSINESS_MCP_PATH: "ACCOUNT_BUSINESS_MCP_V1",
   APP_PATH: "APP_ORCHESTRATED",
   NATIVE_PATH: "NATIVE_CODEX_V1",
   nativeReadinessReport: (...a: unknown[]) => mock.nativeReadinessReport(...a),
@@ -56,6 +57,7 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
       status: "CONNECTED",
       backendKind: "CODEX_RUNTIME",
       provider: "OPENAI",
+      displayName: "Codex Account",
       authType: "ACCOUNT_LOGIN",
       credentialRef: null,
       runtimeProfileRef: "rp_11111111-1111-4111-8111-111111111111",
@@ -118,6 +120,7 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
       status: "REAUTH_REQUIRED",
       backendKind: "CODEX_RUNTIME",
       provider: "OPENAI",
+      displayName: "Codex Account",
       authType: "ACCOUNT_LOGIN",
       credentialRef: null,
       runtimeProfileRef: "rp_11111111-1111-4111-8111-111111111111",
@@ -136,16 +139,23 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
     expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
   });
 
-  it("honors explicit diagnostic forceAppOrchestrated opt-out to run Codex via APP_ORCHESTRATED", async () => {
-    const target = await resolveUnifiedStepConfig(
-      "u1",
-      { role: "pilot", objective: "Fallback check" },
-      { conversationId: "c1", forceAppOrchestrated: true },
-      fakeDb,
-    );
-    expect(target.executionPath).toBe("APP_ORCHESTRATED");
+  it("fails Codex legacy/app-orchestrated opt-out explicitly instead of silently running without tools", async () => {
+    await expect(
+      resolveUnifiedStepConfig(
+        "u1",
+        { role: "pilot", objective: "Fallback check" },
+        { conversationId: "c1", forceAppOrchestrated: true },
+        fakeDb,
+      ),
+    ).rejects.toMatchObject({
+      code: "NATIVE_SESSION_UNAVAILABLE",
+      details: {
+        reason: "APP_ORCHESTRATED_UNSUPPORTED",
+        connectionDisplayName: "Codex Account",
+      },
+    });
     expect(mock.nativeReadinessReport).not.toHaveBeenCalled();
-    expect(mock.checkStreamingTurnReadiness).toHaveBeenCalledTimes(1);
+    expect(mock.checkStreamingTurnReadiness).not.toHaveBeenCalled();
   });
 
   it("keeps BYOK and non-Codex connections on APP_ORCHESTRATED in mixed-role conversations", async () => {
@@ -162,6 +172,7 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
       status: "CONNECTED",
       backendKind: BYOK_BACKEND_KIND,
       provider: "DEEPSEEK",
+      displayName: "DeepSeek BYOK",
       authType: "API_KEY",
       credentialRef: "11111111-1111-4111-8111-111111111111",
       runtimeProfileRef: null,
@@ -177,6 +188,84 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
     expect(target.executionPath).toBe("APP_ORCHESTRATED");
     expect(mock.nativeReadinessReport).not.toHaveBeenCalled();
     expect(mock.checkStreamingTurnReadiness).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes non-Codex ACCOUNT_LOGIN connections to the single-turn business MCP path", async () => {
+    mock.resolveBusinessAIConfig.mockResolvedValue({
+      status: "RESOLVED",
+      source: "GLOBAL_DEFAULT",
+      connectionId: "conn-devin",
+      model: "swe-2",
+      provider: "DEVIN",
+      backendKind: "DEVIN_RUNTIME",
+    });
+    mock.findConnection.mockResolvedValue({
+      id: "conn-devin",
+      status: "CONNECTED",
+      backendKind: "DEVIN_RUNTIME",
+      provider: "DEVIN",
+      displayName: "Devin Workstation",
+      authType: "ACCOUNT_LOGIN",
+      credentialRef: null,
+      runtimeProfileRef: "rp_22222222-2222-4222-8222-222222222222",
+      accountIdentity: "devin@example.com",
+      archivedAt: null,
+    });
+
+    const target = await resolveUnifiedStepConfig(
+      "u1",
+      { role: "voca", objective: "Create today's plan" },
+      { conversationId: "c-devin" },
+      fakeDb,
+    );
+
+    expect(target.executionPath).toBe("ACCOUNT_BUSINESS_MCP_V1");
+    expect(target.connectionDisplayName).toBe("Devin Workstation");
+    expect(mock.nativeReadinessReport).not.toHaveBeenCalled();
+    expect(mock.checkStreamingTurnReadiness).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "swe-2",
+        requireBusinessMcp: true,
+      }),
+    );
+  });
+
+  it("annotates business-turn preflight failures with the safe connection display name", async () => {
+    mock.resolveBusinessAIConfig.mockResolvedValue({
+      status: "RESOLVED",
+      source: "GLOBAL_DEFAULT",
+      connectionId: "conn-devin",
+      model: "swe-2",
+      provider: "DEVIN",
+      backendKind: "DEVIN_RUNTIME",
+    });
+    mock.findConnection.mockResolvedValue({
+      id: "conn-devin",
+      status: "CONNECTED",
+      backendKind: "DEVIN_RUNTIME",
+      provider: "DEVIN",
+      displayName: "Devin Workstation",
+      authType: "ACCOUNT_LOGIN",
+      credentialRef: null,
+      runtimeProfileRef: "rp_22222222-2222-4222-8222-222222222222",
+      accountIdentity: "devin@example.com",
+      archivedAt: null,
+    });
+    mock.checkStreamingTurnReadiness.mockRejectedValue(
+      new AIBusinessError("TOOL_BRIDGE_UNAVAILABLE", "bridge missing"),
+    );
+
+    await expect(
+      resolveUnifiedStepConfig(
+        "u1",
+        { role: "voca", objective: "Create today's plan" },
+        { conversationId: "c-devin" },
+        fakeDb,
+      ),
+    ).rejects.toMatchObject({
+      code: "TOOL_BRIDGE_UNAVAILABLE",
+      details: { connectionDisplayName: "Devin Workstation" },
+    });
   });
 
   it("persists forceAppOrchestrated through conversation context serialization and preserves error details over transport", () => {
@@ -274,6 +363,7 @@ describe("1A — Codex default native path in Unified Multi-Agent Chat", () => {
       status: "CONNECTED",
       backendKind: BYOK_BACKEND_KIND,
       provider: "DEEPSEEK",
+      displayName: "DeepSeek BYOK",
       authType: "API_KEY",
       credentialRef: "11111111-1111-4111-8111-111111111111",
       runtimeProfileRef: null,

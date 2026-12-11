@@ -390,6 +390,53 @@ describe("executeTextStream", () => {
     });
   }
 
+  const BUSINESS_MCP = {
+    url: "http://127.0.0.1:43115/api/internal/native-business-mcp",
+    bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+    token: "nbt_secret_turn_ticket",
+    allowedTools: ["today_plan", "load_tool_group"],
+    unlockableTools: ["today_plan", "load_tool_group", "task_write"],
+  };
+  const BUSINESS_TURN = {
+    conversationId: "conv-1",
+    turnKey: "turn-1",
+    sessionId: "business-turn-1",
+  };
+
+  function businessService({ backendKind, provider, displayName, version }) {
+    backend.resolveTicket.mockResolvedValue(
+      resolveOk({
+        backendKind,
+        connection: connectionRow({ backendKind, provider, displayName }),
+      }),
+    );
+    return createConnectionService({
+      profilesRoot,
+      smokeWorkRoot,
+      execWorkRoot,
+      backend,
+      deps: {
+        ...makeDeps(),
+        spawnSyncImpl: (cmd) =>
+          cmd === "where.exe"
+            ? { status: 0, stdout: `${FAKE_EXE}\r\n` }
+            : { status: 0, stdout: `${version}\n`, stderr: "" },
+      },
+    });
+  }
+
+  function businessExec(svc, overrides = {}) {
+    return svc.executeTextStream({
+      ticket: "t_exec",
+      connectionId: "conn-1",
+      model: "model-x",
+      prompt: "创建今日待办",
+      nativeBusinessMcp: BUSINESS_MCP,
+      businessTurn: BUSINESS_TURN,
+      ...overrides,
+    });
+  }
+
   it("probes a drifted Codex version and refuses business streaming when the probe fails", async () => {
     // An unseeded Codex build triggers the one-time capability probe inside
     // an isolated probe dir; if the probe fails (here, no mock response),
@@ -593,6 +640,302 @@ describe("executeTextStream", () => {
       },
     });
     fs.rmSync(localAppData, { recursive: true, force: true });
+  });
+
+  it("runs Claude through the strict single-turn business MCP invocation and forwards native tool events", async () => {
+    const svc = businessService({
+      backendKind: "CLAUDE_RUNTIME",
+      provider: "ANTHROPIC",
+      displayName: "Claude",
+      version: "claude 2.1.203",
+    });
+    let configRaw = "";
+    runnerScript = [
+      {
+        match: (h, inv) => h.includes("--strict-mcp-config") && inv.args.includes("--mcp-config"),
+        respond: (inv) => {
+          const configPath = inv.args[inv.args.indexOf("--mcp-config") + 1];
+          configRaw = fs.readFileSync(configPath, "utf8");
+          inv.onStdout(
+            Buffer.from(
+              line({
+                type: "assistant",
+                message: {
+                  id: "msg-1",
+                  content: [
+                    {
+                      type: "tool_use",
+                      id: "toolu-load",
+                      name: "mcp__vocatrya_business__load_tool_group",
+                      input: { group: "tasks" },
+                    },
+                  ],
+                },
+              }) +
+                line({
+                  type: "user",
+                  message: {
+                    content: [
+                      {
+                        type: "tool_result",
+                        tool_use_id: "toolu-load",
+                        content: [{ type: "text", text: '{"status":"ok"}' }],
+                      },
+                    ],
+                  },
+                }) +
+                line({
+                  type: "assistant",
+                  message: {
+                    id: "msg-2",
+                    content: [
+                      {
+                        type: "tool_use",
+                        id: "toolu-task",
+                        name: "mcp__vocatrya_business__task_write",
+                        input: { action: "create", title: "听完 4 个 AI 产品录音" },
+                      },
+                    ],
+                  },
+                }) +
+                line({
+                  type: "user",
+                  message: {
+                    content: [
+                      {
+                        type: "tool_result",
+                        tool_use_id: "toolu-task",
+                        content: [{ type: "text", text: '{"status":"approval_required","proposalId":"prop-1"}' }],
+                      },
+                    ],
+                  },
+                }) +
+                line({
+                  type: "stream_event",
+                  event: { type: "content_block_delta", delta: { type: "text_delta", text: "已生成待确认方案。" } },
+                }) +
+                line({ type: "result", subtype: "success", is_error: false, result: "已生成待确认方案。" }),
+            ),
+          );
+          return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+        },
+      },
+    ];
+    const seen = [];
+    const result = await businessExec(svc, {
+      model: "sonnet",
+      onEvent: (event) => seen.push(event),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.text).toBe("已生成待确认方案。");
+    const inv = invocations.find((i) => i.args.includes("--strict-mcp-config"));
+    expect(inv.args[inv.args.indexOf("--tools") + 1]).toBe("");
+    expect(inv.args[inv.args.indexOf("--allowedTools") + 1]).toBe("mcp__vocatrya_business__*");
+    expect(inv.env.VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN).toBe(BUSINESS_MCP.token);
+    expect(inv.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(configRaw).not.toContain(BUSINESS_MCP.token);
+    expect(JSON.parse(configRaw)).toEqual({
+      mcpServers: {
+        vocatrya_business: {
+          type: "http",
+          url: BUSINESS_MCP.url,
+          headers: {
+            Authorization: "Bearer ${VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN}",
+          },
+        },
+      },
+    });
+    const native = seen.filter((event) => event.type === "native-event");
+    expect(native.map((event) => [event.kind, event.payload.tool, event.payload.status])).toEqual([
+      ["tool_call", "load_tool_group", "running"],
+      ["tool_result", "load_tool_group", "completed"],
+      ["tool_call", "task_write", "running"],
+      ["tool_result", "task_write", "completed"],
+    ]);
+    expect(native[0]).toMatchObject({
+      conversationId: BUSINESS_TURN.conversationId,
+      nativeSessionId: BUSINESS_TURN.sessionId,
+      nativeTurnId: BUSINESS_TURN.turnKey,
+    });
+  });
+
+  it("runs OpenCode with a turn-local lockdown config and parses same-turn tool events", async () => {
+    const svc = businessService({
+      backendKind: "OPENCODE_RUNTIME",
+      provider: "OPENCODE_GO",
+      displayName: "OpenCode Go",
+      version: "opencode 1.19.6",
+    });
+    let configRaw = "";
+    runnerScript = [
+      {
+        match: (h) => h.startsWith("run "),
+        respond: (inv) => {
+          configRaw = fs.readFileSync(
+            path.join(inv.env.OPENCODE_CONFIG_DIR, "opencode.json"),
+            "utf8",
+          );
+          inv.onStdout(
+            Buffer.from(
+              line({ type: "step_start", part: { id: "step-1" } }) +
+                line({
+                  type: "tool_use",
+                  part: {
+                    callID: "call-task",
+                    tool: "vocatrya_business_task_write",
+                    state: {
+                      status: "completed",
+                      input: { action: "create", title: "听完 4 个 AI 产品录音" },
+                      output: '{"status":"approval_required","proposalId":"prop-1"}',
+                    },
+                  },
+                }) +
+                line({ type: "text", part: { id: "text-1", type: "text", text: "已生成待确认方案。" } }) +
+                line({ type: "step_finish", part: { id: "step-1" } }),
+            ),
+          );
+          return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+        },
+      },
+    ];
+    const seen = [];
+    const result = await businessExec(svc, {
+      model: "opencode-go/kimi-k2.5",
+      onEvent: (event) => seen.push(event),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.text).toBe("已生成待确认方案。");
+    const inv = invocations.find((i) => i.args[0] === "run");
+    expect(inv.args).toContain("--pure");
+    expect(inv.args).not.toContain("--auto");
+    expect(inv.env.VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN).toBe(BUSINESS_MCP.token);
+    expect(inv.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+    expect(inv.env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe("1");
+    expect(configRaw).not.toContain(BUSINESS_MCP.token);
+    const config = JSON.parse(configRaw);
+    expect(config.mcp.servers.vocatrya_business).toMatchObject({
+      type: "remote",
+      url: BUSINESS_MCP.url,
+      oauth: false,
+    });
+    expect(config.mcp.servers.vocatrya_business.codemode).toBeUndefined();
+    expect(config.mcp.servers.vocatrya_business.pool).toBeUndefined();
+    expect(config.mcp.servers.vocatrya_business.timeout).toBeUndefined();
+    expect(config.permission).toEqual({
+      "*": "deny",
+      vocatrya_business_today_plan: "allow",
+      vocatrya_business_load_tool_group: "allow",
+      vocatrya_business_task_write: "allow",
+    });
+    expect(config.permissions).toBeUndefined();
+    expect(seen.filter((event) => event.type === "native-event").map((event) => event.payload.tool)).toEqual([
+      "task_write",
+      "task_write",
+    ]);
+  });
+
+  it("fails fast for unsupported adapters, old CLI versions, malformed turn context, and explicit vendor tool/bridge errors", async () => {
+    const malformed = await streamExec({
+      nativeBusinessMcp: BUSINESS_MCP,
+      businessTurn: { ...BUSINESS_TURN, sessionId: "bad session" },
+    });
+    expect(malformed).toEqual({ ok: false, code: "PERMISSION_BOUNDARY_NOT_READY" });
+
+    const turnWithoutBridge = await streamExec({ businessTurn: BUSINESS_TURN });
+    expect(turnWithoutBridge).toEqual({ ok: false, code: "PERMISSION_BOUNDARY_NOT_READY" });
+
+    backend.resolveTicket.mockResolvedValue(resolveOk());
+    const unsupported = await streamExec({
+      nativeBusinessMcp: BUSINESS_MCP,
+      businessTurn: BUSINESS_TURN,
+    });
+    expect(unsupported).toEqual({ ok: false, code: "PERMISSION_BOUNDARY_NOT_READY" });
+
+    const oldOpencode = businessService({
+      backendKind: "OPENCODE_RUNTIME",
+      provider: "OPENCODE_GO",
+      displayName: "OpenCode Go",
+      version: "opencode 1.19.5",
+    });
+    const oldResult = await businessExec(oldOpencode, { model: "opencode-go/kimi-k2.5" });
+    expect(oldResult).toEqual({ ok: false, code: "RUNTIME_UPDATE_REQUIRED" });
+
+    const toolless = businessService({
+      backendKind: "OPENCODE_RUNTIME",
+      provider: "OPENCODE_GO",
+      displayName: "OpenCode Go",
+      version: "opencode 1.19.6",
+    });
+    runnerScript = [
+      {
+        match: (h) => h.startsWith("run "),
+        respond: respond({ exitCode: 1, stderr: "The selected model does not support tools" }),
+      },
+    ];
+    const unsupportedModel = await businessExec(toolless, { model: "opencode-go/kimi-k2.5" });
+    expect(unsupportedModel).toMatchObject({ ok: false, code: "TOOLS_NOT_SUPPORTED" });
+
+    const bridgeDown = businessService({
+      backendKind: "OPENCODE_RUNTIME",
+      provider: "OPENCODE_GO",
+      displayName: "OpenCode Go",
+      version: "opencode 1.19.6",
+    });
+    runnerScript = [
+      {
+        match: (h) => h.startsWith("run "),
+        respond: respond({ exitCode: 1, stderr: "MCP server vocatrya_business handshake failed: 401 Unauthorized" }),
+      },
+    ];
+    const handshake = await businessExec(bridgeDown, { model: "opencode-go/kimi-k2.5" });
+    expect(handshake).toMatchObject({ ok: false, code: "TOOL_BRIDGE_UNAVAILABLE" });
+  });
+
+  it("reports native business MCP readiness through runtimeState", () => {
+    const opencodeSvc = businessService({
+      backendKind: "OPENCODE_RUNTIME",
+      provider: "OPENCODE_GO",
+      displayName: "OpenCode Go",
+      version: "opencode 1.19.6",
+    });
+    expect(
+      opencodeSvc.runtimeState({
+        backendKind: "OPENCODE_RUNTIME",
+        accountProvider: "OPENCODE_GO",
+      }),
+    ).toMatchObject({
+      ok: true,
+      runtimeVersion: "1.19.6",
+      runtimeReady: true,
+      nativeBusinessMcp: {
+        supported: true,
+        minVersion: "1.19.6",
+      },
+    });
+    const devinSvc = businessService({
+      backendKind: "DEVIN_RUNTIME",
+      provider: "DEVIN",
+      displayName: "Devin",
+      version: "devin 3000.15.14",
+    });
+    expect(
+      devinSvc.runtimeState({
+        backendKind: "DEVIN_RUNTIME",
+        accountProvider: "DEVIN",
+      }),
+    ).toMatchObject({
+      ok: true,
+      runtimeVersion: "3000.15.14",
+      runtimeReady: true,
+      nativeBusinessMcp: {
+        supported: true,
+        minVersion: "3000.15.14",
+      },
+    });
+    expect(
+      service.runtimeState({ backendKind: "CODEX_RUNTIME", accountProvider: "OPENAI" })
+        .nativeBusinessMcp.supported,
+    ).toBe(false);
   });
 
   it("aborts on signal — terminal ABORTED, no late deltas delivered", async () => {

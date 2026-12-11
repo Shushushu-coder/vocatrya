@@ -43,8 +43,35 @@ const INTERNAL_TOKEN_ENV = "VOCATRYA_DESKTOP_INTERNAL_TOKEN";
 const STREAM_PATH = "/internal/ai-connections/execute-stream";
 const RUNTIME_STATE_PATH = "/internal/ai-connections/runtime-state";
 
+export type AIStreamNativeEvent = {
+  type: "native-event";
+  version: number;
+  kind: string;
+  conversationId: string;
+  nativeSessionId: string;
+  nativeTurnId: string | null;
+  itemId: string;
+  occurredAt?: string;
+  payload: unknown;
+};
+
+export type NativeBusinessMcpWireDescriptor = {
+  url: string;
+  bearerTokenEnvVar: string;
+  token: string;
+  allowedTools: readonly string[];
+  unlockableTools: readonly string[];
+};
+
+export type BusinessTurnWireContext = {
+  conversationId: string;
+  turnKey: string;
+  sessionId: string;
+};
+
 export type AIStreamEvent =
   | { type: "text-delta"; delta: string }
+  | AIStreamNativeEvent
   | {
       type: "completed";
       text?: string;
@@ -68,6 +95,9 @@ export interface StreamExecutionInput extends Pick<ManagedDispatchInput, "manage
   connectionId: string;
   model: string;
   prompt: string;
+  /** Exact single-turn ACCOUNT_BUSINESS_MCP wire pair. Both fields travel together or not at all. */
+  nativeBusinessMcp?: NativeBusinessMcpWireDescriptor;
+  businessTurn?: BusinessTurnWireContext;
   /** Optional multimodal attachments (image / audio / video) for the turn. */
   attachments?: AIMediaAttachment[];
   timeoutMs?: number;
@@ -103,6 +133,14 @@ const DESKTOP_CODE_MAP: Record<string, AIBusinessErrorCode> = {
   MODEL_UNAVAILABLE: AI_BUSINESS_ERROR_CODES.MODEL_UNAVAILABLE,
   PERMISSION_BOUNDARY_NOT_READY:
     AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+  RUNTIME_UPDATE_REQUIRED: AI_BUSINESS_ERROR_CODES.RUNTIME_UPDATE_REQUIRED,
+  TOOL_BRIDGE_UNAVAILABLE: AI_BUSINESS_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+  TOOLS_NOT_SUPPORTED: AI_BUSINESS_ERROR_CODES.TOOLS_NOT_SUPPORTED,
+  ACP_MCP_HTTP_UNSUPPORTED: AI_BUSINESS_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+  CLI_BUSINESS_UNEXPECTED_TOOL:
+    AI_BUSINESS_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+  CLI_BUSINESS_PROTOCOL_VIOLATION:
+    AI_BUSINESS_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
   AI_EXECUTION_TIMEOUT: AI_BUSINESS_ERROR_CODES.AI_EXECUTION_TIMEOUT,
   AI_REQUEST_TOO_LARGE: AI_BUSINESS_ERROR_CODES.AI_REQUEST_TOO_LARGE,
   BACKEND_UNAVAILABLE: AI_BUSINESS_ERROR_CODES.BACKEND_UNAVAILABLE,
@@ -289,6 +327,21 @@ export async function* executeAIConnectionTextStream(
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   const hasAttachments = Boolean(input.attachments?.length);
+  const hasBusinessBridge = input.nativeBusinessMcp !== undefined || input.businessTurn !== undefined;
+  if (
+    (input.nativeBusinessMcp === undefined) !== (input.businessTurn === undefined)
+  ) {
+    fail(
+      AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+      "The single-turn business bridge descriptor is incomplete",
+    );
+  }
+  const mapExecutionError = (code: string | undefined): AIBusinessErrorCode => {
+    const mapped = mapStreamErrorCode(code);
+    return hasBusinessBridge && mapped === AI_BUSINESS_ERROR_CODES.AI_EXECUTION_FAILED
+      ? AI_BUSINESS_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE
+      : mapped;
+  };
   let response: Response;
   try {
     response = await fetchImpl(`${base}${STREAM_PATH}`, {
@@ -303,7 +356,13 @@ export async function* executeAIConnectionTextStream(
         connectionId,
         model,
         prompt,
-        permissionScope: "TEXT_ONLY",
+        permissionScope: hasBusinessBridge ? "ACCOUNT_BUSINESS_MCP" : "TEXT_ONLY",
+        ...(hasBusinessBridge
+          ? {
+              nativeBusinessMcp: input.nativeBusinessMcp,
+              businessTurn: input.businessTurn,
+            }
+          : {}),
         timeoutMs,
         ...(hasAttachments ? { attachments: input.attachments } : {}),
       }),
@@ -338,7 +397,7 @@ export async function* executeAIConnectionTextStream(
       /* not JSON */
     }
     fail(
-      mapStreamErrorCode(code ?? (response.status === 403 ? "PERMISSION_BOUNDARY_NOT_READY" : undefined)),
+      mapExecutionError(code ?? (response.status === 403 ? "PERMISSION_BOUNDARY_NOT_READY" : undefined)),
       `Streaming request denied (${response.status})`,
     );
   }
@@ -368,13 +427,13 @@ export async function* executeAIConnectionTextStream(
           event = JSON.parse(line) as AIStreamEvent;
         } catch {
           fail(
-            AI_BUSINESS_ERROR_CODES.AI_EXECUTION_FAILED,
+            mapExecutionError(AI_BUSINESS_ERROR_CODES.AI_EXECUTION_FAILED),
             "Malformed stream event from desktop",
           );
         }
         if (event.type === "error") {
           fail(
-            mapStreamErrorCode(event.code),
+            mapExecutionError(event.code),
             `Streaming execution failed (${event.code})`,
           );
         }
@@ -385,7 +444,7 @@ export async function* executeAIConnectionTextStream(
     }
     if (!sawTerminal) {
       fail(
-        AI_BUSINESS_ERROR_CODES.AI_EXECUTION_FAILED,
+        mapExecutionError(AI_BUSINESS_ERROR_CODES.AI_EXECUTION_FAILED),
         "Streaming execution ended without a terminal event",
       );
     }
@@ -407,6 +466,7 @@ export interface AccountRuntimeState {
   runtimeVersion: string | null;
   runtimeReady: boolean;
   nativeSession?: { version: string; minVersion?: string; verifiedVersions?: string[]; runtimeVersion?: string | null; runtimePath?: string | null; models: string[]; configHash: string; webSearch?: boolean; ready: boolean } | null;
+  nativeBusinessMcp?: { supported: boolean; minVersion?: string | null } | null;
 }
 
 export async function fetchAccountRuntimeState(
@@ -441,6 +501,7 @@ export async function fetchAccountRuntimeState(
     runtimeVersion?: string | null;
     runtimeReady?: boolean;
     nativeSession?: AccountRuntimeState["nativeSession"];
+    nativeBusinessMcp?: AccountRuntimeState["nativeBusinessMcp"];
     code?: string;
   };
   if (body.ok !== true) {
@@ -454,7 +515,22 @@ export async function fetchAccountRuntimeState(
     runtimeVersion: body.runtimeVersion ?? null,
     runtimeReady: body.runtimeReady === true,
     nativeSession: body.nativeSession,
+    nativeBusinessMcp: body.nativeBusinessMcp ?? null,
   };
+}
+
+function runtimeVersionTripleAtLeast(actual: string | null, minimum: string): boolean {
+  const parse = (value: string | null) => {
+    const match = typeof value === "string" ? value.match(/(\d+)\.(\d+)\.(\d+)/) : null;
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const a = parse(actual);
+  const b = parse(minimum);
+  if (!a || !b) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index];
+  }
+  return true;
 }
 
 /**
@@ -473,6 +549,8 @@ export async function checkStreamingTurnReadiness(input: {
   deps?: StreamExecutionDeps;
   /** Optional pre-fetched Managed catalog for same-turn multi-step deduplication. */
   managedCatalog?: ManagedCatalogSnapshot;
+  /** Foreground ACCOUNT_BUSINESS_MCP turn: gate the controlled business bridge, not legacy text streaming verification. */
+  requireBusinessMcp?: boolean;
 }): Promise<void> {
   const { connection, model } = input;
   if (connection.archivedAt !== null) {
@@ -520,6 +598,19 @@ export async function checkStreamingTurnReadiness(input: {
     const entry = catalog.models.find(entry => entry.modelKey === model);
     if (!entry?.available) fail(AI_BUSINESS_ERROR_CODES.MODEL_DISABLED, "Managed model unavailable");
     if (!entry.capabilities.streaming) fail(AI_BUSINESS_ERROR_CODES.CAPABILITY_UNSUPPORTED, "Managed streaming unavailable");
+    if (!entry.capabilities.tools) {
+      const connectionId = (connection as { id?: unknown }).id;
+      throw new AIBusinessError(
+        AI_BUSINESS_ERROR_CODES.TOOLS_NOT_SUPPORTED,
+        `Managed connection VOCATRYA / model ${model} does not support tools`,
+        undefined,
+        {
+          connectionProvider: "VOCATRYA",
+          ...(typeof connectionId === "string" && connectionId ? { connectionId } : {}),
+          model,
+        },
+      );
+    }
     // Parity with the assignment write gate: a streaming turn also runs the
     // structured decision step — refuse before opening the stream, not
     // mid-turn at the /v1/structured admission.
@@ -561,8 +652,33 @@ export async function checkStreamingTurnReadiness(input: {
   if (!capabilities?.implemented || !capabilities.execution?.localOneShot) {
     fail(
       AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
-      "The runtime does not expose the TEXT_ONLY execution boundary",
+      "The runtime does not expose the controlled execution boundary",
     );
+  }
+  if (input.requireBusinessMcp) {
+    const bridge = state.nativeBusinessMcp;
+    if (!state.runtimeReady) {
+      fail(
+        AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+        "The account CLI runtime is not ready for a controlled business turn",
+      );
+    }
+    if (bridge?.supported !== true) {
+      fail(
+        AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+        "The account CLI is not verified for the controlled vocatrya_business tool boundary",
+      );
+    }
+    if (
+      typeof bridge.minVersion === "string" &&
+      !runtimeVersionTripleAtLeast(state.runtimeVersion, bridge.minVersion)
+    ) {
+      fail(
+        AI_BUSINESS_ERROR_CODES.RUNTIME_UPDATE_REQUIRED,
+        `The account CLI version ${state.runtimeVersion ?? "unknown"} is below the business bridge minimum ${bridge.minVersion}`,
+      );
+    }
+    return;
   }
   if (capabilities.execution.streaming !== true) {
     fail(

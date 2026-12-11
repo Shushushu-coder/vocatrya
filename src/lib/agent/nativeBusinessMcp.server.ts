@@ -116,6 +116,7 @@ import {
   validateLocalProposalInput,
 } from "@/lib/agent/localProposalWrite";
 import type { ConversationRequest } from "./conversationRequest";
+import type { TodayPlanWriteResult } from "@/lib/todayPlan/types";
 import {
   getApplicationProfileForAgent,
   getJobSearchMetricsForAgent,
@@ -161,6 +162,7 @@ import {
   normalizeToolGroupIds,
   requestedToolGroups,
   TOOL_GROUP_TOOL_SUMMARIES,
+  toolGroupForToolName,
   toolNamesForToolGroup,
   type ToolGroupId,
 } from "@/lib/agent/toolGroups";
@@ -361,6 +363,7 @@ export interface NativeBusinessTicketRecord {
   longTermMemoryEnabled: boolean;
   /** Proposal IDs genuinely created by THIS turn's MCP calls — prevents spoofed approval cards. */
   mintedProposalIds: Set<string>;
+  todayPlanReceipts: Map<string, Extract<TodayPlanWriteResult, { status: "ok" }>>;
   /** Same-turn read_webpage/get_job evidence visible only to this ticket. */
   writeGrounding?: WriteGroundingRuntimeState;
   expiresAt: number;
@@ -489,6 +492,7 @@ export function mintNativeBusinessTicket(input: {
     pastConversationsSearchEnabled: input.pastConversationsSearchEnabled !== false,
     longTermMemoryEnabled: input.longTermMemoryEnabled !== false,
     mintedProposalIds: new Set<string>(),
+    todayPlanReceipts: new Map(),
     writeGrounding: createWriteGroundingState(),
     expiresAt: now + NATIVE_BUSINESS_TICKET_TTL_MS,
   };
@@ -664,7 +668,7 @@ export function annotationsForNativeBusinessTool(name: string): NativeBusinessTo
   };
 }
 
-/** tools/list projection — description, Zod input schema, and MCP annotations for one allowlisted tool. */
+/** tools/list projection — description, Zod input schema, and MCP annotations for one ceiling-pre-registered tool. */
 export function findNativeBusinessTool(
   record: NativeBusinessTicketRecord,
   name: string,
@@ -673,7 +677,7 @@ export function findNativeBusinessTool(
   inputSchema: ZodTypeAny | undefined;
   annotations: NativeBusinessToolAnnotations;
 } | null {
-  if (!record.allowedTools.includes(name) || !NATIVE_BUSINESS_TOOLS.has(name)) return null;
+  if (!record.unlockableTools.includes(name) || !NATIVE_BUSINESS_TOOLS.has(name)) return null;
   const annotations = annotationsForNativeBusinessTool(name);
 
   if (NATIVE_BUSINESS_READ_TOOLS.has(name)) {
@@ -1205,6 +1209,18 @@ export async function executeNativeBusinessToolCall(input: {
   if (!owned) return { ok: false, error: "ticket context revoked" };
   const conversationContext = parseConversationContext(owned.context);
   if (!record.allowedTools.includes(name) || !NATIVE_BUSINESS_TOOLS.has(name)) {
+    // Ceiling-registered but still locked: the model can see this schema via
+    // tools/list, so the error must tell it the exact recovery path instead of
+    // a dead-end refusal. Foreign tools keep the opaque fail-closed message.
+    if (NATIVE_BUSINESS_TOOLS.has(name) && record.unlockableTools.includes(name)) {
+      const group = toolGroupForToolName(name);
+      return {
+        ok: false,
+        error: group
+          ? `tool "${name}" is locked for this turn; call load_tool_group with group "${group}" to unlock it first`
+          : `tool "${name}" is locked for this turn and is not part of any unlockable group`,
+      };
+    }
     return { ok: false, error: "tool not allowed for this turn" };
   }
 
@@ -1633,6 +1649,7 @@ export async function executeNativeBusinessToolCall(input: {
         operationKey: `native-mcp:${record.requestId}:${randomUUID()}`,
         db,
       });
+      if (result.status === "ok") record.todayPlanReceipts.set(result.operationId, result);
       return okJson(result);
     } catch (error) {
       log.error("[native-mcp] today_plan direct write failed", nativeMcpLogFields(record, name, error));

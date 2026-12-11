@@ -37,6 +37,7 @@ const { serializeInlineSchema } = require("./structured-schema");
 const { createAnthropicStreamParser } = require("./streaming");
 const { createAcpTurnStreamParser } = require("./acp-turn");
 const { writePromptFile } = require("./prompt-input");
+const { writeGitDiscoveryBoundary } = require("./git-boundary");
 
 // The version Vocatrya reports about itself to ACP peers (clientInfo) — see
 // streaming.js for why the bundled package.json is the only source here.
@@ -99,6 +100,21 @@ const GROK_MANAGED_CONFIG_TOML = [
   "hooks = false",
   "skills = false",
   "sessions = false",
+  "",
+  // Hard execution denies — independent of whether a tool remains visible
+  // to the model. MCP is deliberately absent: MCPTool is the only surface
+  // that may reach the ACP permission callback for the per-turn business
+  // bridge. Bare prefixes are documented Grok permission rules and deny
+  // wins over every mode/allow rule.
+  "[permission]",
+  "deny = [",
+  '  "Bash",',
+  '  "Read",',
+  '  "Write",',
+  '  "Edit",',
+  '  "Grep",',
+  '  "WebFetch",',
+  "]",
   "",
 ].join("\n");
 
@@ -597,6 +613,7 @@ function buildGrokPrintInvocation({
   prompt,
 }) {
   writeManagedGrokConfig(profileDir);
+  writeGitDiscoveryBoundary(workingDirectory);
   const args = [
     ...buildRuntimeInvocationArgs({
       definition: grokDefinition(),
@@ -665,9 +682,35 @@ function buildGrokAcpInvocation({
   model,
   prompt,
   attachments,
+  nativeBusinessMcp,
+  businessTurn,
 }) {
   writeManagedGrokConfig(profileDir);
-  const commandArgs = ["agent", "--no-leader"];
+  writeGitDiscoveryBoundary(workingDirectory);
+  // grok 1.0.106 proof chain (read-only help + bundled user-guide static
+  // inspection): tool filters are root PagerArgs and must precede the
+  // `agent` subcommand; `grok --tools ... agent --no-leader stdio --help`
+  // parses successfully, while the same flags after `agent` are rejected.
+  // The native MCP surface is exactly search_tool/use_tool. The allowlist
+  // therefore removes shell/file/web/subagent built-ins while preserving
+  // MCP discovery and invocation; the denylist and config permission rules
+  // are independent belts in case a future build mishandles the allowlist.
+  // Never pass --always-approve and never set _meta.yoloMode: default ask
+  // mode is what surfaces MCP execution to session/request_permission.
+  const commandArgs = [
+    "--tools",
+    "search_tool,use_tool",
+    "--disallowed-tools",
+    "run_terminal_cmd,read_file,write,search_replace,grep,list_dir,web_fetch,web_search,task",
+    "--sandbox",
+    "strict",
+    "--no-auto-update",
+    "--no-memory",
+    "--no-subagents",
+    "--disable-web-search",
+    "agent",
+    "--no-leader",
+  ];
   if (typeof model === "string" && model.length > 0) {
     commandArgs.push("-m", model);
   }
@@ -683,6 +726,8 @@ function buildGrokAcpInvocation({
       model,
       workingDirectory,
       attachments,
+      nativeBusinessMcp,
+      businessTurn,
       authMethodId: GROK_CACHED_TOKEN_METHOD,
     }),
   };
@@ -846,23 +891,34 @@ const grokAdapter = {
   // `streaming-messages-json` + `--include-partial-messages`; switches to
   // ACP when multimodal attachments are present.
   buildStreamingInvocation(args) {
-    if (Array.isArray(args?.attachments) && args.attachments.length > 0) {
+    if (
+      args?.nativeBusinessMcp ||
+      (Array.isArray(args?.attachments) && args.attachments.length > 0)
+    ) {
       return buildGrokAcpInvocation(args);
     }
     return buildGrokStreamingInvocation(args);
   },
   createStreamParser(ctx) {
-    if (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0) {
+    if (
+      ctx?.nativeBusinessMcp ||
+      (Array.isArray(ctx?.attachments) && ctx.attachments.length > 0)
+    ) {
       return createAcpTurnStreamParser({
         prompt: ctx.prompt,
         model: ctx.model,
         workingDirectory: ctx.workingDirectory,
         attachments: ctx.attachments,
+        nativeBusinessMcp: ctx.nativeBusinessMcp,
+        businessTurn: ctx.businessTurn,
         authMethodId: GROK_CACHED_TOKEN_METHOD,
       });
     }
     return createAnthropicStreamParser();
   },
+  // CLI help documents the flags. Business turns stay blocked until a
+  // specific Windows build demonstrates enforcement of those restrictions.
+  supportsNativeBusinessMcp: false,
   streamMechanism:
     "grok --prompt-file --output-format streaming-messages-json --include-partial-messages",
 

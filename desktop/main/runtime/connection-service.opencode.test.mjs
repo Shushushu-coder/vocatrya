@@ -164,6 +164,8 @@ function assertManagedEnv(inv, expectedProfileDir) {
   expect(inv.env.XDG_CONFIG_HOME).toBe(`${expectedProfileDir}\\config`);
   expect(inv.env.XDG_CACHE_HOME).toBe(`${expectedProfileDir}\\cache`);
   expect(inv.env.XDG_STATE_HOME).toBe(`${expectedProfileDir}\\state`);
+  expect(inv.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+  expect(inv.env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe("1");
   for (const key of [
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",

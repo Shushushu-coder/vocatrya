@@ -26,10 +26,12 @@ import { log } from "@/lib/telemetry";
  * conversation itself instead of the legacy provider — without those
  * tools knowing anything about account runtimes.
  *
- * The runtime contract is text-only: prompts are flattened into a single
+ * Account prompts are flattened into a single
  * labeled transcript string, and the managed invocation's stdout is
  * adapted into AI SDK v3 stream parts (real deltas via execute-stream,
- * never a buffered fake stream).
+ * never a buffered fake stream). Foreground business tools no longer use
+ * this adapter: account CLI tool access belongs to the single-turn
+ * vocatrya_business MCP channel.
  */
 
 const EMPTY_USAGE: LanguageModelV3Usage = {

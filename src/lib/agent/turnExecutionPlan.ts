@@ -86,13 +86,16 @@ export function resolveTurnExecutionPlan(
     longTermMemoryEnabled: memoryFlags.longTermMemoryEnabled,
     unlockedToolGroups,
   } as const;
+  const nativeBusinessSurface =
+    input.executionPath === "NATIVE_CODEX_V1" ||
+    input.executionPath === "ACCOUNT_BUSINESS_MCP_V1";
   const allowedToolNames = Object.freeze(
-    input.executionPath === "NATIVE_CODEX_V1"
+    nativeBusinessSurface
       ? nativeBusinessAllowedTools(effectiveInput)
       : visibleAgentToolNames(effectiveInput),
   );
   const unlockableToolNames = Object.freeze(
-    input.executionPath === "NATIVE_CODEX_V1"
+    nativeBusinessSurface
       ? nativeBusinessToolCeiling(effectiveInput)
       : effectiveAgentToolNames(effectiveInput),
   );

@@ -59,19 +59,45 @@ function sanitizeToolNameList(value, max) {
 function sanitizeBusinessMcpDescriptor(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const keys = Object.keys(value);
-  const required = ["url", "bearerTokenEnvVar", "token", "allowedTools", "unlockableTools"];
-  if (keys.length !== required.length || !required.every((key) => keys.includes(key))) return null;
+  const wireKeys = ["url", "bearerTokenEnvVar", "token", "allowedTools", "unlockableTools"];
+  const normalizedKeys = ["url", "envVar", "token", "allowedTools", "ceilingTools"];
+  const isWire = keys.length === wireKeys.length && wireKeys.every((key) => keys.includes(key));
+  const isNormalized = keys.length === normalizedKeys.length && normalizedKeys.every((key) => keys.includes(key));
+  if (!isWire && !isNormalized) return null;
   const url = typeof value.url === "string" && value.url.length <= 2048 ? value.url : null;
   const token = typeof value.token === "string" && value.token.length <= 512 ? value.token : null;
   const allowedTools = sanitizeToolNameList(value.allowedTools, BUSINESS_MCP_MAX_TOOLS);
-  const unlockableTools = sanitizeToolNameList(value.unlockableTools, BUSINESS_MCP_MAX_TOOLS);
-  if (!url || value.bearerTokenEnvVar !== BUSINESS_MCP_TOKEN_ENV || !token || !allowedTools || !unlockableTools) return null;
+  const unlockableTools = sanitizeToolNameList(
+    isWire ? value.unlockableTools : value.ceilingTools,
+    BUSINESS_MCP_MAX_TOOLS,
+  );
+  const envVar = isWire ? value.bearerTokenEnvVar : value.envVar;
+  if (!url || envVar !== BUSINESS_MCP_TOKEN_ENV || !token || !allowedTools || !unlockableTools) return null;
   if (!allowedTools.every((name) => unlockableTools.includes(name))) return null;
   let parsed;
   try { parsed = new URL(url); } catch { return null; }
   if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname)) return null;
   if (parsed.username || parsed.password) return null;
   return { url, envVar: BUSINESS_MCP_TOKEN_ENV, token, allowedTools, ceilingTools: unlockableTools };
+}
+
+// Turn-correlation context carried beside the bridge descriptor. These are
+// Vocatrya-owned ids, not vendor session state: parsers stamp them onto
+// native-event frames so the backend can reject cross-turn or replayed tool
+// evidence before it reaches the UI.
+function sanitizeBusinessTurnContext(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  const required = ["conversationId", "turnKey", "sessionId"];
+  if (keys.length !== required.length || !required.every((key) => keys.includes(key))) return null;
+  const clean = {};
+  for (const key of required) {
+    const item = value[key];
+    if (typeof item !== "string" || item.length === 0 || item.length > 256) return null;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(item)) return null;
+    clean[key] = item;
+  }
+  return clean;
 }
 
 // Bounded JSON summary of tool-call arguments — never persisted raw,
@@ -208,4 +234,5 @@ module.exports = {
   boundedToolResultSummary,
   createBusinessToolTracker,
   sanitizeBusinessMcpDescriptor,
+  sanitizeBusinessTurnContext,
 };

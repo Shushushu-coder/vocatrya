@@ -4,7 +4,12 @@ import type { PrismaClient } from "@prisma/client";
 import prisma from "@/lib/db";
 import { AIBusinessError, classifyAIConnection } from "@/lib/ai/connections";
 import { mintConnectionTicket } from "@/lib/ai/connection-tickets";
-import { fetchAccountRuntimeState, type AccountRuntimeState } from "@/lib/ai/streaming-execution";
+import {
+  executeAIConnectionTextStream,
+  fetchAccountRuntimeState,
+  type AccountRuntimeState,
+  type StreamExecutionDeps,
+} from "@/lib/ai/streaming-execution";
 import type { ConversationRequest } from "./conversationRequest";
 import { parseConversationContext } from "./conversationContext";
 import { prepareWorkspaceTruthDelta } from "./nativeContextBuilder";
@@ -26,9 +31,14 @@ import {
 } from "./nativeBusinessMcp.server";
 import type { PermissionMode } from "./preferences";
 import type { ToolGroupId } from "./toolGroups";
+import type { AIMediaAttachment } from "@/lib/ai/media";
+import type { TodayPlanWriteResult } from "@/lib/todayPlan/types";
+
+type TodayPlanReceipt = Extract<TodayPlanWriteResult, { status: "ok" }>;
 
 export const NATIVE_PATH = "NATIVE_CODEX_V1";
 export const APP_PATH = "APP_ORCHESTRATED";
+export const ACCOUNT_BUSINESS_MCP_PATH = "ACCOUNT_BUSINESS_MCP_V1";
 export const LEGACY_NATIVE_ROLE_KEY = "legacy_single";
 
 const unavailable = (details?: NativeUnavailableDetails) => new AIBusinessError("NATIVE_SESSION_UNAVAILABLE", "Native session is not available for this connection, model or runtime version", undefined, details);
@@ -242,6 +252,7 @@ export type NativeSessionToolPayload = {
   approvalId?: string;
   taskId?: string;
   expiresAt?: string;
+  todayPlanReceipt?: TodayPlanReceipt;
 };
 export type NativeSessionNeutralEvent = {
   type: "native-event";
@@ -359,6 +370,7 @@ export function normalizeNativeToolEvent(
     allowedTools: readonly string[];
     /** Proposal IDs genuinely minted during this turn — prevents untrusted tool text from spoofing approval cards. */
     mintedProposalIds?: ReadonlySet<string>;
+    todayPlanReceipts?: Map<string, TodayPlanReceipt>;
   },
 ): NativeSessionNeutralEvent | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -389,6 +401,7 @@ export function normalizeNativeToolEvent(
   let approvalId: string | undefined;
   let taskId: string | undefined;
   let expiresAt: string | undefined;
+  let todayPlanReceipt: TodayPlanReceipt | undefined;
 
   if (
     event.kind === "tool_result" &&
@@ -398,6 +411,10 @@ export function normalizeNativeToolEvent(
   ) {
     try {
       const parsed = JSON.parse(resultSummary) as Record<string, unknown>;
+      if (tool === "today_plan" && typeof parsed?.operationId === "string") {
+        todayPlanReceipt = expected.todayPlanReceipts?.get(parsed.operationId);
+        if (todayPlanReceipt) expected.todayPlanReceipts?.delete(parsed.operationId);
+      }
       const candidateProposalId = boundedString(parsed?.proposalId, 128);
       const mintedOk =
         candidateProposalId !== null &&
@@ -438,8 +455,33 @@ export function normalizeNativeToolEvent(
       ...(approvalId ? { approvalId } : {}),
       ...(taskId ? { taskId } : {}),
       ...(expiresAt ? { expiresAt } : {}),
+      ...(todayPlanReceipt ? { todayPlanReceipt } : {}),
     },
   };
+}
+
+// A vendor may omit or truncate its tool output. The backend ticket still
+// owns the committed receipts and can publish any that lacked a matching frame.
+function* remainingTodayPlanReceipts(
+  receipts: Map<string, TodayPlanReceipt>,
+  conversationId: string,
+  nativeSessionId: string,
+  nativeTurnId: string | null,
+): Generator<NativeSessionNeutralEvent> {
+  for (const [operationId, todayPlanReceipt] of receipts) {
+    receipts.delete(operationId);
+    yield {
+      type: "native-event",
+      version: 1,
+      kind: "tool_result",
+      conversationId,
+      nativeSessionId,
+      nativeTurnId,
+      itemId: `today-plan-receipt-${operationId}`,
+      occurredAt: new Date().toISOString(),
+      payload: { tool: "today_plan", status: "completed", todayPlanReceipt },
+    };
+  }
 }
 
 export async function saveNativeBinding(
@@ -529,6 +571,35 @@ function loopbackOrigin(value: string | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+function nativeBusinessWireDescriptor(origin: string, ticket: {
+  token: string;
+  allowedTools: readonly string[];
+  unlockableTools: readonly string[];
+}) {
+  return {
+    url: `${origin}/api/internal/native-business-mcp`,
+    bearerTokenEnvVar: NATIVE_BUSINESS_MCP_TOKEN_ENV,
+    token: ticket.token,
+    allowedTools: [...ticket.allowedTools],
+    unlockableTools: [...ticket.unlockableTools],
+  };
+}
+
+function detailsWithConnectionDisplayName(details: unknown, displayName: string | undefined): unknown {
+  const safeDisplayName = typeof displayName === "string" ? displayName.trim().slice(0, 160) : "";
+  if (!safeDisplayName) return details;
+  if (details && typeof details === "object" && !Array.isArray(details)) {
+    const record = details as Record<string, unknown>;
+    return record.connectionDisplayName
+      ? details
+      : { ...record, connectionDisplayName: safeDisplayName };
+  }
+  return {
+    connectionDisplayName: safeDisplayName,
+    ...(details !== undefined ? { causeDetails: details } : {}),
+  };
 }
 
 export async function* executeNativeTurn(input: {
@@ -636,12 +707,7 @@ export async function* executeNativeTurn(input: {
         ...(input.images?.length ? { images: input.images } : {}),
         nativeSession: { conversationId: request.conversationId, requestId: request.requestId, turnKey: input.turnKey ?? request.requestId, executionPath: NATIVE_PATH, threadId: binding?.threadId ?? null,
           ...(binding ? { runtimeVersion: binding.runtimeVersion, runtimeProfileRef: binding.runtimeProfileRef, configHash: binding.configHash } : {}) },
-        nativeBusinessMcp: {
-          url: `${origin}/api/internal/native-business-mcp`,
-          bearerTokenEnvVar: NATIVE_BUSINESS_MCP_TOKEN_ENV,
-          token: businessTicket.token,
-          allowedTools: businessTicket.allowedTools,
-        } }),
+        nativeBusinessMcp: nativeBusinessWireDescriptor(origin, businessTicket) }),
     });
   } catch (error) {
     revokeNativeBusinessTicket(businessTicket.token);
@@ -698,19 +764,191 @@ export async function* executeNativeTurn(input: {
                 nativeSessionId: currentThreadId,
                 allowedTools: businessTicket.allowedTools,
                 mintedProposalIds: businessTicket.mintedProposalIds,
+                todayPlanReceipts: businessTicket.todayPlanReceipts,
               });
           if (!normalized) throw lost();
           yield normalized;
         } else if (event.type === "text-delta" && sawSession && typeof event.delta === "string") yield event;
-        else if (event.type === "completed" && sawSession && typeof event.text === "string") { yield event; return; }
+        else if (event.type === "completed" && sawSession && currentThreadId && typeof event.text === "string") {
+          yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, currentThreadId, null);
+          yield event;
+          return;
+        }
         else throw lost();
       }
     }
     if (signal.aborted) throw new DOMException("Stopped", "AbortError");
     throw lost();
+  } catch (error) {
+    if (!signal.aborted && sawSession && currentThreadId) {
+      yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, currentThreadId, null);
+    }
+    throw error;
   } finally {
     revokeNativeBusinessTicket(businessTicket.token);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+  }
+}
+
+type AccountBusinessTurnEvent =
+  | { type: "text-delta"; delta: string }
+  | { type: "completed"; text: string }
+  | NativeSessionNeutralEvent;
+
+function businessTurnSessionId(requestId: string, stepId?: string | null): string {
+  const basis = `turn-${stepId ?? requestId}`;
+  const cleaned = basis.replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 180);
+  return /^[A-Za-z0-9]/.test(cleaned) ? cleaned : `turn-${cleaned}`;
+}
+
+/**
+ * Executes one foreground turn through a non-Codex account CLI's single-turn
+ * controlled vocatrya_business MCP channel. Unlike Codex there is no durable
+ * vendor thread: the caller sends a complete serialized transcript prompt, and
+ * this function owns only the per-turn ticket lifecycle plus cross-turn event
+ * validation. The ticket is revoked on completion, error, cancellation, or
+ * early consumer close.
+ */
+export async function* executeAccountBusinessTurn(input: {
+  request: ConversationRequest;
+  connectionId: string;
+  provider: string;
+  connectionDisplayName?: string;
+  model: string;
+  prompt: string;
+  attachments?: AIMediaAttachment[];
+  signal: AbortSignal;
+  origin?: string;
+  allowedBusinessTools?: readonly string[];
+  unlockableBusinessTools?: readonly string[];
+  unlockedToolGroups?: readonly ToolGroupId[];
+  permissionMode?: PermissionMode;
+  agentRole?: string | null;
+  voca?: boolean;
+  turnKey?: string;
+  freshNativeFull?: boolean;
+  canonicalJobs?: boolean;
+  pageJobId?: string | null;
+  pageResumeId?: string | null;
+  taskExtraTools?: readonly string[] | null;
+  pastConversationsSearchEnabled?: boolean;
+  longTermMemoryEnabled?: boolean;
+  unified?: boolean;
+  stepId?: string | null;
+  forceTodayPlanSuggestOnly?: boolean;
+  deps?: StreamExecutionDeps;
+}): AsyncGenerator<AccountBusinessTurnEvent> {
+  const { request, connectionId, model, prompt, signal } = input;
+  const allowedTools = [...(input.allowedBusinessTools ?? [])].slice(0, NATIVE_BUSINESS_TOOLS_MAX);
+  const origin = loopbackOrigin(input.origin);
+  if (!origin || allowedTools.length === 0) {
+    throw new AIBusinessError(
+      "PERMISSION_BOUNDARY_NOT_READY",
+      "The single-turn business bridge surface is not ready",
+    );
+  }
+  const turnKey = input.turnKey ?? request.requestId;
+  const sessionId = businessTurnSessionId(request.requestId, input.stepId);
+  const businessTicket = mintNativeBusinessTicket({
+    userId: request.userId,
+    conversationId: request.conversationId,
+    requestId: request.requestId,
+    allowedTools,
+    unlockableTools: input.unlockableBusinessTools,
+    unlockedToolGroups: input.unlockedToolGroups,
+    permissionMode: input.permissionMode,
+    agentRole: input.agentRole,
+    voca: input.voca,
+    turnKey,
+    freshNativeFull: input.freshNativeFull,
+    canonicalJobs: input.canonicalJobs,
+    connectionId,
+    model,
+    provider: input.provider,
+    pageJobId: input.pageJobId,
+    pageResumeId: input.pageResumeId,
+    taskExtraTools: input.taskExtraTools,
+    pastConversationsSearchEnabled: input.pastConversationsSearchEnabled,
+    longTermMemoryEnabled: input.longTermMemoryEnabled,
+    stepId: input.stepId,
+    unified: input.unified,
+    forceTodayPlanSuggestOnly: input.forceTodayPlanSuggestOnly,
+  });
+  if (businessTicket.allowedTools.length === 0) {
+    revokeNativeBusinessTicket(businessTicket.token);
+    throw new AIBusinessError(
+      "PERMISSION_BOUNDARY_NOT_READY",
+      "The single-turn business bridge has no visible tools for this role surface",
+    );
+  }
+
+  try {
+    const events = executeAIConnectionTextStream({
+      userId: request.userId,
+      connectionId,
+      model,
+      prompt,
+      nativeBusinessMcp: nativeBusinessWireDescriptor(origin, businessTicket),
+      businessTurn: {
+        conversationId: request.conversationId,
+        turnKey,
+        sessionId,
+      },
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      signal,
+    }, input.deps);
+
+    for await (const event of events) {
+      if (event.type === "text-delta") {
+        yield event;
+        continue;
+      }
+      if (event.type === "completed") {
+        yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, sessionId, turnKey);
+        yield { type: "completed", text: event.text ?? "" };
+        continue;
+      }
+      if (event.type !== "native-event") continue;
+      if (
+        event.conversationId !== request.conversationId ||
+        event.nativeSessionId !== sessionId ||
+        event.nativeTurnId !== turnKey
+      ) {
+        throw new AIBusinessError(
+          "TOOL_BRIDGE_UNAVAILABLE",
+          "The business bridge emitted cross-turn or mismatched tool evidence",
+        );
+      }
+      const normalized = normalizeNativeToolEvent(event, {
+        conversationId: request.conversationId,
+        nativeSessionId: sessionId,
+        allowedTools: businessTicket.allowedTools,
+        mintedProposalIds: businessTicket.mintedProposalIds,
+        todayPlanReceipts: businessTicket.todayPlanReceipts,
+      });
+      if (!normalized) {
+        throw new AIBusinessError(
+          "TOOL_BRIDGE_UNAVAILABLE",
+          "The business bridge emitted invalid tool evidence",
+        );
+      }
+      yield normalized;
+    }
+  } catch (error) {
+    if (!signal.aborted) {
+      yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, sessionId, turnKey);
+    }
+    if (error instanceof AIBusinessError) {
+      throw new AIBusinessError(
+        error.code,
+        error.message,
+        error.receipt,
+        detailsWithConnectionDisplayName(error.details, input.connectionDisplayName),
+      );
+    }
+    throw error;
+  } finally {
+    revokeNativeBusinessTicket(businessTicket.token);
   }
 }

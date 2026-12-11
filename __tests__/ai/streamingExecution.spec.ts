@@ -136,6 +136,135 @@ describe("executeAIConnectionTextStream", () => {
     ).rejects.toMatchObject({ code: "ASSIGNED_CONNECTION_UNAVAILABLE" });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it("sends the exact five-key business bridge descriptor and explicit turn context", async () => {
+    const fetchImpl = vi.fn(async () =>
+      ndjson(
+        {
+          type: "native-event",
+          version: 1,
+          kind: "tool_result",
+          conversationId: "conv-1",
+          nativeSessionId: "turn-req-1",
+          nativeTurnId: "turn-1",
+          itemId: "call-1",
+          payload: { tool: "today_plan", status: "completed", resultSummary: "{\"saved\":true}" },
+        },
+        { type: "completed", text: "done" },
+      ),
+    );
+    const businessInput = {
+      ...input,
+      nativeBusinessMcp: {
+        url: "http://127.0.0.1:3000/api/internal/native-business-mcp",
+        bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+        token: "business-ticket",
+        allowedTools: ["today_plan"],
+        unlockableTools: ["today_plan", "task_write"],
+      },
+      businessTurn: {
+        conversationId: "conv-1",
+        turnKey: "turn-1",
+        sessionId: "turn-req-1",
+      },
+    };
+    const events = await collect(
+      executeAIConnectionTextStream(businessInput, deps(fetchImpl as never)),
+    );
+    expect(events[0]).toMatchObject({ type: "native-event", itemId: "call-1" });
+    const init = (fetchImpl.mock.calls[0] as never)[1] as RequestInit;
+    const body = JSON.parse(init.body as string);
+    expect(body).toMatchObject({
+      permissionScope: "ACCOUNT_BUSINESS_MCP",
+      nativeBusinessMcp: businessInput.nativeBusinessMcp,
+      businessTurn: businessInput.businessTurn,
+    });
+    expect(Object.keys(body.nativeBusinessMcp).sort()).toEqual([
+      "allowedTools",
+      "bearerTokenEnvVar",
+      "token",
+      "unlockableTools",
+      "url",
+    ]);
+    expect(body.businessTools).toBeUndefined();
+  });
+
+  it("fails closed when only half of the business bridge pair is present", async () => {
+    const fetchImpl = vi.fn();
+    await expect(
+      collect(
+        executeAIConnectionTextStream(
+          {
+            ...input,
+            nativeBusinessMcp: {
+              url: "http://127.0.0.1:3000/api/internal/native-business-mcp",
+              bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+              token: "business-ticket",
+              allowedTools: ["today_plan"],
+              unlockableTools: ["today_plan"],
+            },
+          },
+          deps(fetchImpl as never),
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "PERMISSION_BOUNDARY_NOT_READY" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("attributes generic business-turn execution failure to the tool bridge", async () => {
+    const fetchImpl = vi.fn(async () =>
+      ndjson({ type: "error", code: "STREAM_VENDOR_ERROR" }),
+    );
+    await expect(
+      collect(
+        executeAIConnectionTextStream(
+          {
+            ...input,
+            nativeBusinessMcp: {
+              url: "http://127.0.0.1:3000/api/internal/native-business-mcp",
+              bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+              token: "business-ticket",
+              allowedTools: ["today_plan"],
+              unlockableTools: ["today_plan"],
+            },
+            businessTurn: {
+              conversationId: "conv-1",
+              turnKey: "turn-1",
+              sessionId: "turn-req-1",
+            },
+          },
+          deps(fetchImpl as never),
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "TOOL_BRIDGE_UNAVAILABLE" });
+  });
+
+  it("attributes malformed or unterminated business bridge streams to the tool bridge", async () => {
+    const businessInput = {
+      ...input,
+      nativeBusinessMcp: {
+        url: "http://127.0.0.1:3000/api/internal/native-business-mcp",
+        bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN",
+        token: "business-ticket",
+        allowedTools: ["today_plan"],
+        unlockableTools: ["today_plan"],
+      },
+      businessTurn: {
+        conversationId: "conv-1",
+        turnKey: "turn-1",
+        sessionId: "turn-req-1",
+      },
+    };
+    for (const response of [
+      new Response("not json at all\n", { status: 200 }),
+      ndjson({ type: "text-delta", delta: "partial" }),
+    ]) {
+      const fetchImpl = vi.fn(async () => response);
+      await expect(
+        collect(executeAIConnectionTextStream(businessInput, deps(fetchImpl as never))),
+      ).rejects.toMatchObject({ code: "TOOL_BRIDGE_UNAVAILABLE" });
+    }
+  });
 });
 
 describe("checkStreamingTurnReadiness", () => {
@@ -243,6 +372,73 @@ describe("checkStreamingTurnReadiness", () => {
       }),
     ).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("gates business turns on the controlled MCP bridge rather than legacy streaming verification", async () => {
+    const businessState = {
+      capabilities: {
+        implemented: true,
+        execution: {
+          localOneShot: true,
+          streaming: false,
+          streamingVerification: "PENDING",
+        },
+      },
+      runtimeVersion: "300.10.31",
+      runtimeReady: true,
+      nativeBusinessMcp: { supported: true, minVersion: "300.10.0" },
+    };
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true, ...businessState })),
+    );
+    await expect(
+      checkStreamingTurnReadiness({
+        connection,
+        model: "swe-2",
+        requireBusinessMcp: true,
+        deps: { execUrl: "http://x", internalToken: "t", fetchImpl: fetchImpl as never },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("fail-fast attributes unsupported and outdated business bridges at turn entry", async () => {
+    const state = {
+      capabilities: { implemented: true, execution: { localOneShot: true } },
+      runtimeVersion: "300.9.0",
+      runtimeReady: true,
+      nativeBusinessMcp: { supported: true, minVersion: "300.10.0" },
+    };
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true, ...state })),
+    );
+    await expect(
+      checkStreamingTurnReadiness({
+        connection,
+        model: "swe-2",
+        requireBusinessMcp: true,
+        deps: { execUrl: "http://x", internalToken: "t", fetchImpl: fetchImpl as never },
+      }),
+    ).rejects.toMatchObject({ code: "RUNTIME_UPDATE_REQUIRED" });
+
+    const unsupportedFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            ...state,
+            runtimeVersion: "300.10.31",
+            nativeBusinessMcp: { supported: false, minVersion: null },
+          }),
+        ),
+    );
+    await expect(
+      checkStreamingTurnReadiness({
+        connection,
+        model: "swe-2",
+        requireBusinessMcp: true,
+        deps: { execUrl: "http://x", internalToken: "t", fetchImpl: unsupportedFetch as never },
+      }),
+    ).rejects.toMatchObject({ code: "PERMISSION_BOUNDARY_NOT_READY" });
   });
 });
 

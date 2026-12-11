@@ -1,4 +1,5 @@
 import { mapAgentError } from "@/lib/agent/errors";
+import { AIBusinessError } from "@/lib/ai/connections";
 import { NoSuchToolError, InvalidToolInputError } from "ai";
 
 describe("mapAgentError", () => {
@@ -75,5 +76,31 @@ describe("mapAgentError", () => {
       mapAgentError(Object.assign(new Error("aborted"), { name: "AbortError" })),
     ]);
     expect(messages.size).toBe(4);
+  });
+
+  it("attributes the three controlled business-tool failure classes to the connection display name", () => {
+    const details = { connectionDisplayName: "Devin Workstation" };
+    const unsupported = mapAgentError(
+      new AIBusinessError("TOOLS_NOT_SUPPORTED", "raw model detail", undefined, details),
+    );
+    const updateRequired = mapAgentError(
+      new AIBusinessError("RUNTIME_UPDATE_REQUIRED", "raw version detail", undefined, details),
+    );
+    const bridgeFailed = mapAgentError(
+      new AIBusinessError("TOOL_BRIDGE_UNAVAILABLE", "raw bridge detail", undefined, details),
+    );
+    const boundary = mapAgentError(
+      new AIBusinessError("PERMISSION_BOUNDARY_NOT_READY", "raw boundary detail", undefined, details),
+    );
+
+    for (const copy of [unsupported, updateRequired, bridgeFailed, boundary]) {
+      expect(copy).toContain("Devin Workstation");
+      expect(copy).not.toContain("raw ");
+      expect(copy).not.toContain("conn-secret");
+    }
+    expect(unsupported).toMatch(/does not support tool calling/i);
+    expect(updateRequired).toMatch(/newer CLI version/i);
+    expect(bridgeFailed).toMatch(/business tool bridge failed/i);
+    expect(boundary).toMatch(/controlled business-tool boundary/i);
   });
 });

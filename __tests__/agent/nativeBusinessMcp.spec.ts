@@ -435,6 +435,40 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     });
     expect(ticket.allowedTools).toEqual(['load_tool_group']);
 
+    // ACT-S3 wire contract: ceiling schemas are pre-registered in tools/list so a
+    // same-turn unlocked tool is immediately invocable by CLI harnesses that never
+    // re-list tools mid-session; execution stays fail-closed until the unlock.
+    expect(findNativeBusinessTool(ticket, 'task_write')).not.toBeNull();
+    expect(findNativeBusinessTool(ticket, 'list_tasks')).not.toBeNull();
+    const lockedWrite = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'task_write',
+      args: { action: 'create', title: `Locked native task ${randomUUID()}` },
+      db,
+    });
+    expect(lockedWrite).toEqual({
+      ok: false,
+      error: 'tool "task_write" is locked for this turn; call load_tool_group with group "workspace_admin" to unlock it first',
+    });
+    const lockedRead = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'list_tasks',
+      args: {},
+      db,
+    });
+    expect(lockedRead).toEqual({
+      ok: false,
+      error: 'tool "list_tasks" is locked for this turn; call load_tool_group with group "workspace_admin" to unlock it first',
+    });
+    // Tools outside the ceiling entirely keep the opaque fail-closed refusal.
+    const foreign = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'review_resume',
+      args: {},
+      db,
+    });
+    expect(foreign).toEqual({ ok: false, error: 'tool not allowed for this turn' });
+
     const unlocked = await executeNativeBusinessToolCall({
       record: ticket,
       name: 'load_tool_group',
