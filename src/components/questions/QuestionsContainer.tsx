@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryDialog } from "@/hooks/useQueryDialog";
 import {
   Card,
@@ -8,16 +8,22 @@ import {
   CardTitle,
 } from "../ui/card";
 import { Button } from "../ui/button";
-import { PlusCircle } from "lucide-react";
+import { FolderPlus, PlusCircle, Search } from "lucide-react";
 import { SearchInput } from "../SearchInput";
 import { ResponsiveCardHeader } from "../ResponsiveCardHeader";
 import {
+  createQuestionFolder,
   deleteQuestion,
+  deleteQuestionFolder,
   getQuestionById,
+  getQuestionFolders,
   getQuestionsList,
   getTagsWithQuestionCounts,
+  moveQuestionsToFolder,
+  renameQuestionFolder,
+  reorderQuestion,
 } from "@/actions/question.actions";
-import { toastActionResult, toastError } from "@/lib/toast";
+import { toastActionResult, toastError, toastSuccess } from "@/lib/toast";
 import { Question } from "@/models/question.model";
 import { Tag } from "@/models/job.model";
 import { RecordsCount } from "../RecordsCount";
@@ -25,8 +31,24 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import Loading from "../Loading";
 import { QuestionList } from "./QuestionList";
 import { QuestionForm } from "./QuestionForm";
+import { QuestionFolderGrid } from "./QuestionFolderGrid";
+import { QuestionFolderNav } from "./QuestionFolderNav";
+import {
+  DeleteQuestionFolderDialog,
+  MoveQuestionsDialog,
+  QuestionFolderDialog,
+} from "./QuestionFolderDialogs";
+import { QuestionFocusDialog } from "./QuestionFocusDialog";
+import { QuestionOrderDndProvider } from "./QuestionOrderDnd";
 import { TagFilterStrip } from "../TagFilterStrip";
 import { useI18n } from "@/i18n";
+import { insertQuestionAfter } from "@/lib/questions/questionOrder";
+import {
+  scopeFolderId,
+  type QuestionFolderOverview,
+  type QuestionFolderSummary,
+  type QuestionScope,
+} from "@/models/questionFolder.model";
 
 export type TagQuestionCount = {
   id: string;
@@ -44,6 +66,37 @@ type QuestionsContainerProps = {
   onQuestionsChanged?: () => void;
 };
 
+const EMPTY_OVERVIEW: QuestionFolderOverview = {
+  folders: [],
+  totalQuestions: 0,
+  unfiledCount: 0,
+};
+
+function scopeKey(scope: QuestionScope): string {
+  return scope.kind === "folder" ? `folder:${scope.id}` : scope.kind;
+}
+
+function folderActionErrorMessage(
+  result: { code?: string; message?: string } | undefined,
+  t: (key: string) => string,
+  fallback: string,
+) {
+  switch (result?.code) {
+    case "INVALID_NAME":
+      return t("questions.folderInvalidName");
+    case "DUPLICATE_NAME":
+      return t("questions.folderDuplicateName");
+    case "FOLDER_NOT_FOUND":
+      return t("questions.folderNotFound");
+    case "QUESTION_NOT_FOUND":
+      return t("questions.questionNotFound");
+    case "CROSS_SCOPE_REORDER":
+      return t("questions.crossScopeReorder");
+    default:
+      return result?.message || fallback;
+  }
+}
+
 function QuestionsContainer({
   availableTags,
   filterKey,
@@ -60,60 +113,180 @@ function QuestionsContainer({
     initialTagCounts ?? [],
   );
   const [tagTotal, setTagTotal] = useState(initialTotal ?? 0);
+  const [folderOverview, setFolderOverview] = useState<QuestionFolderOverview>(EMPTY_OVERVIEW);
+  const [scope, setScope] = useState<QuestionScope>({ kind: "home" });
+  const [searchAll, setSearchAll] = useState(false);
   const [editQuestion, setEditQuestion] = useState<Question | null>(null);
   const [loading, setLoading] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<QuestionFolderSummary | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<QuestionFolderSummary | null>(null);
+  const [folderMutationPending, setFolderMutationPending] = useState(false);
+  const [moveDialog, setMoveDialog] = useState<{
+    ids: string[];
+    initialFolderId?: string | null;
+  } | null>(null);
+  const [movePending, setMovePending] = useState(false);
+  const [focusIndex, setFocusIndex] = useState<number | null>(null);
+  const [focusSequence, setFocusSequence] = useState<Question[]>([]);
+  const [focusReturnId, setFocusReturnId] = useState<string | null>(null);
+  const [orderMutationPending, setOrderMutationPending] = useState(false);
+
   useQueryDialog("add-question", () => {
     setEditQuestion(null);
     setDialogOpen(true);
   });
-  const [searchTerm, setSearchTerm] = useState("");
+
   const countsRequest = useRef(0);
-  const currentCountSearch = useRef("");
-  currentCountSearch.current = searchTerm;
-  const hasSearched = useRef(false);
+  const questionsRequest = useRef(0);
+  const appliedSearchRef = useRef("");
+  const orderWriteRef = useRef(false);
+  const focusNextInFlightRef = useRef(false);
+  const searchDebounceVersionRef = useRef(0);
+  const listGenerationRef = useRef(0);
+  const listRegionRef = useRef<HTMLDivElement | null>(null);
+
+  const baseScopeFolderId = scopeFolderId(scope);
+  const effectiveScopeFolderId = searchAll ? undefined : baseScopeFolderId;
+  const searchQuery = searchTerm.trim();
+  const hasFilterCriteria = Boolean(searchQuery || filterKey);
+  const showFolderGrid = scope.kind === "home" && !hasFilterCriteria;
+  const currentScopeKey = scopeKey(scope);
+  const listParamsRef = useRef({ filterKey, searchQuery, effectiveScopeFolderId });
+
+  useLayoutEffect(() => {
+    listParamsRef.current = { filterKey, searchQuery, effectiveScopeFolderId };
+  }, [filterKey, searchQuery, effectiveScopeFolderId]);
+
+  const loadFolderOverview = useCallback(async () => {
+    const result = await getQuestionFolders();
+    if (result?.success && result.data) {
+      setFolderOverview(result.data);
+      return result.data as QuestionFolderOverview;
+    }
+    toastError(result?.message || t("questions.failedToLoadFolders"));
+    return null;
+  }, [t]);
 
   const loadQuestions = useCallback(
-    async (pageNum: number, filter?: string, search?: string) => {
+    async (
+      pageNum: number,
+      filter?: string,
+      search?: string,
+      folderId?: string | null,
+    ): Promise<Question[]> => {
+      const request = ++questionsRequest.current;
       setLoading(true);
       const result = await getQuestionsList(
         pageNum,
         APP_CONSTANTS.RECORDS_PER_PAGE,
         filter,
         search,
+        folderId,
       );
+      let loaded: Question[] = [];
       if (result?.success && result.data) {
-        setQuestions((prev) =>
-          pageNum === 1 ? result.data : [...prev, ...result.data],
-        );
-        setTotalQuestions(result.total);
-        setPage(pageNum);
-      } else {
+        loaded = result.data;
+        if (request === questionsRequest.current) {
+          setQuestions((prev) => {
+            if (pageNum === 1) return loaded;
+            const seen = new Set(prev.map((row) => row.id));
+            return [...prev, ...loaded.filter((row) => !seen.has(row.id))];
+          });
+          setTotalQuestions(result.total);
+          setPage(pageNum);
+        }
+      } else if (request === questionsRequest.current) {
         toastError(result?.message || t("questions.failedToLoad"));
       }
-      setLoading(false);
+      if (request === questionsRequest.current) setLoading(false);
+      return loaded;
     },
     [t],
   );
 
-  // Per-tag chip counts apply every other active filter (search) but never
-  // the current tag restriction itself, so the strip stays usable while a
-  // tag is selected.
-  const refreshTagCounts = useCallback(async (search?: string) => {
-    if ((search ?? "") !== currentCountSearch.current) return;
+  // Per-tag chip counts apply every other active filter (search/scope) but
+  // never the current tag restriction itself, so the strip stays usable while
+  // a tag is selected.
+  const refreshTagCounts = useCallback(async (search?: string, folderId?: string | null) => {
     const request = ++countsRequest.current;
-    const result = await getTagsWithQuestionCounts({ search });
-    if (result?.success && request === countsRequest.current && (search ?? "") === currentCountSearch.current) {
+    const result = await getTagsWithQuestionCounts({ search, folderId });
+    if (result?.success && request === countsRequest.current) {
       setTagCounts(result.data);
       setTagTotal(result.totalQuestions);
     }
   }, []);
 
   const reloadQuestions = useCallback(async () => {
-    await loadQuestions(1, filterKey, searchTerm || undefined);
-    await refreshTagCounts(searchTerm || undefined);
+    const current = listParamsRef.current;
+    const search = current.searchQuery || undefined;
+    await Promise.all([
+      loadQuestions(1, current.filterKey, search, current.effectiveScopeFolderId),
+      refreshTagCounts(search, current.effectiveScopeFolderId),
+      loadFolderOverview(),
+    ]);
     onQuestionsChanged?.();
-  }, [loadQuestions, filterKey, searchTerm, refreshTagCounts, onQuestionsChanged]);
+  }, [loadQuestions, refreshTagCounts, loadFolderOverview, onQuestionsChanged]);
+
+  const selectScope = useCallback((nextScope: QuestionScope) => {
+    setScope(nextScope);
+    setSearchAll(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  const openFolderHome = useCallback(() => {
+    setScope({ kind: "home" });
+    setSearchAll(false);
+    setSelectedIds(new Set());
+    setSearchTerm("");
+    onFilterChange?.(undefined);
+  }, [onFilterChange]);
+
+  useLayoutEffect(() => {
+    listGenerationRef.current += 1;
+  }, [filterKey, effectiveScopeFolderId, searchQuery]);
+
+  useEffect(() => {
+    // Selection is meaningful only for the exact visible result set; keeping
+    // hidden rows selected after a scope/filter change would inflate the batch
+    // count while making those rows impossible to act on predictably.
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [filterKey, effectiveScopeFolderId, searchQuery]);
+
+  useEffect(() => {
+    searchDebounceVersionRef.current += 1;
+  }, [filterKey, effectiveScopeFolderId, currentScopeKey]);
+
+  useEffect(() => {
+    appliedSearchRef.current = searchQuery;
+    loadQuestions(1, filterKey, searchQuery || undefined, effectiveScopeFolderId);
+    refreshTagCounts(searchQuery || undefined, effectiveScopeFolderId);
+    loadFolderOverview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey, effectiveScopeFolderId, currentScopeKey]);
+
+  // Debounced search. On the folder-grid home page any criteria switch the
+  // main area to a global flat result list; inside a folder the scope toggle
+  // decides whether the same criteria stay local or search all questions.
+  useEffect(() => {
+    if (focusIndex != null || searchQuery === appliedSearchRef.current) return;
+
+    const debounceVersion = searchDebounceVersionRef.current;
+    const timer = setTimeout(() => {
+      // A scope/filter change before the debounce fires already triggers its
+      // own immediate reload. Do not let the stale timer become the newest
+      // request afterwards and overwrite that scope's results.
+      if (debounceVersion !== searchDebounceVersionRef.current) return;
+      appliedSearchRef.current = searchQuery;
+      loadQuestions(1, filterKey, searchQuery || undefined, effectiveScopeFolderId);
+      refreshTagCounts(searchQuery || undefined, effectiveScopeFolderId);
+    }, 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, focusIndex]);
 
   const onDeleteQuestion = async (questionId: string) => {
     const result = await deleteQuestion(questionId);
@@ -138,26 +311,201 @@ function QuestionsContainer({
     setDialogOpen(true);
   };
 
-  useEffect(() => {
-    loadQuestions(1, filterKey, searchTerm || undefined);
-    refreshTagCounts(searchTerm || undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadQuestions, filterKey, refreshTagCounts]);
+  const openCreateFolder = () => {
+    setEditingFolder(null);
+    setFolderDialogOpen(true);
+  };
 
-  // Debounced search
-  useEffect(() => {
-    if (searchTerm !== "") {
-      hasSearched.current = true;
+  const submitFolder = async (name: string) => {
+    setFolderMutationPending(true);
+    const result = editingFolder
+      ? await renameQuestionFolder(editingFolder.id, name)
+      : await createQuestionFolder(name);
+    setFolderMutationPending(false);
+    if (!result?.success) {
+      toastError(folderActionErrorMessage(result, t, t("questions.folderSaveFailed")));
+      return;
     }
-    if (searchTerm === "" && !hasSearched.current) return;
+    toastSuccess(editingFolder ? t("questions.folderRenamed") : t("questions.folderCreated"));
+    setFolderDialogOpen(false);
+    setEditingFolder(null);
+    await reloadQuestions();
+  };
 
-    const timer = setTimeout(() => {
-      loadQuestions(1, filterKey, searchTerm || undefined);
-      refreshTagCounts(searchTerm || undefined);
-    }, 300);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchTerm]);
+  const confirmDeleteFolder = async () => {
+    if (!deletingFolder) return;
+    const deletedId = deletingFolder.id;
+    const result = await deleteQuestionFolder(deletedId);
+    if (!result?.success) {
+      toastError(folderActionErrorMessage(result, t, t("questions.folderDeleteFailed")));
+      return;
+    }
+    toastSuccess(t("questions.folderDeleted"));
+    setDeletingFolder(null);
+    if (scope.kind === "folder" && scope.id === deletedId) {
+      // The scope-change effect performs the home reload. Reloading here would
+      // still use the deleted folder id from the pre-state-update closure and
+      // surface a spurious failure toast.
+      setScope({ kind: "home" });
+      return;
+    }
+    await reloadQuestions();
+  };
+
+  const onMoveQuestion = (question: Question) => {
+    setMoveDialog({ ids: [question.id], initialFolderId: question.folderId ?? null });
+  };
+
+  const onMoveSelected = () => {
+    const orderedIds = questions.map((question) => question.id).filter((id) => selectedIds.has(id));
+    if (orderedIds.length > 0) setMoveDialog({ ids: orderedIds });
+  };
+
+  const submitMove = async (targetFolderId: string | null) => {
+    if (!moveDialog) return;
+    setMovePending(true);
+    const result = await moveQuestionsToFolder(moveDialog.ids, targetFolderId);
+    setMovePending(false);
+    if (!result?.success) {
+      toastError(folderActionErrorMessage(result, t, t("questions.moveFailed")));
+      return;
+    }
+    toastSuccess(t("questions.moveSucceeded"));
+    setMoveDialog(null);
+    setSelectedIds(new Set());
+    await reloadQuestions();
+  };
+
+  const canManualOrder = (scope.kind === "folder" || scope.kind === "unfiled") && !searchAll && !filterKey && !searchQuery;
+
+  // Manual ordering is optimistic because drag feedback must feel immediate.
+  // A single in-flight write and a scope generation guard prevent a failed or
+  // stale response from rolling back a newer list/filter state.
+  const saveReorder = useCallback(async (questionId: string, afterQuestionId: string | null) => {
+    if (!canManualOrder || orderWriteRef.current || loading) return;
+    orderWriteRef.current = true;
+    setOrderMutationPending(true);
+    const snapshot = questions;
+    const generation = listGenerationRef.current;
+    setQuestions(insertQuestionAfter(snapshot, questionId, afterQuestionId));
+    try {
+      const result = await reorderQuestion(baseScopeFolderId ?? null, questionId, afterQuestionId);
+      if (!result?.success) {
+        if (generation === listGenerationRef.current) setQuestions(snapshot);
+        toastError(folderActionErrorMessage(result, t, t("questions.reorderFailed")));
+      }
+    } catch (error) {
+      if (generation === listGenerationRef.current) setQuestions(snapshot);
+      toastError(error instanceof Error ? error.message : t("questions.reorderFailed"));
+    } finally {
+      orderWriteRef.current = false;
+      setOrderMutationPending(false);
+    }
+  }, [baseScopeFolderId, canManualOrder, loading, questions, t]);
+
+  const reorderByKeyboard = useCallback((question: Question, direction: "up" | "down") => {
+    if (!canManualOrder) return;
+    const index = questions.findIndex((row) => row.id === question.id);
+    if (index < 0) return;
+    let afterQuestionId: string | null;
+    if (direction === "up") {
+      if (index === 0) return;
+      afterQuestionId = index === 1 ? null : questions[index - 2].id;
+    } else {
+      if (index >= questions.length - 1) return;
+      afterQuestionId = questions[index + 1].id;
+    }
+    void saveReorder(question.id, afterQuestionId);
+  }, [canManualOrder, questions, saveReorder]);
+
+  const moveQuestionByDrop = useCallback(async (questionId: string, targetFolderId: string | null) => {
+    const question = questions.find((row) => row.id === questionId);
+    if (!question || (question.folderId ?? null) === targetFolderId || orderWriteRef.current) return;
+    orderWriteRef.current = true;
+    setOrderMutationPending(true);
+    try {
+      const result = await moveQuestionsToFolder([questionId], targetFolderId);
+      if (!result?.success) {
+        toastError(folderActionErrorMessage(result, t, t("questions.moveFailed")));
+        return;
+      }
+      toastSuccess(t("questions.moveSucceeded"));
+      await reloadQuestions();
+    } finally {
+      orderWriteRef.current = false;
+      setOrderMutationPending(false);
+    }
+  }, [questions, reloadQuestions, t]);
+
+  const onSelectedChange = useCallback((questionId: string, selected: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (selected) next.add(questionId);
+      else next.delete(questionId);
+      return next;
+    });
+  }, []);
+
+  const openFocus = useCallback((question: Question) => {
+    const index = questions.findIndex((row) => row.id === question.id);
+    if (index >= 0) {
+      setFocusSequence(questions);
+      setFocusReturnId(question.id);
+      setFocusIndex(index);
+    }
+  }, [questions]);
+
+  const closeFocus = useCallback(() => {
+    const returnId = focusReturnId;
+    setFocusIndex(null);
+    setFocusSequence([]);
+    setFocusReturnId(null);
+    if (returnId) {
+      window.setTimeout(() => {
+        const trigger = document.querySelector<HTMLButtonElement>(
+          `[data-question-id="${CSS.escape(returnId)}"] [data-testid="question-open-focus"]`,
+        );
+        if (trigger) trigger.focus();
+        else listRegionRef.current?.focus();
+      }, 0);
+    }
+  }, [focusReturnId]);
+
+  const focusQuestion = focusIndex == null ? null : focusSequence[focusIndex] ?? null;
+  const focusNext = useCallback(async () => {
+    if (focusIndex == null || loading || focusNextInFlightRef.current) return;
+    focusNextInFlightRef.current = true;
+    try {
+      let loadedCount = focusSequence.length;
+      if (focusIndex + 1 >= loadedCount && loadedCount < totalQuestions) {
+        const loaded = await loadQuestions(page + 1, filterKey, searchQuery || undefined, effectiveScopeFolderId);
+        const knownIds = new Set(focusSequence.map((row) => row.id));
+        const appended = loaded.filter((row) => !knownIds.has(row.id));
+        if (appended.length > 0) {
+          setFocusSequence((current) => {
+            const currentIds = new Set(current.map((row) => row.id));
+            return [...current, ...appended.filter((row) => !currentIds.has(row.id))];
+          });
+        }
+        loadedCount += appended.length;
+      }
+      if (focusIndex + 1 < loadedCount) setFocusIndex(focusIndex + 1);
+    } finally {
+      focusNextInFlightRef.current = false;
+    }
+  }, [effectiveScopeFolderId, filterKey, focusIndex, focusSequence, loadQuestions, loading, page, searchQuery, totalQuestions]);
+
+  const focusPrevious = useCallback(() => {
+    if (focusIndex != null && focusIndex > 0) setFocusIndex(focusIndex - 1);
+  }, [focusIndex]);
+
+  const currentFolderSelectValue = baseScopeFolderId ?? null;
+  const currentNavScope: QuestionScope = searchAll || scope.kind === "home" ? { kind: "all" } : scope;
+  const selectedCount = selectedIds.size;
+  const showFolderBadge = effectiveScopeFolderId === undefined;
+  const activeFolder = scope.kind === "folder"
+    ? folderOverview.folders.find((folder) => folder.id === scope.id) ?? null
+    : null;
 
   return (
     <>
@@ -165,7 +513,7 @@ function QuestionsContainer({
         <ResponsiveCardHeader>
           <div className="flex items-baseline gap-2">
             <CardTitle>{t("questions.title")}</CardTitle>
-            {!loading && totalQuestions > 0 && (
+            {!loading && !showFolderGrid && totalQuestions > 0 && (
               <RecordsCount
                 count={questions.length}
                 total={totalQuestions}
@@ -179,6 +527,18 @@ function QuestionsContainer({
               onChange={setSearchTerm}
               placeholder={t("questions.searchPlaceholder")}
             />
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1"
+              onClick={openCreateFolder}
+              data-testid="new-question-folder-btn"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span className="sr-only sm:not-sr-only sm:whitespace-nowrap">
+                {t("questions.newFolder")}
+              </span>
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -205,40 +565,173 @@ function QuestionsContainer({
             selectedId={filterKey}
             onSelect={(id) => onFilterChange?.(id)}
           />
-          {loading && <Loading />}
-          {!loading && (
-            <>
-              <QuestionList
-                questions={questions}
-                onEdit={onEditQuestion}
-                onDelete={onDeleteQuestion}
+          {showFolderGrid ? (
+            <QuestionFolderGrid
+              overview={folderOverview}
+              onOpenAll={() => selectScope({ kind: "all" })}
+              onOpenUnfiled={() => selectScope({ kind: "unfiled" })}
+              onOpenFolder={(folderId) => selectScope({ kind: "folder", id: folderId })}
+              onRenameFolder={(folder) => {
+                setEditingFolder(folder);
+                setFolderDialogOpen(true);
+              }}
+              onDeleteFolder={setDeletingFolder}
+            />
+          ) : (
+            <QuestionOrderDndProvider
+              questions={questions}
+              canReorder={canManualOrder}
+              onReorderQuestion={(questionId, afterQuestionId) => void saveReorder(questionId, afterQuestionId)}
+              onMoveQuestionToFolder={(questionId, targetFolderId) => void moveQuestionByDrop(questionId, targetFolderId)}
+            >
+              <QuestionFolderNav
+                overview={folderOverview}
+                currentScope={currentNavScope}
+                onSelect={selectScope}
+                onOpenHome={openFolderHome}
               />
-            </>
-          )}
-          {!loading && questions.length < totalQuestions && (
-            <div className="flex justify-center p-4">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  loadQuestions(page + 1, filterKey, searchTerm || undefined)
-                }
-                disabled={loading}
-              >
-                {t("questions.loadMore")}
-              </Button>
-            </div>
+              {(scope.kind === "folder" || scope.kind === "unfiled") && (
+                <div className="mb-3 flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1"
+                    onClick={() => setSearchAll((value) => !value)}
+                    data-testid="question-search-scope-toggle"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    {searchAll ? t("questions.searchCurrentFolder") : t("questions.searchAllQuestions")}
+                  </Button>
+                  <span className="text-xs text-muted-foreground">
+                    {searchAll ? t("questions.searchingAllScope") : t("questions.searchingCurrentScope")}
+                  </span>
+                  {scope.kind === "folder" && activeFolder && (
+                    <span className="ml-auto flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 px-2 text-xs"
+                        onClick={() => {
+                          setEditingFolder(activeFolder);
+                          setFolderDialogOpen(true);
+                        }}
+                      >
+                        {t("questions.renameFolder")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 px-2 text-xs text-destructive"
+                        onClick={() => setDeletingFolder(activeFolder)}
+                      >
+                        {t("questions.deleteFolder")}
+                      </Button>
+                    </span>
+                  )}
+                </div>
+              )}
+              {selectedCount > 0 && (
+                <div className="mb-3 flex items-center justify-between rounded-lg border bg-accent/40 px-3 py-2" data-testid="question-batch-bar">
+                  <span className="text-sm">{t("questions.selectedCount", { count: selectedCount })}</span>
+                  <div className="flex gap-2">
+                    <Button type="button" size="sm" variant="outline" onClick={onMoveSelected}>
+                      {t("questions.moveSelected")}
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                      {t("questions.clearSelection")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {loading && questions.length === 0 && <Loading />}
+              {(!loading || questions.length > 0) && (
+                <div ref={listRegionRef} tabIndex={-1} className="outline-none" data-testid="question-list-container">
+                  <QuestionList
+                    questions={questions}
+                    onEdit={onEditQuestion}
+                    onDelete={onDeleteQuestion}
+                    onMove={onMoveQuestion}
+                    onOpenFocus={openFocus}
+                    onMoveUp={canManualOrder ? (question) => reorderByKeyboard(question, "up") : undefined}
+                    onMoveDown={canManualOrder ? (question) => reorderByKeyboard(question, "down") : undefined}
+                    showFolder={showFolderBadge}
+                    selectedIds={selectedIds}
+                    onSelectedChange={onSelectedChange}
+                    dragMode={canManualOrder ? "reorder" : "move"}
+                    dragDisabled={loading || orderMutationPending}
+                  />
+                </div>
+              )}
+              {!loading && questions.length < totalQuestions && (
+                <div className="flex justify-center p-4">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      loadQuestions(page + 1, filterKey, searchQuery || undefined, effectiveScopeFolderId)
+                    }
+                    disabled={loading}
+                  >
+                    {t("questions.loadMore")}
+                  </Button>
+                </div>
+              )}
+            </QuestionOrderDndProvider>
           )}
         </CardContent>
         <CardFooter></CardFooter>
       </Card>
       <QuestionForm
         availableTags={availableTags}
+        folders={folderOverview.folders}
+        currentFolderId={currentFolderSelectValue}
         editQuestion={editQuestion}
         resetEditQuestion={() => setEditQuestion(null)}
         onQuestionSaved={reloadQuestions}
         dialogOpen={dialogOpen}
         setDialogOpen={setDialogOpen}
+      />
+      <QuestionFolderDialog
+        open={folderDialogOpen}
+        onOpenChange={setFolderDialogOpen}
+        folder={editingFolder}
+        onSubmit={submitFolder}
+        pending={folderMutationPending}
+      />
+      <DeleteQuestionFolderDialog
+        folder={deletingFolder}
+        open={deletingFolder != null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingFolder(null);
+        }}
+        onConfirm={confirmDeleteFolder}
+      />
+      <MoveQuestionsDialog
+        open={moveDialog != null}
+        onOpenChange={(open) => {
+          if (!open) setMoveDialog(null);
+        }}
+        folders={folderOverview.folders}
+        questionCount={moveDialog?.ids.length ?? 0}
+        initialFolderId={moveDialog?.initialFolderId ?? null}
+        onSubmit={submitMove}
+        pending={movePending}
+      />
+      <QuestionFocusDialog
+        question={focusQuestion}
+        open={focusIndex != null}
+        onOpenChange={(open) => {
+          if (!open) closeFocus();
+        }}
+        position={focusIndex ?? 0}
+        total={totalQuestions}
+        canPrevious={(focusIndex ?? 0) > 0}
+        canNext={!loading && focusIndex != null && (focusIndex < focusSequence.length - 1 || focusSequence.length < totalQuestions)}
+        onPrevious={focusPrevious}
+        onNext={() => void focusNext()}
       />
     </>
   );

@@ -11,7 +11,7 @@ import { createQuestion, updateQuestion } from "@/actions/question.actions";
 import { Loader } from "lucide-react";
 import { Button } from "../ui/button";
 import { useForm } from "react-hook-form";
-import { useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 import { AddQuestionFormSchema } from "@/models/addQuestionForm.schema";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Question } from "@/models/question.model";
@@ -33,6 +33,8 @@ import { useI18n } from "@/i18n";
 
 type QuestionFormProps = {
   availableTags: Tag[];
+  folders: { id: string; name: string }[];
+  currentFolderId?: string | null;
   editQuestion?: Question | null;
   resetEditQuestion: () => void;
   onQuestionSaved: () => void;
@@ -42,6 +44,8 @@ type QuestionFormProps = {
 
 export function QuestionForm({
   availableTags,
+  folders,
+  currentFolderId = null,
   editQuestion,
   resetEditQuestion,
   onQuestionSaved,
@@ -58,10 +62,17 @@ export function QuestionForm({
       question: "",
       answer: "",
       tagIds: [],
+      folderId: currentFolderId,
     },
   });
 
   const { reset } = form;
+  const blankValues = useCallback(() => ({
+    question: "",
+    answer: "",
+    tagIds: [],
+    folderId: currentFolderId,
+  }), [currentFolderId]);
 
   useEffect(() => {
     if (editQuestion) {
@@ -70,6 +81,7 @@ export function QuestionForm({
         question: editQuestion.question,
         answer: editQuestion.answer || "",
         tagIds: editQuestion.tags?.map((t) => t.id) || [],
+        folderId: editQuestion.folderId ?? null,
       });
       // Merge the question's own tags into the local pool so they're
       // selectable/visible even if they aren't in the availableTags prop yet
@@ -84,13 +96,9 @@ export function QuestionForm({
         });
       }
     } else {
-      reset({
-        question: "",
-        answer: "",
-        tagIds: [],
-      });
+      reset(blankValues());
     }
-  }, [editQuestion, reset]);
+  }, [editQuestion, reset, blankValues]);
 
   function onSubmit(data: z.infer<typeof AddQuestionFormSchema>) {
     startTransition(async () => {
@@ -104,7 +112,7 @@ export function QuestionForm({
             ? t("questions.questionUpdated")
             : t("questions.questionCreated"),
         );
-        reset();
+        reset(blankValues());
         setDialogOpen(false);
         resetEditQuestion();
         onQuestionSaved();
@@ -122,7 +130,7 @@ export function QuestionForm({
     : t("questions.addQuestionDescription");
 
   const closeDialog = () => {
-    reset();
+    reset(blankValues());
     resetEditQuestion();
     setDialogOpen(false);
   };
@@ -152,6 +160,30 @@ export function QuestionForm({
                         placeholder={t("questions.questionPlaceholder")}
                         {...field}
                       />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="folderId"
+                render={({ field }) => (
+                  <FormItem className="flex flex-col">
+                    <FormLabel>{t("questions.folder")}</FormLabel>
+                    <FormControl>
+                      <select
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                        value={field.value ?? "__unfiled__"}
+                        onChange={(event) => field.onChange(event.target.value === "__unfiled__" ? null : event.target.value)}
+                        data-testid="question-folder-select"
+                      >
+                        <option value="__unfiled__">{t("questions.unfiled")}</option>
+                        {folders.map((folder) => (
+                          <option key={folder.id} value={folder.id}>{folder.name}</option>
+                        ))}
+                      </select>
                     </FormControl>
                     <FormMessage />
                   </FormItem>

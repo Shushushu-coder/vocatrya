@@ -141,6 +141,25 @@ describe("buildCreateData", () => {
     expect(data.roleId).toBeNull();
   });
 
+  it("remaps a present question folder and degrades a missing one to unfiled", () => {
+    const map = mapWith({ "old-q": "new-q", "old-folder": "new-folder" });
+    const remapped = buildCreateData(
+      "Question",
+      { id: "old-q", question: "why", folderId: "old-folder" },
+      map,
+      "u",
+    );
+    expect(remapped.folderId).toBe("new-folder");
+
+    const degraded = buildCreateData(
+      "Question",
+      { id: "old-q", question: "why", folderId: "missing-folder" },
+      map,
+      "u",
+    );
+    expect(degraded.folderId).toBeNull();
+  });
+
   it("throws when a required foreign key is dangling", () => {
     const map = mapWith({
       "old-skill": "new-skill",

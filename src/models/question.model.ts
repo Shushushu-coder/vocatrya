@@ -9,4 +9,7 @@ export interface Question {
   createdAt: Date;
   updatedAt: Date;
   createdVia?: string | null;
+  folderId?: string | null;
+  folderSortOrder?: number | null;
+  folder?: { id: string; name: string } | null;
 }

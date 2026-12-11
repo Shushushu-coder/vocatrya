@@ -5,6 +5,8 @@ import {
   updateQuestion,
   deleteQuestion,
   getTagsWithQuestionCounts,
+  getQuestionFolders,
+  createQuestionFolder,
 } from "@/actions/question.actions";
 import { getCurrentUser } from "@/utils/user.utils";
 import { PrismaClient } from "@prisma/client";
@@ -12,19 +14,29 @@ import { PrismaClient } from "@prisma/client";
 const prisma = new PrismaClient();
 
 vi.mock("@prisma/client", () => {
-  const mPrismaClient = {
+  const mPrismaClient: any = {
     question: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       delete: vi.fn(),
       count: vi.fn(),
+      groupBy: vi.fn(),
     },
     tag: {
       findMany: vi.fn(),
     },
+    questionFolder: {
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    },
   };
+  mPrismaClient.$transaction = vi.fn((callback: any) => callback(mPrismaClient));
   return { PrismaClient: vi.fn(function() { return mPrismaClient; }) };
 });
 
@@ -61,13 +73,65 @@ describe("Question Actions", () => {
       expect(result).toEqual({ success: true, data: [mockQuestion], total: 1 });
       expect(prisma.question.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { createdBy: mockUser.id },
+          where: { createdBy: mockUser.id, deletedAt: null, isActive: true },
           skip: 0,
           take: 10,
-          orderBy: [{ createdAt: "desc" }],
-          include: { tags: true },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          include: { tags: true, folder: { select: { id: true, name: true } } },
         }),
       );
+    });
+
+    it("rejects out-of-range pagination before querying the database", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+
+      const result = await getQuestionsList(1, 101);
+
+      expect(result?.success).toBe(false);
+      expect(result?.message).toContain("limit must be an integer");
+      expect(prisma.question.findMany).not.toHaveBeenCalled();
+    });
+
+    it("should use manual sparse ordering for an unfiltered folder scope", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      const positioned = {
+        id: "positioned",
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        folderId: null,
+        folderSortOrder: 0,
+      };
+      const unpositioned = {
+        id: "unpositioned",
+        createdAt: new Date("2026-01-02T00:00:00Z"),
+        folderId: null,
+        folderSortOrder: null,
+      };
+      (prisma.question.findMany as any).mockReset();
+      (prisma.question.findMany as any)
+        .mockResolvedValueOnce([positioned, unpositioned])
+        .mockResolvedValueOnce([
+          { ...mockQuestion, id: "positioned" },
+          { ...mockQuestion, id: "unpositioned" },
+        ]);
+
+      const result = await getQuestionsList(1, 10, undefined, undefined, null);
+
+      expect(result?.data.map((row: any) => row.id)).toEqual(["unpositioned", "positioned"]);
+      expect(result?.total).toBe(2);
+      expect(prisma.question.findMany).toHaveBeenNthCalledWith(1, {
+        where: { createdBy: mockUser.id, deletedAt: null, isActive: true, folderId: null },
+        select: { id: true, createdAt: true, folderId: true, folderSortOrder: true },
+      });
+    });
+
+    it("should reject a folder scope that is absent or owned by another user", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.questionFolder.findFirst as any).mockResolvedValue(null);
+
+      const result = await getQuestionsList(1, 10, undefined, undefined, "other-folder");
+
+      expect(result?.success).toBe(false);
+      expect(prisma.question.findMany).not.toHaveBeenCalled();
     });
 
     it("should calculate offset for page 2", async () => {
@@ -93,6 +157,8 @@ describe("Question Actions", () => {
         expect.objectContaining({
           where: {
             createdBy: mockUser.id,
+            deletedAt: null,
+            isActive: true,
             tags: { some: { id: "tag-1" } },
           },
         }),
@@ -110,6 +176,8 @@ describe("Question Actions", () => {
         expect.objectContaining({
           where: {
             createdBy: mockUser.id,
+            deletedAt: null,
+            isActive: true,
             OR: [
               { question: { contains: "react" } },
               { answer: { contains: "react" } },
@@ -117,6 +185,50 @@ describe("Question Actions", () => {
           },
         }),
       );
+    });
+
+    it("should combine folder scope with filters as a subsequence of the scope order", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.questionFolder.findFirst as any).mockResolvedValue({ id: "folder-1", name: "Folder", nameKey: "folder" });
+      const positioned = {
+        id: "positioned",
+        createdAt: new Date("2026-01-03T00:00:00Z"),
+        folderId: "folder-1",
+        folderSortOrder: 1,
+      };
+      const unpositioned = {
+        id: "unpositioned",
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        folderId: "folder-1",
+        folderSortOrder: null,
+      };
+      (prisma.question.findMany as any).mockReset();
+      (prisma.question.findMany as any)
+        .mockResolvedValueOnce([positioned, unpositioned])
+        .mockResolvedValueOnce([
+          { ...mockQuestion, id: "positioned" },
+          { ...mockQuestion, id: "unpositioned" },
+        ]);
+
+      const result = await getQuestionsList(1, 10, "tag-1", "react", "folder-1");
+
+      expect(result?.data.map((row: any) => row.id)).toEqual(["unpositioned", "positioned"]);
+      expect(result?.total).toBe(2);
+      expect(prisma.question.findMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          createdBy: mockUser.id,
+          deletedAt: null,
+          isActive: true,
+          folderId: "folder-1",
+          tags: { some: { id: "tag-1" } },
+          OR: [
+            { question: { contains: "react" } },
+            { answer: { contains: "react" } },
+          ],
+        },
+        select: { id: true, createdAt: true, folderId: true, folderSortOrder: true },
+      });
+      expect(prisma.question.count).not.toHaveBeenCalled();
     });
 
     it("should apply both filter and search together", async () => {
@@ -130,6 +242,8 @@ describe("Question Actions", () => {
         expect.objectContaining({
           where: {
             createdBy: mockUser.id,
+            deletedAt: null,
+            isActive: true,
             tags: { some: { id: "tag-1" } },
             OR: [
               { question: { contains: "react" } },
@@ -174,8 +288,8 @@ describe("Question Actions", () => {
 
       expect(result).toEqual({ success: true, data: mockQuestion });
       expect(prisma.question.findFirst).toHaveBeenCalledWith({
-        where: { id: "q-1", createdBy: mockUser.id },
-        include: { tags: true },
+        where: { id: "q-1", createdBy: mockUser.id, deletedAt: null, isActive: true },
+        include: { tags: true, folder: { select: { id: true, name: true } } },
       });
     });
 
@@ -233,10 +347,34 @@ describe("Question Actions", () => {
           question: "What is React?",
           answer: "<p>A JS library</p>",
           createdBy: mockUser.id,
+          folderId: null,
           tags: { connect: [{ id: "tag-1" }] },
         },
-        include: { tags: true },
+        include: { tags: true, folder: { select: { id: true, name: true } } },
       });
+    });
+
+    it("should validate and persist a selected folder on create", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.questionFolder.findFirst as any).mockResolvedValue({ id: "folder-1" });
+      (prisma.question.create as any).mockResolvedValue(mockQuestion);
+
+      const result = await createQuestion({
+        question: "What is React?",
+        answer: "<p>A JS library</p>",
+        folderId: "folder-1",
+      });
+
+      expect(result?.success).toBe(true);
+      expect(prisma.questionFolder.findFirst).toHaveBeenCalledWith({
+        where: { id: "folder-1", userId: mockUser.id },
+        select: { id: true, name: true, nameKey: true },
+      });
+      expect(prisma.question.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ folderId: "folder-1" }),
+        }),
+      );
     });
 
     it("should create a question without tags", async () => {
@@ -257,9 +395,10 @@ describe("Question Actions", () => {
           question: "What is React?",
           answer: "<p>A JS library</p>",
           createdBy: mockUser.id,
+          folderId: null,
           tags: undefined,
         },
-        include: { tags: true },
+        include: { tags: true, folder: { select: { id: true, name: true } } },
       });
     });
 
@@ -394,14 +533,63 @@ describe("Question Actions", () => {
 
       expect(result).toEqual({ success: true, data: mockQuestion });
       expect(prisma.question.update).toHaveBeenCalledWith({
-        where: { id: "q-1", createdBy: mockUser.id },
+        where: { id: "q-1", createdBy: mockUser.id, deletedAt: null, isActive: true },
         data: {
           question: "Updated question?",
           answer: "<p>Updated answer</p>",
           tags: { set: [{ id: "tag-1" }, { id: "tag-2" }] },
         },
-        include: { tags: true },
+        include: { tags: true, folder: { select: { id: true, name: true } } },
       });
+    });
+
+    it("should route an edit-form folder change through the append-to-end move service", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.questionFolder.findFirst as any).mockResolvedValue({ id: "folder-1", name: "Folder", nameKey: "folder" });
+      (prisma.question.update as any).mockResolvedValue(mockQuestion);
+      (prisma.question.findMany as any).mockResolvedValue([
+        {
+          id: "q-1",
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+          folderId: null,
+          folderSortOrder: null,
+        },
+      ]);
+      (prisma.question.findFirst as any).mockResolvedValue({ ...mockQuestion, folderId: "folder-1" });
+
+      const result = await updateQuestion({
+        id: "q-1",
+        question: "Updated question?",
+        answer: "<p>Updated answer</p>",
+        tagIds: [],
+        folderId: "folder-1",
+      });
+
+      expect(result?.success).toBe(true);
+      expect((prisma as any).$transaction).toHaveBeenCalled();
+      expect(prisma.question.update).toHaveBeenCalledWith({
+        where: { id: "q-1" },
+        data: { folderId: "folder-1", folderSortOrder: 0 },
+      });
+    });
+
+    it("should not write ordering fields when the submitted folder is unchanged", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.question.update as any).mockResolvedValue({ ...mockQuestion, folderId: null });
+
+      const result = await updateQuestion({
+        id: "q-1",
+        question: "Updated question?",
+        answer: "<p>Updated answer</p>",
+        tagIds: [],
+        folderId: null,
+      });
+
+      expect(result?.success).toBe(true);
+      const orderingWrites = (prisma.question.update as any).mock.calls.filter(
+        ([args]: any) => args.data && "folderSortOrder" in args.data,
+      );
+      expect(orderingWrites).toEqual([]);
     });
 
     it("should clear tags when tagIds is empty", async () => {
@@ -476,7 +664,7 @@ describe("Question Actions", () => {
       });
 
       expect(result?.success).toBe(false);
-      expect(prisma.question.update).not.toHaveBeenCalled();
+      expect(prisma.question.updateMany).not.toHaveBeenCalled();
     });
 
     it("should return error when id is missing", async () => {
@@ -527,13 +715,14 @@ describe("Question Actions", () => {
   describe("deleteQuestion", () => {
     it("should delete a question", async () => {
       (getCurrentUser as any).mockResolvedValue(mockUser);
-      (prisma.question.delete as any).mockResolvedValue(mockQuestion);
+      (prisma.question.updateMany as any).mockResolvedValue({ count: 1 });
 
       const result = await deleteQuestion("q-1");
 
       expect(result).toEqual({ success: true });
-      expect(prisma.question.delete).toHaveBeenCalledWith({
-        where: { id: "q-1", createdBy: mockUser.id },
+      expect(prisma.question.updateMany).toHaveBeenCalledWith({
+        where: { id: "q-1", createdBy: mockUser.id, deletedAt: null, isActive: true },
+        data: { deletedAt: expect.any(Date), isActive: false },
       });
     });
 
@@ -546,12 +735,24 @@ describe("Question Actions", () => {
         success: false,
         message: "Not authenticated",
       });
-      expect(prisma.question.delete).not.toHaveBeenCalled();
+      expect(prisma.question.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("should fail when the question is already deleted or inactive", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.question.updateMany as any).mockResolvedValue({ count: 0 });
+
+      const result = await deleteQuestion("q-1");
+
+      expect(result).toEqual({
+        success: false,
+        message: "Question not found or already deleted",
+      });
     });
 
     it("should handle database errors", async () => {
       (getCurrentUser as any).mockResolvedValue(mockUser);
-      (prisma.question.delete as any).mockRejectedValue(
+      (prisma.question.updateMany as any).mockRejectedValue(
         new Error("DB error"),
       );
 
@@ -639,14 +840,34 @@ describe("Question Actions", () => {
         where: { createdBy: mockUser.id },
         include: {
           _count: {
-            select: { questions: { where: { OR: searchOr } } },
+            select: { questions: { where: { createdBy: mockUser.id, deletedAt: null, isActive: true, OR: searchOr } } },
           },
         },
         orderBy: { label: "asc" },
       });
       expect(prisma.question.count).toHaveBeenCalledWith({
-        where: { createdBy: mockUser.id, OR: searchOr },
+        where: { createdBy: mockUser.id, deletedAt: null, isActive: true, OR: searchOr },
       });
+    });
+
+    it("should apply folder scope to tag counts and the distinct total", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.tag.findMany as any).mockResolvedValue([]);
+      (prisma.question.count as any).mockResolvedValue(0);
+
+      await getTagsWithQuestionCounts({ folderId: null });
+
+      const scopedWhere = { createdBy: mockUser.id, deletedAt: null, isActive: true, folderId: null };
+      expect(prisma.tag.findMany).toHaveBeenCalledWith({
+        where: { createdBy: mockUser.id },
+        include: {
+          _count: {
+            select: { questions: { where: scopedWhere } },
+          },
+        },
+        orderBy: { label: "asc" },
+      });
+      expect(prisma.question.count).toHaveBeenCalledWith({ where: scopedWhere });
     });
 
     it("should count the total as distinct questions, not summed tag counts", async () => {
@@ -676,7 +897,7 @@ describe("Question Actions", () => {
       expect(result?.data[1].questionCount).toBe(3);
       expect(result?.totalQuestions).toBe(6);
       expect(prisma.question.count).toHaveBeenCalledWith({
-        where: { createdBy: mockUser.id },
+        where: { createdBy: mockUser.id, deletedAt: null, isActive: true },
       });
     });
 
@@ -701,6 +922,54 @@ describe("Question Actions", () => {
       const result = await getTagsWithQuestionCounts();
 
       expect(result).toEqual({ success: false, message: "DB error" });
+    });
+  });
+
+
+  describe("question folder actions", () => {
+    it("reports total folder questions for deletion separately from the visible active count", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.questionFolder.findMany as any).mockResolvedValue([
+        {
+          id: "folder-1",
+          name: "Behavioral",
+          createdAt: new Date("2026-12-11T00:00:00.000Z"),
+          updatedAt: new Date("2026-12-11T00:00:00.000Z"),
+          _count: { questions: 1 },
+        },
+      ]);
+      (prisma.question.count as any)
+        .mockResolvedValueOnce(3)
+        .mockResolvedValueOnce(2);
+      (prisma.question.groupBy as any).mockResolvedValue([
+        { folderId: "folder-1", _count: { _all: 2 } },
+      ]);
+
+      const result = await getQuestionFolders();
+
+      expect(result?.data?.folders?.[0]).toMatchObject({
+        id: "folder-1",
+        questionCount: 1,
+        totalQuestionCount: 2,
+      });
+      expect(prisma.question.groupBy).toHaveBeenCalledWith({
+        by: ["folderId"],
+        where: { createdBy: mockUser.id, folderId: { not: null } },
+        _count: { _all: true },
+      });
+    });
+
+    it("propagates a stable duplicate-name error code for localized UI copy", async () => {
+      (getCurrentUser as any).mockResolvedValue(mockUser);
+      (prisma.questionFolder.findFirst as any).mockResolvedValue({ id: "existing-folder" });
+
+      const result = await createQuestionFolder("Behavioral");
+
+      expect(result).toMatchObject({
+        success: false,
+        code: "DUPLICATE_NAME",
+        message: "A folder with this name already exists",
+      });
     });
   });
 });

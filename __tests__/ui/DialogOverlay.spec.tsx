@@ -86,6 +86,7 @@ function questionForm(
   return (
     <QuestionForm
       availableTags={[]}
+      folders={[]}
       editQuestion={null}
       resetEditQuestion={noop}
       onQuestionSaved={noop}

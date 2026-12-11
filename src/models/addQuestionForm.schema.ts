@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { hasDescription } from "@/lib/tasks/description";
+import { LEGACY_EMPTY_QUESTION_ANSWER } from "@/lib/questions/questionAnswer";
 
 // "TBD" was the placeholder the form used to auto-fill for unanswered
 // questions. It is no longer generated, but records that already store it must
 // stay editable without forcing an answer rewrite — so the marker is only
 // accepted when updating (id present), never on create.
-const LEGACY_EMPTY_ANSWER = "TBD";
 
 export const AddQuestionFormSchema = z
   .object({
@@ -22,10 +22,11 @@ export const AddQuestionFormSchema = z
       .array(z.string())
       .max(APP_CONSTANTS.MAX_JOB_TAGS, { message: `Maximum ${APP_CONSTANTS.MAX_JOB_TAGS} skill tags allowed.` })
       .optional(),
+    folderId: z.string().min(1).nullable().optional(),
   })
   .superRefine((data, ctx) => {
     if (!hasDescription(data.answer)) return;
-    if (data.id && data.answer === LEGACY_EMPTY_ANSWER) return;
+    if (data.id && data.answer === LEGACY_EMPTY_QUESTION_ANSWER) return;
     if (data.answer.length < APP_CONSTANTS.MIN_QUESTION_ANSWER_LENGTH) {
       ctx.addIssue({
         code: "custom",

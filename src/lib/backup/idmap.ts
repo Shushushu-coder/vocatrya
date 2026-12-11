@@ -57,6 +57,9 @@ const OPTIONAL_FKS = new Set<string>([
   "JobDescriptionParse.resolvedConnectionId",
   "ResumeVariantVersion.resolvedConnectionId",
   "AutomationRun.resolvedConnectionId",
+  // Organizational folder pointer: a missing folder degrades a question to
+  // unfiled rather than failing the restore; the question content survives.
+  "Question.folderId",
   "QuestionInstance.sourceQuestionId",
   // Nullable reflection back-link: a dangling source question degrades to
   // null (snapshot text stays authoritative); present questions remap.
