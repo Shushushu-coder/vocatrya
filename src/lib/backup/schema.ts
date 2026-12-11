@@ -3,6 +3,11 @@ import { assertManagedConnectionMetadataSafe } from "@/lib/ai/connections";
 import { managedAiProvenanceStringSchema as managedAiProvenance } from "@/lib/ai/managed-provenance";
 import { z } from "zod";
 import { companySizeSchema } from "@/models/companySize";
+import {
+  isValidQuestionFolderDisplayName,
+  normalizeQuestionFolderDisplayName,
+  normalizeQuestionFolderName,
+} from "@/lib/questions/questionFolderName";
 
 // Carries a message safe to hand straight back to the user. Anything else
 // thrown out of the backup module is an internal error and gets a generic 500.
@@ -13,8 +18,8 @@ export class BackupError extends Error {
   }
 }
 
-export const BACKUP_FORMAT_VERSION = 18;
-export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] as const;
+export const BACKUP_FORMAT_VERSION = 19;
+export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] as const;
 export type SupportedBackupFormatVersion =
   (typeof SUPPORTED_BACKUP_FORMAT_VERSIONS)[number];
 
@@ -40,6 +45,7 @@ export const ManifestSchema = z.object({
     z.literal(16),
     z.literal(17),
     z.literal(18),
+    z.literal(19),
   ]),
   appVersion: z.string(),
   appName: z.string().optional(),
@@ -325,6 +331,31 @@ const Task = z.object({
   updatedAt: dt,
 });
 
+const QuestionFolder = z.object({
+  id,
+  name: str,
+  nameKey: str,
+  createdAt: dt,
+  updatedAt: dt,
+}).superRefine((row, ctx) => {
+  const normalizedDisplayName = normalizeQuestionFolderDisplayName(row.name);
+  if (row.name !== normalizedDisplayName || !isValidQuestionFolderDisplayName(row.name)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["name"],
+      message: "Invalid question folder name",
+    });
+    return;
+  }
+  if (row.nameKey !== normalizeQuestionFolderName(row.name)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["nameKey"],
+      message: "Question folder nameKey must derive from name",
+    });
+  }
+});
+
 const Question = z.object({
   id,
   question: str,
@@ -332,6 +363,17 @@ const Question = z.object({
   createdAt: dt,
   updatedAt: dt,
   createdVia: optStr,
+  // Interview metadata and folder/ordering columns are optional so pre-v19
+  // backups remain loadable; when present they must round-trip verbatim.
+  sourceKind: optStr.optional(),
+  category: optStr.optional(),
+  locale: optStr.optional(),
+  isActive: z.boolean().optional(),
+  deletedAt: optDt.optional(),
+  presetBankKey: optStr.optional(),
+  presetItemKey: optStr.optional(),
+  folderId: optId.optional(),
+  folderSortOrder: optInt.optional(),
 });
 
 const AutomationRun = z.object({
@@ -1602,6 +1644,7 @@ export const BackupDataSchema = z.object({
   Contact: group(Contact),
   JobContact: group(JobContact),
   Task: group(Task),
+  QuestionFolder: group(QuestionFolder),
   Question: group(Question),
   AIConnection: group(AIConnection),
   AIBusinessAssignment: group(AIBusinessAssignment),

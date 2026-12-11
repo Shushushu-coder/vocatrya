@@ -45,6 +45,7 @@ function renderForm(props: Partial<Parameters<typeof QuestionForm>[0]> = {}) {
   return render(
     <QuestionForm
       availableTags={[]}
+      folders={[]}
       editQuestion={null}
       resetEditQuestion={noop}
       onQuestionSaved={noop}
@@ -97,6 +98,47 @@ describe("QuestionForm answer truthfulness", () => {
       ),
     );
     expect(updateQuestion).not.toHaveBeenCalled();
+  });
+
+  it("defaults a new question to the current folder and submits that folder", async () => {
+    const user = userEvent.setup();
+    renderForm({
+      folders: [
+        { id: "folder-1", name: "System design" },
+        { id: "folder-2", name: "Behavioral" },
+      ],
+      currentFolderId: "folder-1",
+    });
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).getByTestId("question-folder-select")).toHaveValue("folder-1");
+    await user.type(
+      within(dialog).getByPlaceholderText("Enter interview question"),
+      "How do you shard a database?",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(createQuestion).toHaveBeenCalledWith(
+        expect.objectContaining({ folderId: "folder-1" }),
+      ),
+    );
+  });
+
+  it("resets an unsaved folder change back to the current folder on cancel", async () => {
+    const user = userEvent.setup();
+    renderForm({
+      folders: [{ id: "folder-1", name: "System design" }],
+      currentFolderId: "folder-1",
+    });
+    const dialog = await screen.findByRole("dialog");
+    const select = within(dialog).getByTestId("question-folder-select");
+
+    await user.selectOptions(select, "__unfiled__");
+    expect(select).toHaveValue("__unfiled__");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(select).toHaveValue("folder-1");
   });
 
   it("keeps a historical TBD answer unchanged when only other fields are edited", async () => {

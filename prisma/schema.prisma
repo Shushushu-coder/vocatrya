@@ -34,6 +34,7 @@ model User {
   Note             Note[]
   Tag              Tag[]
   Question         Question[]
+  questionFolders      QuestionFolder[]
   McpAccessToken   McpAccessToken[]
   ChatConversation ChatConversation[]
   defaultResumeId        String?
@@ -679,6 +680,21 @@ model Skill {
   @@index([resumeSectionId])
 }
 
+model QuestionFolder {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  nameKey   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questions Question[]
+
+  @@unique([userId, nameKey])
+  @@index([userId, createdAt])
+}
+
 model Question {
   id         String   @id @default(uuid())
   question   String
@@ -689,6 +705,9 @@ model Question {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   createdVia String? // MCP provenance: which agent/token created this, mirrors Job.createdVia
+  folderId        String?
+  folderSortOrder Int?
+  folder          QuestionFolder? @relation(fields: [folderId], references: [id], onDelete: Restrict)
 
   // Phase 3A Interview additive metadata (port canonical naming:
   // presetBankKey/presetItemKey, see PORT port contract). Existing rows
@@ -708,6 +727,7 @@ model Question {
 
   @@unique([presetBankKey, presetItemKey])
   @@index([createdBy])
+  @@index([createdBy, deletedAt, isActive, folderId, folderSortOrder])
 }
 
 model McpAccessToken {

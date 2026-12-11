@@ -15,8 +15,8 @@ const validManifest = {
 };
 
 describe("manifest schema", () => {
-  it("pins new backups at format version 18", () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(18);
+  it("pins new backups at format version 19", () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(19);
   });
 
   it("accepts a well-formed v3 manifest", () => {
@@ -136,5 +136,89 @@ describe("data schema", () => {
     });
     expect(parsed.CareerSkillDetail[0].tagId).toBeNull();
     expect(parsed.CareerSkillDetail[1].tagId).toBe("t9");
+  });
+
+  it("round-trips question folder ownership metadata and v19 question ordering fields", () => {
+    const parsed = BackupDataSchema.parse({
+      QuestionFolder: [{
+        id: "folder-1",
+        name: "一面",
+        nameKey: "一面",
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:00:00.000Z",
+      }],
+      Question: [{
+        id: "q1",
+        question: "自我介绍",
+        answer: null,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:00:00.000Z",
+        createdVia: null,
+        sourceKind: "USER",
+        category: null,
+        locale: "zh",
+        isActive: false,
+        deletedAt: "2026-12-11T01:00:00.000Z",
+        presetBankKey: null,
+        presetItemKey: null,
+        folderId: "folder-1",
+        folderSortOrder: 3,
+      }],
+    });
+    expect(parsed.QuestionFolder[0].name).toBe("一面");
+    expect(parsed.Question[0].folderId).toBe("folder-1");
+    expect(parsed.Question[0].folderSortOrder).toBe(3);
+    expect(parsed.Question[0].deletedAt).toBeInstanceOf(Date);
+  });
+
+  it("keeps v18 question rows loadable when folder and interview metadata are absent", () => {
+    const parsed = BackupDataSchema.parse({
+      Question: [{
+        id: "q1",
+        question: "自我介绍",
+        answer: null,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:00:00.000Z",
+        createdVia: null,
+      }],
+    });
+    expect(parsed.Question[0].folderId).toBeUndefined();
+    expect(parsed.Question[0].folderSortOrder).toBeUndefined();
+    expect(parsed.Question[0].deletedAt).toBeUndefined();
+  });
+
+  it("accepts legacy nullable interview locale metadata without dropping it", () => {
+    const parsed = BackupDataSchema.parse({
+      Question: [{
+        id: "q1",
+        question: "自我介绍",
+        answer: null,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:00:00.000Z",
+        createdVia: null,
+        locale: null,
+      }],
+    });
+    expect(parsed.Question[0].locale).toBeNull();
+  });
+
+  it("rejects folder rows whose name or derived key violates the frozen naming invariant", () => {
+    const validRow = {
+      id: "folder-1",
+      name: "Behavioral",
+      nameKey: "behavioral",
+      createdAt: "2026-12-11T00:00:00.000Z",
+      updatedAt: "2026-12-11T00:00:00.000Z",
+    };
+
+    expect(() => BackupDataSchema.parse({
+      QuestionFolder: [{ ...validRow, nameKey: "tampered-key" }],
+    })).toThrow();
+    expect(() => BackupDataSchema.parse({
+      QuestionFolder: [{ ...validRow, name: "  Behavioral  " }],
+    })).toThrow();
+    expect(() => BackupDataSchema.parse({
+      QuestionFolder: [{ ...validRow, name: "bad\u0007name" }],
+    })).toThrow();
   });
 });

@@ -219,6 +219,7 @@ describe("emptiness models", () => {
       "Note",
       "Profile",
       "Question",
+      "QuestionFolder",
       "RecruitmentCampaign",
       "Resume",
       "ResumeVariant",

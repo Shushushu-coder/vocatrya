@@ -75,6 +75,7 @@ export type BackupModel =
   | "ContactRole"
   | "JobContact"
   | "Task"
+  | "QuestionFolder"
   | "Question"
   | "AIConnection"
   | "AIBusinessAssignment"
@@ -390,10 +391,16 @@ export const MODEL_SPECS: Record<BackupModel, ModelSpec> = {
     fks: { activityTypeId: "ActivityType" },
     scope: byUser,
   },
+  QuestionFolder: {
+    delegate: "questionFolder",
+    owner: "userId",
+    fks: {},
+    scope: byUser,
+  },
   Question: {
     delegate: "question",
     owner: "createdBy",
-    fks: {},
+    fks: { folderId: "QuestionFolder" },
     scope: byCreatedBy,
   },
   // Phase B account-login foundation: user business config, so both models
@@ -996,6 +1003,7 @@ export const INSERT_ORDER: BackupModel[] = [
   "Contact",
   "JobContact",
   "Task",
+  "QuestionFolder",
   "Question",
   // AIConnection must precede every model that can lock onto it:
   // AIBusinessAssignment, AutomationRun, JobDescriptionParse,
@@ -1214,6 +1222,7 @@ export const EMPTINESS_MODELS: BackupModel[] = [
   "Note",
   "Contact",
   "Task",
+  "QuestionFolder",
   "Question",
   "Automation",
   "JobOpportunity",
