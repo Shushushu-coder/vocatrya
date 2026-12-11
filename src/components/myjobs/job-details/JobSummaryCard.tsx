@@ -125,11 +125,11 @@ export function JobSummaryCard({
             </div>
           ) : null}
           <div>
-            <p className="text-sm text-muted-foreground">{t("jobs.statuses.applied")}</p>
+            <p className="text-sm text-muted-foreground">{t("jobs.dateApplied")}</p>
             <p className="mt-1 font-medium">
               {job.appliedDate
                 ? formatDate(job.appliedDate)
-                : t("jobs.notApplied")}
+                : t("common.notAvailable")}
             </p>
           </div>
           {showMatchScore && (

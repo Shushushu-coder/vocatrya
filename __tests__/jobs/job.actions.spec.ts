@@ -1140,9 +1140,7 @@ describe("jobActions", () => {
           salaryRange: jobData.salaryRange,
           createdAt: jobData.createdAt,
           dueDate: jobData.dueDate,
-          // applied=true without an explicit date stamps the first
-          // application timestamp at save time.
-          appliedDate: expect.any(Date),
+          appliedDate: null,
           description: jobData.jobDescription,
           jobType: jobData.type,
           userId: mockUser.id,
@@ -1465,10 +1463,10 @@ describe("jobActions", () => {
 
       const updateData = (prisma.job.update as any).mock.calls[0][0].data;
       expect(updateData.applied).toBe(true);
-      expect(updateData.appliedDate).toBe(firstAppliedAt);
+      expect(updateData.appliedDate).toBeUndefined();
     });
 
-    it("preserves the first appliedDate instead of rewriting it on later edits", async () => {
+    it("corrects the first appliedDate when an explicit edit is submitted", async () => {
       (getCurrentUser as any).mockResolvedValue(mockUser);
       const firstAppliedAt = new Date("2024-01-15T10:00:00.000Z");
       (prisma.job.findFirst as any).mockResolvedValue({
@@ -1478,12 +1476,11 @@ describe("jobActions", () => {
       });
       (prisma.job.update as any).mockResolvedValue(jobData);
 
-      // The form sends a new dateApplied (e.g. today) — the stored first
-      // application timestamp must win.
-      await updateJob({ ...jobData, applied: true, dateApplied: new Date() });
+      const correctedDate = new Date("2024-01-10");
+      await updateJob({ ...jobData, applied: true, dateApplied: correctedDate });
 
       const updateData = (prisma.job.update as any).mock.calls[0][0].data;
-      expect(updateData.appliedDate).toBe(firstAppliedAt);
+      expect(updateData.appliedDate).toBe(correctedDate);
     });
 
     it("backfills appliedDate when an already-applied job has none", async () => {
@@ -1503,7 +1500,7 @@ describe("jobActions", () => {
       expect(updateData.appliedDate).toBe(formDate);
     });
 
-    it("sets appliedDate once when a not-applied job is first marked applied", async () => {
+    it("marks a job applied without inventing a date", async () => {
       (getCurrentUser as any).mockResolvedValue(mockUser);
       (prisma.job.update as any).mockResolvedValue(jobData);
 
@@ -1511,7 +1508,7 @@ describe("jobActions", () => {
 
       const updateData = (prisma.job.update as any).mock.calls[0][0].data;
       expect(updateData.applied).toBe(true);
-      expect(updateData.appliedDate).toEqual(expect.any(Date));
+      expect(updateData.appliedDate).toBeUndefined();
     });
 
     it("clears appliedDate only while the job was never applied", async () => {

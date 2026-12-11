@@ -126,7 +126,7 @@ describe("AddJob Component", () => {
     expect(dialogTitle).toHaveTextContent("Add Job");
   });
 
-  it("should set Applied status and date applied when applied switch toggles on", async () => {
+  it("sets Applied status and leaves the application date blank", async () => {
     const appliedSwitch = screen.getByRole("switch");
     expect(appliedSwitch).not.toBeChecked();
     const dateApplied = screen.getByLabelText("Date Applied");
@@ -134,14 +134,14 @@ describe("AddJob Component", () => {
     await user.click(appliedSwitch); // toggle applied switch
     expect(appliedSwitch).toBeChecked();
     expect(dateApplied).toBeEnabled(); // date applied is enabled
-    expect(dateApplied).toHaveTextContent(format(new Date(), "PP")); // to have today's date
+    expect(dateApplied).toHaveTextContent("Pick a date");
     const status = screen.getByLabelText("Status");
     expect(status).toHaveTextContent("Applied");
     // Still an unsaved draft — the switch locks only once applied is persisted.
     expect(appliedSwitch).toBeEnabled();
   });
 
-  it("undoes only the generated date and stage when a draft is un-applied, repeatedly", async () => {
+  it("restores the previous stage when a draft's applied switch is turned off", async () => {
     const appliedSwitch = screen.getByRole("switch");
     const status = screen.getByLabelText("Status");
     const dateApplied = screen.getByLabelText("Date Applied");
@@ -150,11 +150,10 @@ describe("AddJob Component", () => {
       await user.click(appliedSwitch);
       expect(appliedSwitch).toBeChecked();
       expect(status).toHaveTextContent("Applied");
-      expect(dateApplied).toHaveTextContent(format(new Date(), "PP"));
+      expect(dateApplied).toHaveTextContent("Pick a date");
 
       await user.click(appliedSwitch);
       expect(appliedSwitch).not.toBeChecked();
-      // Only the generated values are undone — date cleared, stage restored.
       expect(dateApplied).toBeDisabled();
       expect(dateApplied).toHaveTextContent("Pick a date");
       expect(status).toHaveTextContent("New");
@@ -619,7 +618,22 @@ describe("AddJob Component - Edit Mode", () => {
     await renderEditMode({ deadlinePrecision: "unknown" }, true, "Asia/Shanghai");
     await userEvent.click(screen.getByTestId("save-job-btn"));
     await waitFor(() => expect(updateJob).toHaveBeenCalledWith(
-      expect.objectContaining({ dueDate: undefined, deadlineOn: undefined }),
+      expect.objectContaining({ dueDate: undefined, deadlineOn: undefined, dateApplied: undefined }),
+    ));
+  });
+
+  it("submits a corrected application date even when the applied switch is locked", async () => {
+    const now = new Date();
+    const selected = new Date(now.getFullYear(), now.getMonth(), 1);
+    const original = new Date(now.getFullYear(), now.getMonth(), 2);
+    await renderEditMode({ appliedDate: original }, true);
+    const user = userEvent.setup({ skipHover: true });
+    await user.click(screen.getByLabelText("Date Applied"));
+    const day = format(selected, "yyyy-MM-dd");
+    await user.click(document.querySelector<HTMLButtonElement>(`[data-day="${day}"] button`)!);
+    await user.click(screen.getByTestId("save-job-btn"));
+    await waitFor(() => expect(updateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ applied: true, dateApplied: selected }),
     ));
   });
 

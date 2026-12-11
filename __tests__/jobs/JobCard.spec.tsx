@@ -74,13 +74,17 @@ describe("JobCard", () => {
     expect(screen.getByText("Indeed")).toBeInTheDocument();
   });
 
-  it("shows the applied date when present and 'Not applied' otherwise", () => {
-    const { unmount } = renderCard(makeJob());
+  it("shows the applied date instead of the added date, with a placeholder when missing", () => {
+    const createdAt = new Date(2024, 5, 12);
+    const { unmount } = renderCard(makeJob({ createdAt }));
+    expect(screen.getByText("Date Applied")).toBeInTheDocument();
     expect(screen.getByText("Jun 1, 2024")).toBeInTheDocument();
+    expect(screen.queryByText("Jun 12, 2024")).not.toBeInTheDocument();
     unmount();
 
-    renderCard(makeJob({ appliedDate: null as unknown as Date }));
-    expect(screen.getByText("Not applied")).toBeInTheDocument();
+    renderCard(makeJob({ createdAt, appliedDate: null }));
+    expect(screen.getByText("N/A")).toBeInTheDocument();
+    expect(screen.queryByText("Jun 12, 2024")).not.toBeInTheDocument();
   });
 
   it("renders the match score, or a Match button when there is none", () => {

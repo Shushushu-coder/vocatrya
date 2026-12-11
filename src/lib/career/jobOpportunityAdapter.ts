@@ -173,6 +173,7 @@ export async function syncApplicationFromUiStatus(
   uiStatus: string,
   options: {
     applied?: boolean;
+    /** null records the stage with unknown date; undefined records submission now. */
     appliedDate?: Date | null;
     sourceUrl?: string | null;
     env?: NodeJS.ProcessEnv;
@@ -214,10 +215,17 @@ export async function syncApplicationFromUiStatus(
     (plan.kind === "attempt" && plan.markSubmitted) || options.applied === true;
   const initialSubmission = shouldMarkSubmitted && attempt.currentStageCategory === ATTEMPT_STAGE.DRAFT && attempt.outcome === ATTEMPT_OUTCOME.ACTIVE && attempt.submittedAt === null && attempt.archivedAt === null;
   if (initialSubmission) {
-    await applications.submitApplicationInTransaction(tx, {
-      attemptId: attempt.id,
-      submittedAt: options.appliedDate ?? undefined,
-    });
+    if (options.appliedDate === null) {
+      // The job form can record an applied stage with an unknown date.
+      if (plan.kind !== "attempt" || plan.currentStageCategory === ATTEMPT_STAGE.SUBMITTED) {
+        await applications.updateStage(attempt.id, ATTEMPT_STAGE.SUBMITTED, tx);
+      }
+    } else {
+      await applications.submitApplicationInTransaction(tx, {
+        attemptId: attempt.id,
+        submittedAt: options.appliedDate,
+      });
+    }
   }
 
   if (plan.kind === "attempt") {
@@ -344,12 +352,44 @@ export async function updateOpportunityFromJobForm(
     );
     assertNoLegacyResumeBinding(input.resume);
 
-    await syncApplicationFromUiStatus(db, userId, updated.id, status.value, {
-      applied: input.applied,
-      appliedDate: input.dateApplied ?? null,
-      sourceUrl: input.jobUrl ?? null,
-      env,
-    }, tx);
+    const attempts = await tx.applicationAttempt.findMany({
+      where: { jobOpportunityId: updated.id, userId, archivedAt: null },
+      select: {
+        id: true,
+        submittedAt: true,
+        currentStageCategory: true,
+        outcome: true,
+        createdAt: true,
+      },
+      orderBy: [{ submittedAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    });
+    const appliedAttempts = attempts.filter(isAppliedAttempt);
+    const currentStatus = deriveUiStatus({
+      archivedAt: updated.archivedAt,
+      opportunityStatus: updated.status,
+      attempt: pickLatestAttempt(attempts),
+    });
+
+    if (input.dateApplied && appliedAttempts.length > 0) {
+      // Correct the attempt that supplies the list date. For stage-only
+      // history, attach the date to the most recent applied attempt.
+      const attempt =
+        appliedAttempts.find(({ submittedAt }) => submittedAt !== null) ??
+        pickLatestAttempt(appliedAttempts)!;
+      await tx.applicationAttempt.update({
+        where: { id: attempt.id },
+        data: { submittedAt: input.dateApplied },
+      });
+    }
+
+    if (currentStatus !== status.value || (input.applied && appliedAttempts.length === 0)) {
+      await syncApplicationFromUiStatus(db, userId, updated.id, status.value, {
+        applied: input.applied,
+        appliedDate: appliedAttempts.length === 0 ? (input.dateApplied ?? null) : null,
+        sourceUrl: input.jobUrl ?? null,
+        env,
+      }, tx);
+    }
 
     return updated;
   });

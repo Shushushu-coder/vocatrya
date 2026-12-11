@@ -176,6 +176,9 @@ export function AddJob({
   const { setValue, reset, watch, getValues } = form;
 
   const appliedValue = watch("applied");
+  const selectedStatus = watch("status");
+  const appliedStatusSelected =
+    !!selectedStatus && selectedStatus === statusIdByValue.get("applied");
 
   const loadResumes = useCallback(async () => {
     try {
@@ -271,16 +274,23 @@ export function AddJob({
           : data.dueDate
             ? dateOnlyFromPickerDate(data.dueDate)
             : null;
+      const jobData = {
+        ...data,
+        dateApplied:
+          editJob && !form.getFieldState("dateApplied").isDirty
+            ? undefined
+            : data.dateApplied,
+      };
       const payload = hideUnsupportedAbFields
         ? {
-            ...data,
+            ...jobData,
             resume: undefined,
             coverLetter: undefined,
             tags: [],
             dueDate: undefined,
             deadlineOn,
           }
-        : data;
+        : jobData;
       const result = editJob ? await updateJob(payload) : await addJob(payload);
       toastActionResult(result, {
         success: editJob ? t("jobs.updatedSuccess") : t("jobs.createdSuccess"),
@@ -319,13 +329,10 @@ export function AddJob({
     setDialogOpen(true);
   };
 
-  // What the applied switch generated for the current draft, so switching it
-  // back off undoes exactly those values — and nothing the user typed after.
+  // Restore the draft's previous status if the user toggles off without changing it.
   const appliedDraftAutoFill = useRef<{
     statusId?: string;
     prevStatusId?: string;
-    dateApplied?: Date;
-    prevDateApplied?: Date;
   } | null>(null);
 
   const jobAppliedChange = (applied: boolean) => {
@@ -343,31 +350,15 @@ export function AddJob({
           ? statusIdByValue.get("applied")
           : undefined;
       if (appliedStatusId) setValue("status", appliedStatusId);
-      // appliedDate records the FIRST application only — never overwrite a
-      // date the form already carries.
-      const prevDateApplied = getValues("dateApplied");
-      const generatedDate = prevDateApplied ?? new Date();
-      if (!prevDateApplied) setValue("dateApplied", generatedDate);
       appliedDraftAutoFill.current = {
         statusId: appliedStatusId,
         prevStatusId,
-        dateApplied: prevDateApplied ? undefined : generatedDate,
-        prevDateApplied,
       };
       return;
     }
-    // Switching the draft back off clears only the values this toggle
-    // generated; edits made on top of them afterwards are kept.
     const auto = appliedDraftAutoFill.current;
     appliedDraftAutoFill.current = null;
-    if (!auto) return;
-    if (
-      auto.dateApplied &&
-      getValues("dateApplied")?.getTime() === auto.dateApplied.getTime()
-    ) {
-      setValue("dateApplied", auto.prevDateApplied);
-    }
-    if (auto.statusId && getValues("status") === auto.statusId) {
+    if (auto?.statusId && getValues("status") === auto.statusId) {
       setValue("status", auto.prevStatusId as string);
     }
   };
@@ -674,9 +665,15 @@ export function AddJob({
                       <FormItem className="flex flex-col">
                         <FormLabel>{t("jobs.dateApplied")}</FormLabel>
                         <DatePicker
-                          field={field}
+                          field={{
+                            ...field,
+                            onChange: (date: Date | undefined) => {
+                              if (date) field.onChange(date);
+                            },
+                          }}
                           presets={false}
-                          isEnabled={appliedValue}
+                          captionLayout
+                          isEnabled={appliedValue || appliedStatusSelected}
                         />
                         <FormMessage />
                       </FormItem>

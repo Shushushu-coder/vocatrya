@@ -218,11 +218,12 @@ export const addJob = async (
     });
     const statusRow = await prisma.jobStatus.findUnique({
       where: { id: status },
-      select: { id: true },
+      select: { id: true, value: true },
     });
     if (!statusRow) {
       throw new Error("Job status not found");
     }
+    const isApplied = applied || statusRow.value === "applied";
     const job = await createJobRecord({
       jobTitleId: title,
       companyId: company,
@@ -232,13 +233,13 @@ export const addJob = async (
       salaryRange: salaryRange || null,
       companySize,
       dueDate,
-      appliedDate: applied ? (dateApplied ?? new Date()) : null,
+      appliedDate: isApplied ? (dateApplied ?? null) : null,
       description: jobDescription,
       jobType: type,
       workplaceType,
       userId: user.id,
       jobUrl,
-      applied,
+      applied: isApplied,
       resumeId,
       coverLetterId,
       tagIds: tags ?? [],
@@ -347,7 +348,6 @@ export const updateJob = async (
         resumeId: true,
         coverLetterId: true,
         applied: true,
-        appliedDate: true,
         tags: { select: { id: true } },
       },
     });
@@ -371,12 +371,13 @@ export const updateJob = async (
     });
     const statusRow = await prisma.jobStatus.findUnique({
       where: { id: status },
-      select: { id: true },
+      select: { id: true, value: true },
     });
     if (!statusRow) {
       throw new Error("Job status not found");
     }
 
+    const isApplied = current.applied || applied || statusRow.value === "applied";
     const job = await prisma.job.update({
       where: {
         id,
@@ -391,16 +392,8 @@ export const updateJob = async (
         salaryRange: salaryRange || null,
         companySize,
         dueDate: dueDate,
-        // applied is an irreversible historical fact, and appliedDate records
-        // the first application only — a plain edit can set the flag once or
-        // correct a missing date on an already-applied job, but can never
-        // unset the flag or rewrite the original timestamp.
-        applied: current.applied || applied,
-        appliedDate: current.applied
-          ? (current.appliedDate ?? dateApplied ?? null)
-          : applied
-            ? (dateApplied ?? new Date())
-            : null,
+        applied: isApplied,
+        appliedDate: isApplied ? dateApplied : null,
         description: jobDescription,
         jobType: type,
         workplaceType,

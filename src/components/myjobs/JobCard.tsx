@@ -96,7 +96,8 @@ export function JobCard({
         )}
         <span className="flex items-center gap-1 whitespace-nowrap">
           <Calendar className="h-3.5 w-3.5 shrink-0" />
-          {job.appliedDate ? formatDate(job.appliedDate) : t("jobs.notApplied")}
+          <span>{t("jobs.dateApplied")}</span>
+          <span>{job.appliedDate ? formatDate(job.appliedDate) : t("common.notAvailable")}</span>
         </span>
           <span className="flex min-w-0 items-center gap-1">
             <PlusCircle className="h-3.5 w-3.5 shrink-0" />

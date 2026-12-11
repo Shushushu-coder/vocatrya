@@ -197,6 +197,41 @@ describe("Phase 7 opportunity/application cutover", () => {
     expect(listed.data[0].abCompat.resumeUnsupported).toBe(true);
   });
 
+  it("shows a manually corrected application date in the list after reloading", async () => {
+    const form = {
+      title: titleId,
+      company: companyId,
+      type: "full-time",
+      status: interviewStatusId,
+      jobDescription: "Imported from my own records",
+      applied: true,
+    };
+    const created = await createOpportunityFromJobForm(prisma, userId, form, FEATURE_ON);
+    const originalAttempt = await prisma.applicationAttempt.findFirstOrThrow({
+      where: { jobOpportunityId: created.id },
+    });
+    expect(originalAttempt.submittedAt).toBeNull();
+    const before = await listOpportunitiesAsJobs(prisma, userId, {});
+    expect(before.data[0]).toMatchObject({ id: created.id, applied: true, appliedDate: null });
+
+    const edit = { ...form, id: created.id };
+    const firstDate = new Date("2026-09-04T00:00:00.000Z");
+    const correctedDate = new Date("2026-09-02T00:00:00.000Z");
+    await updateOpportunityFromJobForm(prisma, userId, { ...edit, dateApplied: firstDate }, FEATURE_ON);
+    await updateOpportunityFromJobForm(prisma, userId, { ...edit, dateApplied: correctedDate }, FEATURE_ON);
+    await updateOpportunityFromJobForm(prisma, userId, edit, FEATURE_ON);
+
+    expect(await prisma.applicationAttempt.findMany({ where: { jobOpportunityId: created.id } }))
+      .toEqual([expect.objectContaining({
+        id: originalAttempt.id,
+        submittedAt: correctedDate,
+        currentStageCategory: ATTEMPT_STAGE.INTERVIEW,
+      })]);
+    const listed = await listOpportunitiesAsJobs(prisma, userId, {});
+    expect(listed.data[0]).toMatchObject({ id: created.id, applied: true, appliedDate: correctedDate });
+    expect(listed.data[0].createdAt).toEqual(created.createdAt);
+  });
+
   it("marks submitted as an ApplicationAttempt without resume provenance", async () => {
     const created = await createOpportunityFromJobForm(
       prisma,
