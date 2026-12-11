@@ -1,6 +1,6 @@
 import "server-only";
 import { isLoopbackHostedEndpoint } from "./managed-availability";
-import { ManagedError, MANAGED_ERROR_CODES, type ManagedInvocationReceipt, type ManagedInvocation, type ManagedTextResult, type ManagedStreamEvent, type ManagedModelDTO } from "./managed-contract";
+import { ManagedError, MANAGED_ERROR_CODES, type ManagedInvocationReceipt, type ManagedInvocation, type ManagedTextResult, type ManagedStreamEvent, type ManagedModelDTO, type ManagedToolCall } from "./managed-contract";
 import { managedAiProvenanceV1Schema, type ManagedAiProvenanceV1 } from "./managed-provenance";
 import { invalidateManagedPreflightCacheForUser } from "./managed-preflight-cache";
 
@@ -138,6 +138,29 @@ function receiptError(body: unknown, invocationKey?: string): ManagedError | nul
     invocationKey: value.invocationKey, status: value.status as ManagedInvocationReceipt["status"], settlement: value.settlement as ManagedInvocationReceipt["settlement"] };
   return new ManagedError(receipt.executionState === "UNKNOWN" ? "INVOCATION_STATUS_UNKNOWN" : receipt.executionState === "IN_PROGRESS" ? "INVOCATION_IN_PROGRESS" : "INVOCATION_REPLAYED", receipt);
 }
+
+function optionalUsageNumber(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new ManagedError("GATEWAY_RESPONSE");
+  return value;
+}
+
+function parseManagedToolCalls(raw: unknown): ManagedToolCall[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 32) throw new ManagedError("GATEWAY_RESPONSE");
+  return raw.map((item) => {
+    const call = item as ManagedToolCall | null;
+    if (!call || typeof call !== "object" || call.type !== "function" ||
+      typeof call.id !== "string" || !call.id || call.id.length > 256 ||
+      !call.function || typeof call.function !== "object" ||
+      typeof call.function.name !== "string" || !call.function.name || call.function.name.length > 128 ||
+      typeof call.function.arguments !== "string" || call.function.arguments.length > 256 * 1024) {
+      throw new ManagedError("GATEWAY_RESPONSE");
+    }
+    return { id: call.id, type: "function", function: { name: call.function.name, arguments: call.function.arguments } };
+  });
+}
+
 export class HostedManagedClient {
   private readonly base: string;
   constructor(private readonly sessions: HostedSessionProvider = new DesktopHostedSessionProvider(), base = endpoint(), private readonly fetchImpl: typeof fetch = fetch) {
@@ -154,16 +177,17 @@ export class HostedManagedClient {
     const requestSignal = timeoutMs === undefined ? signal : AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
     try {
       requestSignal?.throwIfAborted();
-      const hasAttachments =
+      const hasLargePayload =
         typeof body === "object" &&
         body !== null &&
-        Array.isArray((body as ManagedInvocation).attachments) &&
-        ((body as ManagedInvocation).attachments?.length ?? 0) > 0;
+        ((Array.isArray((body as ManagedInvocation).attachments) &&
+          ((body as ManagedInvocation).attachments?.length ?? 0) > 0) ||
+          (body as ManagedInvocation).messages !== undefined);
       const response = await this.fetchImpl(`${this.base}/v1/${path}`, { cache: "no-store", method: body === undefined ? "GET" : "POST", redirect: "error",
         headers: {
           authorization: `Bearer ${token}`,
           "content-type": "application/json",
-          ...(hasAttachments ? { "x-vocatrya-multimodal": "1" } : {}),
+          ...(hasLargePayload ? { "x-vocatrya-multimodal": "1" } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body), signal: requestSignal });
       if (!response.ok) {
@@ -191,7 +215,7 @@ export class HostedManagedClient {
     if (!body || typeof body.revision !== "string" || !Array.isArray(body.models) || body.models.some((model: ManagedModelDTO) =>
       !model || typeof model.modelKey !== "string" || typeof model.displayName !== "string" || typeof model.enabled !== "boolean" || typeof model.available !== "boolean" ||
       !model.capabilities || ["text", "streaming", "structuredOutput", "tools"].some(key => typeof model.capabilities[key as keyof typeof model.capabilities] !== "boolean"))) throw new ManagedError("GATEWAY_RESPONSE");
-    return { revision: body.revision, models: body.models.map((model: ManagedModelDTO) => ({ modelKey: model.modelKey, displayName: model.displayName, enabled: model.enabled, available: model.available, capabilities: { text: model.capabilities.text, streaming: model.capabilities.streaming, structuredOutput: model.capabilities.structuredOutput, tools: false } })) };
+    return { revision: body.revision, models: body.models.map((model: ManagedModelDTO) => ({ modelKey: model.modelKey, displayName: model.displayName, enabled: model.enabled, available: model.available, capabilities: { text: model.capabilities.text, streaming: model.capabilities.streaming, structuredOutput: model.capabilities.structuredOutput, tools: model.capabilities.tools } })) };
   }
   async bind(userId: string, input: { modelKey: string; business: string; resourceKey: string }, signal?: AbortSignal): Promise<ManagedAiProvenanceV1> {
     const body = await (await this.request(userId, "bindings", input, signal, signal ? undefined : 10000)).json();
@@ -206,7 +230,18 @@ export class HostedManagedClient {
     const parsed = managedAiProvenanceV1Schema.safeParse(body.provenance);
     if (!parsed.success || parsed.data.managedBindingId !== input.bindingId || parsed.data.requestedModelKey !== input.modelKey ||
       body.structuredStrategy !== (input.structuredOutput ? "PROMPT_AND_VALIDATE" : null) || (body.stopReason !== null && typeof body.stopReason !== "string")) throw new ManagedError("GATEWAY_RESPONSE");
-    return { executionState: "EXECUTED", text: body.text, model: body.model, provenance: parsed.data, structuredStrategy: body.structuredStrategy, stopReason: body.stopReason };
+    const toolCalls = parseManagedToolCalls(body.toolCalls);
+    return {
+      executionState: "EXECUTED",
+      text: body.text,
+      model: body.model,
+      provenance: parsed.data,
+      structuredStrategy: body.structuredStrategy,
+      stopReason: body.stopReason,
+      inputTokens: optionalUsageNumber(body.inputTokens),
+      outputTokens: optionalUsageNumber(body.outputTokens),
+      ...(toolCalls?.length ? { toolCalls } : {}),
+    };
   }
   async *streamText(userId: string, input: ManagedInvocation, signal?: AbortSignal): AsyncGenerator<ManagedStreamEvent> {
     const controller = new AbortController();
@@ -233,10 +268,28 @@ export class HostedManagedClient {
           buffer = buffer.slice(index + 1);
           if (event?.type === "error") throw new ManagedError(MANAGED_ERROR_CODES.includes(event.code) ? event.code : "GATEWAY_RESPONSE");
           if (event?.type === "text-delta" && typeof event.delta === "string") yield { type: "text-delta", delta: event.delta };
-          else if (event?.type === "completed") {
+          else if (event?.type === "tool-input-start" && typeof event.toolCallId === "string" && event.toolCallId.length > 0 && typeof event.toolName === "string" && event.toolName.length > 0) {
+            yield { type: "tool-input-start", toolCallId: event.toolCallId, toolName: event.toolName };
+          } else if (event?.type === "tool-input-delta" && typeof event.toolCallId === "string" && event.toolCallId.length > 0 && typeof event.delta === "string") {
+            yield { type: "tool-input-delta", toolCallId: event.toolCallId, delta: event.delta };
+          } else if (event?.type === "tool-input-end" && typeof event.toolCallId === "string" && event.toolCallId.length > 0) {
+            yield { type: "tool-input-end", toolCallId: event.toolCallId };
+          } else if (event?.type === "tool-call" && typeof event.toolCallId === "string" && event.toolCallId.length > 0 && typeof event.toolName === "string" && event.toolName.length > 0 && typeof event.input === "string") {
+            yield { type: "tool-call", toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
+          } else if (event?.type === "completed") {
             const parsed = managedAiProvenanceV1Schema.safeParse(event.provenance);
-            if (!parsed.success || event.model !== input.modelKey || parsed.data.managedBindingId !== input.bindingId || parsed.data.requestedModelKey !== input.modelKey || buffer.trim()) throw new ManagedError("GATEWAY_RESPONSE");
-            yield { type: "completed", executionState: "EXECUTED", model: event.model, provenance: parsed.data }; return;
+            if (!parsed.success || event.model !== input.modelKey || parsed.data.managedBindingId !== input.bindingId || parsed.data.requestedModelKey !== input.modelKey || buffer.trim() ||
+              (event.stopReason !== undefined && typeof event.stopReason !== "string")) throw new ManagedError("GATEWAY_RESPONSE");
+            yield {
+              type: "completed",
+              executionState: "EXECUTED",
+              model: event.model,
+              provenance: parsed.data,
+              ...(event.stopReason !== undefined ? { stopReason: event.stopReason } : {}),
+              inputTokens: optionalUsageNumber(event.inputTokens),
+              outputTokens: optionalUsageNumber(event.outputTokens),
+            };
+            return;
           } else throw new ManagedError("GATEWAY_RESPONSE");
         }
         if (buffer.length > 256 * 1024) throw new ManagedError("GATEWAY_RESPONSE");
