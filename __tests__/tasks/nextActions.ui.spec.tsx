@@ -196,6 +196,32 @@ describe("JourneySection", () => {
     expect(add).toBeEnabled();
   });
 
+  it.each([
+    ["技能", "extensionSkills", "/dashboard/extensions?tab=skills"],
+    ["连接与工具", "extensionConnections", "/dashboard/extensions?tab=connections"],
+    ["配套工具", "extensionCompanion", "/dashboard/extensions?tab=companion"],
+    ["Notion", "extensionNotion", "/dashboard/extensions/notion"],
+    ["飞书", "extensionFeishu", "/dashboard/extensions/feishu"],
+    ["招聘邮件", "extensionEmail", "/dashboard/extensions/email"],
+    ["自动网申", "extensionAutoApply", "/dashboard/extensions/auto-apply"],
+    ["面试练习", "interview", "/dashboard/interview"],
+    ["开始模拟面试", "startInterview", "/dashboard/interview/new"],
+    ["我的简历", "resumes", "/dashboard/profile/resumes"],
+    ["网申资料", "materials", "/dashboard/profile"],
+    ["新建面试题", "addQuestion", "/dashboard/questions?add-question=true"],
+  ])("finds and pins the direct destination for %s", async (query, id, href) => {
+    const user = userEvent.setup();
+    const { unmount } = render(<JourneySection jobsAbRead />);
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    await user.type(screen.getByRole("searchbox"), query);
+    await user.click(screen.getByTestId(`quick-shortcut-add-${id}`));
+    expect(readQuickShortcutIds()).toContain(id);
+
+    unmount();
+    render(<JourneySection jobsAbRead />);
+    expect(screen.getByTestId(`quick-shortcut-${id}`)).toHaveAttribute("href", href);
+  });
+
   it("opens a saved Voca shortcut directly with zero network side effects", async () => {
     writeQuickShortcutIds(["voca"]);
     const user = userEvent.setup();

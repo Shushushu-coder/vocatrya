@@ -24,6 +24,15 @@ export const STATIC_QUICK_SHORTCUT_IDS = [
   "addQuestion",
   "analytics",
   "extensions",
+  "extensionConnections",
+  "extensionSkills",
+  "extensionCompanion",
+  "extensionNotion",
+  "extensionFeishu",
+  "extensionEmail",
+  "extensionAutoApply",
+  "interview",
+  "startInterview",
 ] as const;
 
 export type StaticQuickShortcutId = (typeof STATIC_QUICK_SHORTCUT_IDS)[number];
