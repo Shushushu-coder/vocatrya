@@ -849,7 +849,7 @@ describe("executeTextStream", () => {
       nativeBusinessMcp: BUSINESS_MCP,
       businessTurn: BUSINESS_TURN,
     });
-    expect(unsupported).toEqual({ ok: false, code: "TOOL_BRIDGE_UNAVAILABLE" });
+    expect(unsupported).toEqual({ ok: false, code: "PERMISSION_BOUNDARY_NOT_READY" });
 
     const oldOpencode = businessService({
       backendKind: "OPENCODE_RUNTIME",

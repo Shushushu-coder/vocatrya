@@ -1888,7 +1888,7 @@ function createConnectionService({
       const { adapter, connection } = resolved;
       completedOperationId = resolved.resolved.operationId;
       if (businessMcp && adapter.supportsNativeBusinessMcp !== true) {
-        return fail(CONNECTION_OP_CODES.TOOL_BRIDGE_UNAVAILABLE);
+        return fail(CONNECTION_OP_CODES.PERMISSION_BOUNDARY_NOT_READY);
       }
 
       if (

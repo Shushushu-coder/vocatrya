@@ -120,6 +120,7 @@ export function nativeChatResponse(input: {
   request.abort = () => controller.abort();
   const signal = AbortSignal.any([input.signal, controller.signal, AbortSignal.timeout(120000)]);
   let failed = false;
+  let wroteTodayPlanReceipt = false;
   const stream = createUIMessageStream({
     originalMessages: request.messages,
     execute: async ({ writer }) => {
@@ -168,6 +169,7 @@ export function nativeChatResponse(input: {
         } else if (event.type === "native-event" && (event.kind === "tool_call" || event.kind === "tool_result")) {
           closeText();
           const merged = mergeNativeToolPart(toolParts.get(event.itemId), event);
+          if (merged.todayPlanReceipt) wroteTodayPlanReceipt = true;
           toolParts.set(event.itemId, merged);
           writer.write({
             type: AGENT_NATIVE_TOOL_PART_TYPE,
@@ -191,7 +193,7 @@ export function nativeChatResponse(input: {
     },
     onError: error => { failed = true; return formatAgentStreamError(error); },
     onFinish: async ({ messages, isAborted }: { messages: UIMessage[]; isAborted: boolean }) => {
-      if (isAborted || failed || signal.aborted) await cancelConversationRequest(request.userId, request.conversationId, request.requestId);
+      if ((isAborted || failed || signal.aborted) && !wroteTodayPlanReceipt) await cancelConversationRequest(request.userId, request.conversationId, request.requestId);
       else await finishConversationRequest(request, messages);
     },
   });

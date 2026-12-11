@@ -197,7 +197,9 @@ describe("ACP vocatrya_business turn driver", () => {
       name: "mcp__vocatrya_business__task_write",
       kind: "other",
     });
-    expect(h.toolPatch({ toolCallId: "approval", status: "completed" })).toEqual([]);
+    expect(h.toolPatch({
+      toolCallId: "approval", status: "completed", rawOutput: { content: [] },
+    })).toEqual([]);
     const receipt = JSON.stringify({
       status: "approval_required", saved: false, tool: "task_write", proposalId: "proposal-1",
     });

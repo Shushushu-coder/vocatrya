@@ -665,8 +665,8 @@ export async function checkStreamingTurnReadiness(input: {
     }
     if (bridge?.supported !== true) {
       fail(
-        AI_BUSINESS_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
-        "The account CLI does not expose the controlled vocatrya_business bridge",
+        AI_BUSINESS_ERROR_CODES.PERMISSION_BOUNDARY_NOT_READY,
+        "The account CLI is not verified for the controlled vocatrya_business tool boundary",
       );
     }
     if (

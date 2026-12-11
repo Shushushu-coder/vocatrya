@@ -378,6 +378,35 @@ describe("unifiedTurnOrchestrator — ACCOUNT_BUSINESS_MCP_V1", () => {
     expect(resolveNativeBusinessTicket(ticketToken)).toBeNull();
   });
 
+  it("persists an undo receipt when the runtime fails after a committed plan write", async () => {
+    const { row, request } = await createConversation();
+    let operationId = "";
+    mocks.executeAIConnectionTextStream.mockImplementation(async function* (input: BusinessStreamInput) {
+      const ticket = resolveNativeBusinessTicket(input.nativeBusinessMcp.token);
+      const result = await executeNativeBusinessToolCall({
+        record: ticket!,
+        name: "today_plan",
+        args: { action: "add", target: "today", items: ["已保存的任务"] },
+        db,
+      });
+      operationId = JSON.parse(receiptText(result)).operationId;
+      throw new AIBusinessError("TOOL_BRIDGE_UNAVAILABLE", "runtime disconnected");
+    });
+    const wire = await consumeResponse(await unifiedChatResponse(orchestrationInput(row, request)));
+    expect(wire).toContain("data-native-tool");
+    expect(wire).toContain("TOOL_BRIDGE_UNAVAILABLE");
+    const persisted = await db.chatConversation.findUniqueOrThrow({ where: { id: row.id } });
+    expect(JSON.parse(persisted.messages).at(-1)).toMatchObject({
+      role: "assistant",
+      parts: [{
+        type: AGENT_NATIVE_TOOL_PART_TYPE,
+        data: { todayPlanReceipt: { operationId, undoable: true } },
+      }],
+    });
+    const turn = await db.chatTurn.findFirstOrThrow({ where: { conversationId: row.id } });
+    expect(turn.status).toBe("FAILED");
+  });
+
   it("returns the attributed bridge preflight failure before opening a stream", async () => {
     const { row, request } = await createConversation();
     mocks.precheckUnifiedPlanSteps.mockRejectedValue(

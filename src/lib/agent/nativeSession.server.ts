@@ -779,6 +779,11 @@ export async function* executeNativeTurn(input: {
     }
     if (signal.aborted) throw new DOMException("Stopped", "AbortError");
     throw lost();
+  } catch (error) {
+    if (!signal.aborted && sawSession && currentThreadId) {
+      yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, currentThreadId, null);
+    }
+    throw error;
   } finally {
     revokeNativeBusinessTicket(businessTicket.token);
     await reader.cancel().catch(() => {});
@@ -931,6 +936,9 @@ export async function* executeAccountBusinessTurn(input: {
       yield normalized;
     }
   } catch (error) {
+    if (!signal.aborted) {
+      yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, sessionId, turnKey);
+    }
     if (error instanceof AIBusinessError) {
       throw new AIBusinessError(
         error.code,

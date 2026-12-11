@@ -592,6 +592,17 @@ export async function unifiedChatResponse(input: {
   let lastManagedStep: ResolvedUnifiedStepTarget | null = null;
   let createdTurnId: string | null = existingRetryTurn?.id ?? null;
   const producedMessages: UIMessage[] = [];
+  const receiptMessages = new Map<string, UIMessage>();
+  const recordTodayPlanReceipt = (messageId: string, metadata: UIMessage["metadata"], data: AgentNativeToolPartData) => {
+    if (!data.todayPlanReceipt) return;
+    const message: UIMessage = receiptMessages.get(messageId) ?? { id: messageId, role: "assistant", metadata, parts: [] };
+    message.parts.push({
+      type: AGENT_NATIVE_TOOL_PART_TYPE,
+      id: `native-tool-${data.itemId}`,
+      data,
+    } as UIMessage["parts"][number]);
+    receiptMessages.set(messageId, message);
+  };
   request.responseMessageIds = [];
 
   const stream = createUIMessageStream({
@@ -975,6 +986,7 @@ export async function unifiedChatResponse(input: {
                   occurredAt: event.occurredAt,
                 };
                 toolParts.set(event.itemId, merged);
+                recordTodayPlanReceipt(stepMessageId, stepMetadata, merged);
                 writer.write({
                   type: AGENT_NATIVE_TOOL_PART_TYPE,
                   id: `native-tool-${event.itemId}`,
@@ -1238,6 +1250,7 @@ export async function unifiedChatResponse(input: {
                   occurredAt: event.occurredAt,
                 };
                 toolParts.set(event.itemId, merged);
+                recordTodayPlanReceipt(stepMessageId, stepMetadata, merged);
                 writer.write({
                   type: AGENT_NATIVE_TOOL_PART_TYPE,
                   id: `native-tool-${event.itemId}`,
@@ -1638,7 +1651,16 @@ export async function unifiedChatResponse(input: {
             })
             .catch(() => undefined);
         }
-        await cancelConversationRequest(userId, conversationId, request.requestId);
+        if (receiptMessages.size > 0) {
+          const completed = new Set(producedMessages.map(message => message.id));
+          await finishConversationRequest(request, stubConsumedPastes([
+            ...messages,
+            ...producedMessages,
+            ...[...receiptMessages.values()].filter(message => !completed.has(message.id)),
+          ]));
+        } else {
+          await cancelConversationRequest(userId, conversationId, request.requestId);
+        }
         return;
       }
 
@@ -1676,6 +1698,18 @@ export async function unifiedChatResponse(input: {
         }
       } else {
         persistedMessages = finalMessages;
+      }
+      for (const [id, receiptMessage] of receiptMessages) {
+        const messageIndex = persistedMessages.findIndex(message => message.id === id);
+        if (messageIndex === -1) persistedMessages.push(receiptMessage);
+        else {
+          const message = persistedMessages[messageIndex];
+          const receiptIds = new Set(message.parts.filter(isAgentNativeToolPart)
+            .filter(part => part.data.todayPlanReceipt).map(part => part.data.itemId));
+          const missing = receiptMessage.parts.filter(part =>
+            isAgentNativeToolPart(part) && !receiptIds.has(part.data.itemId));
+          if (missing.length > 0) persistedMessages[messageIndex] = { ...message, parts: [...message.parts, ...missing] };
+        }
       }
       await finishConversationRequest(request, stubConsumedPastes(persistedMessages));
       await prisma.chatConversation

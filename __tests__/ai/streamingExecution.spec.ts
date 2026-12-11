@@ -438,7 +438,7 @@ describe("checkStreamingTurnReadiness", () => {
         requireBusinessMcp: true,
         deps: { execUrl: "http://x", internalToken: "t", fetchImpl: unsupportedFetch as never },
       }),
-    ).rejects.toMatchObject({ code: "TOOL_BRIDGE_UNAVAILABLE" });
+    ).rejects.toMatchObject({ code: "PERMISSION_BOUNDARY_NOT_READY" });
   });
 });
 

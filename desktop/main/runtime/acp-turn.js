@@ -286,7 +286,12 @@ function resultSummaryFromToolState(state) {
   if (direct) return direct;
   const contentText = textFromContentBlocks(state?.content);
   if (contentText) return contentText;
-  if (isPlainObject(state?.rawOutput)) return JSON.stringify(state.rawOutput);
+  const raw = state?.rawOutput;
+  if (Array.isArray(raw) && raw.length === 0) return undefined;
+  if (isPlainObject(raw)) {
+    if (isPlainObject(raw.structuredContent)) return JSON.stringify(raw.structuredContent);
+    if (Array.isArray(raw.content) || Object.keys(raw).length === 0) return undefined;
+  }
   return boundedJsonSummary(state?.rawOutput);
 }
 
