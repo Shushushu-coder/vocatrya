@@ -690,17 +690,17 @@ export const AgentSearchPastConversationsSchema = z.object({
 export type AgentSearchPastConversationsInput = z.infer<typeof AgentSearchPastConversationsSchema>;
 
 // ─── QUESTIONS ───────────────────────────────────────────────────────────
-// list_questions folds search into one read tool: a keyword filter plus an
-// optional tag-label filter over the user's own bank. Soft-deleted and
-// inactive rows never surface — the archive invariance contract applies to
-// question reads exactly as it does to jobs.
+// list_questions folds search, folder filtering, and full-answer reads into one
+// read tool over the user's own bank. Soft-deleted and inactive rows never
+// surface — the archive invariance contract applies to question reads exactly
+// as it does to jobs.
 export const AgentListQuestionsSchema = z.object({
   query: z
     .string()
     .max(200)
     .optional()
     .describe(
-      "Optional text search over question text and reference answers. Omit it, or pass an empty string, for no text filter.",
+      "Optional text search over question text, reference answers, and folder names. Omit it, or pass an empty string, for no text filter.",
     ),
   tag: z
     .string()
@@ -708,6 +708,27 @@ export const AgentListQuestionsSchema = z.object({
     .optional()
     .describe(
       "Optional tag label restricting results to questions carrying that tag, written as the user wrote it. Matching is exact on the normalized tag name; an unknown label returns a tag_not_found result listing the available tags.",
+    ),
+  folder: z
+    .string()
+    .max(80)
+    .optional()
+    .describe(
+      "Optional folder name restricting results to questions in that folder (or 'uncategorized' / '未归类' for unfiled questions). Matching is exact on the normalized folder name; an unknown name returns a folder_not_found result listing availableFolders.",
+    ),
+  questionIds: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(10)
+    .optional()
+    .describe(
+      "Optional list of 1-10 question ids (as returned by a previous list_questions call) to fetch specific questions with their full answers.",
+    ),
+  includeAnswers: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set true to include full plain-text reference answers (bounded) instead of only 200-char answerPreview snippets. Defaults to true when questionIds is passed, false otherwise. Always set true before analyzing, reviewing, or improving the user's answers.",
     ),
   limit: z
     .number()

@@ -266,15 +266,25 @@ export type AgentListJobsResult =
   | { status: "unavailable"; reason: string };
 
 // ─── QUESTIONS ──────────────────────────────────────────────────────────
-// What list_questions returns to the model AND to the result card. The full
-// answer never rides here — follow-ups answer from answerPreview, and the
-// card only needs enough to name each question.
+// What list_questions returns to the model AND to the result card. Full
+// answers are opt-in (includeAnswers=true or questionIds) so routine browsing
+// stays compact while answer analysis reads the complete text.
+export type AgentQuestionFolderSummary = {
+  id: string;
+  name: string;
+  questionCount: number;
+};
+
 export type AgentQuestionSummary = {
   id: string;
   question: string;
   hasAnswer: boolean;
   /** Plain-text excerpt of the stored answer, bounded by getDescriptionExcerpt. */
   answerPreview: string | null;
+  /** Full plain-text answer (bounded), returned when includeAnswers or questionIds is requested. */
+  answer?: string | null;
+  answerTruncated?: boolean;
+  folder: { id: string; name: string } | null;
   tags: { id: string; label: string }[];
   category: string | null;
   createdAt: string | null;
@@ -284,12 +294,14 @@ export type AgentListQuestionsResult =
   | {
       status: "ok";
       questions: AgentQuestionSummary[];
+      folders?: AgentQuestionFolderSummary[];
       total: number;
       truncated: boolean;
       offset?: number;
       hasMore?: boolean;
     }
   | { status: "tag_not_found"; tag: string; availableTags: string[] }
+  | { status: "folder_not_found"; folder: string; availableFolders: string[] }
   | { status: "unavailable"; reason: string };
 
 export type AgentQuestionsWriteItemResult = {

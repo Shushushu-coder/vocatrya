@@ -2546,6 +2546,8 @@
     "questionsUnavailable": "当前无法读取面试题库 — {reason}",
     "questionTagNotFound": "没有找到标签「{tag}」。",
     "questionAvailableTags": "可用标签：{tags}",
+    "questionFolderNotFound": "没有找到文件夹「{folder}」。",
+    "questionAvailableFolders": "可用文件夹：{folders}",
     "listedQuestions": "当前题库可见 {count} 道面试题。",
     "listedQuestionsTruncated": "当前题库可见 {count} 道面试题，列表已截断。",
     "questionHasAnswer": "有参考答案",

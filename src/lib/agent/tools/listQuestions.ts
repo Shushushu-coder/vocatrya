@@ -21,6 +21,15 @@ export function buildListQuestionsTool(userId: string) {
         if (typeof raw?.tag === "string" && raw.tag.trim()) {
           options.tag = raw.tag;
         }
+        if (typeof raw?.folder === "string" && raw.folder.trim()) {
+          options.folder = raw.folder;
+        }
+        if (Array.isArray(raw?.questionIds) && raw.questionIds.length > 0) {
+          options.questionIds = raw.questionIds;
+        }
+        if (typeof raw?.includeAnswers === "boolean") {
+          options.includeAnswers = raw.includeAnswers;
+        }
         if (typeof raw?.limit === "number") {
           options.limit = raw.limit;
         }

@@ -12,6 +12,48 @@ import { stripThinking } from "@/lib/ai/stripThinking";
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
 md.disable(["image", "link", "autolink"]);
 
+// CommonMark's flanking delimiter rules reject emphasis like `**是这三道吗？**如果是`
+// or `分析**「青年力量1面」**的题目` because CJK characters are neither whitespace nor
+// punctuation next to CJK/ASCII punctuation. Relax `*` delimiter flanking only for
+// CJK / fullwidth punctuation adjacency, scoped to this MarkdownIt instance.
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const CJK_PUNCT_RE = /[\u3001-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2014\u2018-\u201F\u2026]/u;
+const ANY_PUNCT_RE = /\p{P}/u;
+
+const BaseStateInline = md.inline.State;
+class CjkFriendlyStateInline extends BaseStateInline {
+  override scanDelims(start: number, canSplitWord: boolean) {
+    const res = super.scanDelims(start, canSplitWord);
+    if (this.src.charCodeAt(start) !== 0x2a) return res;
+
+    const beforeChar = start > 0 ? this.src.charAt(start - 1) : "";
+    const afterPos = start + res.length;
+    const afterChar = afterPos < this.posMax ? this.src.charAt(afterPos) : "";
+
+    if (
+      !res.can_open &&
+      afterChar &&
+      !/\s/.test(afterChar) &&
+      ANY_PUNCT_RE.test(afterChar) &&
+      (CJK_CHAR_RE.test(beforeChar) || CJK_PUNCT_RE.test(afterChar))
+    ) {
+      res.can_open = true;
+    }
+    if (
+      !res.can_close &&
+      beforeChar &&
+      !/\s/.test(beforeChar) &&
+      ANY_PUNCT_RE.test(beforeChar) &&
+      (CJK_CHAR_RE.test(afterChar) || CJK_PUNCT_RE.test(beforeChar))
+    ) {
+      res.can_close = true;
+    }
+
+    return res;
+  }
+}
+md.inline.State = CjkFriendlyStateInline;
+
 export function renderAgentMarkdown(text: string): string {
   const clean = stripThinking(text);
   return clean ? md.render(clean) : "";

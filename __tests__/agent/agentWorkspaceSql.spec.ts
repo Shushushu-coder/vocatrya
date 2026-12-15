@@ -159,11 +159,19 @@ describe("query_workspace_sql legacy isolated SQLite", () => {
       data: { jobId: activeJob.id, createdAt: new Date("2026-01-08T10:00:00.000Z") },
     });
 
+    const questionFolder = await prisma.questionFolder.create({
+      data: {
+        userId,
+        name: "青年力量1面",
+        nameKey: "青年力量1面",
+      },
+    });
     await prisma.question.create({
       data: {
         createdBy: userId,
         question: "Tell me about a TypeScript migration",
         answer: "Use strict incremental migration",
+        folderId: questionFolder.id,
         category: "engineering",
         sourceKind: "USER",
         locale: "en",
@@ -245,8 +253,10 @@ describe("query_workspace_sql legacy isolated SQLite", () => {
     const jobs = expectOk(await run(userId, "SELECT title, status FROM v_active_jobs"));
     expect(jobs.rows).toHaveLength(1);
     expect(JSON.stringify(jobs.rows)).not.toContain("archived posting");
-    const questions = expectOk(await run(userId, "SELECT question FROM v_questions"));
-    expect(questions.rows.map(row => row.question)).toEqual(["Tell me about a TypeScript migration"]);
+    const questions = expectOk(await run(userId, "SELECT question, folderName FROM v_questions"));
+    expect(questions.rows).toEqual([
+      { question: "Tell me about a TypeScript migration", folderName: "青年力量1面" },
+    ]);
   });
 
   it("returns structured invalid_sql for direct sensitive/raw table access", async () => {

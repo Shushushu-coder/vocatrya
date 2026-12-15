@@ -2546,6 +2546,8 @@
     "questionsUnavailable": "Interview questions are unavailable right now — {reason}",
     "questionTagNotFound": "No tag named “{tag}” was found.",
     "questionAvailableTags": "Available tags: {tags}",
+    "questionFolderNotFound": "No folder named “{folder}” was found.",
+    "questionAvailableFolders": "Available folders: {folders}",
     "listedQuestions": "{count} interview questions visible.",
     "listedQuestionsTruncated": "{count} interview questions visible; the list is truncated.",
     "questionHasAnswer": "has reference answer",

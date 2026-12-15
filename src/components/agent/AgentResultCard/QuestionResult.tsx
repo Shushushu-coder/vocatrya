@@ -33,6 +33,20 @@ export function ListQuestionsResult({
       </div>
     );
   }
+  if (output.status === "folder_not_found") {
+    return (
+      <div className="text-sm">
+        <p>{t("agent.questionFolderNotFound", { folder: output.folder })}</p>
+        {output.availableFolders.length > 0 ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("agent.questionAvailableFolders", {
+              folders: output.availableFolders.join(", "),
+            })}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div className="text-sm">
       <p>
@@ -49,6 +63,7 @@ export function ListQuestionsResult({
               <p className="break-words">{question.question}</p>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {[
+                  question.folder?.name ?? null,
                   question.category,
                   question.tags.map((tag) => tag.label).join(", ") || null,
                   question.hasAnswer

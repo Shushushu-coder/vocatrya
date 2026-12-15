@@ -86,6 +86,8 @@ export const WORKSPACE_SQL_VIEW_COLUMNS: Record<WorkspaceSqlViewName, readonly s
     "questionId",
     "question",
     "answer",
+    "folderId",
+    "folderName",
     "category",
     "sourceKind",
     "locale",
@@ -624,6 +626,8 @@ function questionsCte(): string {
       q.id AS questionId,
       q.question AS question,
       q.answer AS answer,
+      q.folderId AS folderId,
+      qf.name AS folderName,
       q.category AS category,
       q.sourceKind AS sourceKind,
       q.locale AS locale,
@@ -637,6 +641,7 @@ function questionsCte(): string {
       ${isoMs("q.createdAt")} AS createdAt,
       ${isoMs("q.updatedAt")} AS updatedAt
     FROM "Question" q
+    LEFT JOIN "QuestionFolder" qf ON qf.id = q.folderId AND qf.userId = q.createdBy
     WHERE q.createdBy = ?
       AND q.deletedAt IS NULL
       AND q.isActive = 1

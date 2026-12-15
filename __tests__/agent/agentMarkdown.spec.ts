@@ -45,4 +45,20 @@ describe("renderAgentMarkdown", () => {
   it("returns an empty string for empty input", () => {
     expect(renderAgentMarkdown("")).toBe("");
   });
+
+  it("renders CJK bold emphasis adjacent to punctuation without leaking raw asterisks", () => {
+    expect(renderAgentMarkdown("**是这三道吗？**如果是，我可以逐题分析。")).toContain(
+      "<strong>是这三道吗？</strong>如果是，我可以逐题分析。",
+    );
+    expect(renderAgentMarkdown("分析**「青年力量1面」**的题目")).toContain(
+      "分析<strong>「青年力量1面」</strong>的题目",
+    );
+    expect(renderAgentMarkdown("你好**“重要”**内容")).toContain(
+      "你好<strong>“重要”</strong>内容",
+    );
+    // Inline code must stay untouched.
+    expect(renderAgentMarkdown("`**是这三道吗？**如果是`")).toContain(
+      "<code>**是这三道吗？**如果是</code>",
+    );
+  });
 });

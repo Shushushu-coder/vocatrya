@@ -44,6 +44,16 @@ async function createTag(label: string, createdBy = userId) {
   });
 }
 
+async function createFolder(name: string, owner = userId) {
+  return db.questionFolder.create({
+    data: {
+      userId: owner,
+      name,
+      nameKey: name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase(),
+    },
+  });
+}
+
 async function createQuestion(input: {
   text: string;
   user?: string;
@@ -51,6 +61,7 @@ async function createQuestion(input: {
   isActive?: boolean;
   deleted?: boolean;
   tagId?: string;
+  folderId?: string | null;
 }) {
   return db.question.create({
     data: {
@@ -59,6 +70,7 @@ async function createQuestion(input: {
       createdBy: input.user ?? userId,
       isActive: input.isActive ?? true,
       deletedAt: input.deleted ? new Date() : null,
+      folderId: input.folderId ?? null,
       ...(input.tagId ? { tags: { connect: [{ id: input.tagId }] } } : {}),
     },
   });
@@ -128,6 +140,86 @@ describe("list_questions server read boundary", () => {
       { toolCallId: "c", messages: [] },
     )) as { status: string; total?: number };
     expect(result).toMatchObject({ status: "ok", total: 1 });
+  });
+
+  it("exposes folders, filters by folder or uncategorized, and returns availableFolders on mismatch", async () => {
+    const folderA = await createFolder("青年力量1面");
+    const folderB = await createFolder("字节 C端");
+    await createFolder("Other user folder", otherUserId);
+
+    const qInFolder = await createQuestion({
+      text: "怎么判断 AI 做的功能是否对？",
+      answer: "<p>从业务指标和评测集两个维度判断。</p>",
+      folderId: folderA.id,
+    });
+    await createQuestion({
+      text: "C端留存怎么提升？",
+      folderId: folderB.id,
+    });
+    const qUnfiled = await createQuestion({
+      text: "未归类的通用问题",
+    });
+
+    const all = await listQuestionsForAgent(userId);
+    expect(all.status).toBe("ok");
+    if (all.status !== "ok") throw new Error("expected ok");
+    expect(all.folders).toEqual([
+      { id: folderA.id, name: "青年力量1面", questionCount: 1 },
+      { id: folderB.id, name: "字节 C端", questionCount: 1 },
+    ]);
+
+    const byFolder = await listQuestionsForAgent(userId, { folder: "青年力量1面" });
+    expect(byFolder.status).toBe("ok");
+    if (byFolder.status !== "ok") throw new Error("expected ok");
+    expect(byFolder.total).toBe(1);
+    expect(byFolder.questions[0]).toMatchObject({
+      id: qInFolder.id,
+      folder: { id: folderA.id, name: "青年力量1面" },
+    });
+
+    const byQueryMatchingFolder = await listQuestionsForAgent(userId, { query: "青年力量" });
+    expect(byQueryMatchingFolder.status).toBe("ok");
+    if (byQueryMatchingFolder.status !== "ok") throw new Error("expected ok");
+    expect(byQueryMatchingFolder.questions.map((q) => q.id)).toEqual([qInFolder.id]);
+
+    const mismatch = await listQuestionsForAgent(userId, { folder: "青年力量一面" });
+    expect(mismatch).toEqual({
+      status: "folder_not_found",
+      folder: "青年力量一面",
+      availableFolders: ["青年力量1面", "字节 C端"],
+    });
+
+    const unfiled = await listQuestionsForAgent(userId, { folder: "未归类" });
+    expect(unfiled.status).toBe("ok");
+    if (unfiled.status !== "ok") throw new Error("expected ok");
+    expect(unfiled.questions.map((q) => q.id)).toEqual([qUnfiled.id]);
+  });
+
+  it("returns full plain-text answers when includeAnswers or questionIds is requested", async () => {
+    const longBody = "第一段核心思路。".repeat(30);
+    const tail = "这是超过200字之后的完整结尾结论。";
+    const q = await createQuestion({
+      text: "领导只说想要提升 AI 客服的准确率，你怎么做？",
+      answer: `<p>${longBody}</p><p>${tail}</p>`,
+    });
+
+    const previewOnly = await listQuestionsForAgent(userId);
+    expect(previewOnly.status).toBe("ok");
+    if (previewOnly.status !== "ok") throw new Error("expected ok");
+    expect(previewOnly.questions[0].answer).toBeUndefined();
+    expect(previewOnly.questions[0].answerPreview).not.toContain(tail);
+
+    const withAnswers = await listQuestionsForAgent(userId, { includeAnswers: true });
+    expect(withAnswers.status).toBe("ok");
+    if (withAnswers.status !== "ok") throw new Error("expected ok");
+    expect(withAnswers.questions[0].answer).toContain(tail);
+    expect(withAnswers.questions[0].answerTruncated).toBe(false);
+
+    const byIds = await listQuestionsForAgent(userId, { questionIds: [q.id] });
+    expect(byIds.status).toBe("ok");
+    if (byIds.status !== "ok") throw new Error("expected ok");
+    expect(byIds.questions).toHaveLength(1);
+    expect(byIds.questions[0].answer).toContain(tail);
   });
 });
 
