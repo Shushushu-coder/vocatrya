@@ -76,6 +76,7 @@ import { buildSearchPastConversationsTool } from "@/lib/agent/tools/searchPastCo
 import { buildTodayPlanReadTool } from "@/lib/agent/tools/todayPlan";
 import { buildReadWebpageTool } from "@/lib/agent/tools/readWebpage";
 import { decodeHistory } from "@/lib/agent/historyCodec";
+import { materializeAddJobSpanInput } from "@/lib/agent/jobDescriptionSpan";
 import { buildNotionAgentTools } from "@/lib/agent/tools/notion";
 import { buildFeishuAgentTools } from "@/lib/agent/tools/feishu";
 import {
@@ -704,14 +705,9 @@ export function findNativeBusinessTool(
           ? AGENT_TOOL_DESCRIPTIONS.add_job_canonical
           : AGENT_TOOL_DESCRIPTIONS.add_job,
         inputSchema: record.canonicalJobs
-          ? AgentAddJobSchema.omit({
-              jobDescriptionStart: true,
-              jobDescriptionEnd: true,
-            })
+          ? AgentAddJobSchema
           : AgentAddJobSchema.omit({
               deadlineOn: true,
-              jobDescriptionStart: true,
-              jobDescriptionEnd: true,
             }),
         annotations,
       };
@@ -1371,12 +1367,14 @@ export async function executeNativeBusinessToolCall(input: {
   // proposal persistence, or business execution.
   let writeArgs = args ?? {};
   let writeGrounding: BeforeWriteVerifyResult | undefined;
+  let groundedMessages: UIMessage[] | undefined;
   if ((GROUNDED_WRITE_TOOLS as readonly string[]).includes(name)) {
+    groundedMessages = await nativeWebpageMessages(record, db);
     writeGrounding = await beforeWriteVerify({
       toolName: name,
       input: writeArgs,
       userId: record.userId,
-      messages: await nativeWebpageMessages(record, db),
+      messages: groundedMessages,
       pageJobId: record.pageJobId,
       runtimeState: record.writeGrounding,
       db,
@@ -1659,7 +1657,12 @@ export async function executeNativeBusinessToolCall(input: {
 
   // 3. add_job (`ask` -> non-blocking proposal; `rules` / `full` -> direct execute)
   if (name === "add_job") {
-    const validated = validateLocalProposalInput("add_job", writeArgs ?? {}, {
+    const spanMessages = groundedMessages ?? (await nativeWebpageMessages(record, db));
+    const materialized = materializeAddJobSpanInput(writeArgs ?? {}, spanMessages);
+    if (!materialized.ok) {
+      return { ok: false, error: `invalid input: ${materialized.error}` };
+    }
+    const validated = validateLocalProposalInput("add_job", materialized.input, {
       canonicalJobs: record.canonicalJobs,
     });
     if (!validated.ok) {

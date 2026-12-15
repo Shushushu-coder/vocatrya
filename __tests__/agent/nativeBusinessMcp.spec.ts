@@ -1026,6 +1026,135 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
     expect(stored).not.toBeNull();
   });
 
+  it('add_job resolves jobDescriptionStart..jobDescriptionEnd from persisted conversation messages under rules mode', async () => {
+    const fullJd =
+      '岗位职责\n1. 独立负责AI产品从调研到落地的全流程。\n2. 结合业务场景设计大模型/RAG/Agent方案。\n任职要求\n1. 本科及以上学历，计算机相关专业优先。\n目前主攻市场是东南亚及港澳台地区。';
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'rules',
+    });
+    await db.chatConversation.update({
+      where: { id: conversation.id },
+      data: {
+        messages: JSON.stringify([
+          {
+            id: 'u-span-rules',
+            role: 'user',
+            parts: [{ type: 'text', text: `帮助我添加一个职位：\nAI产品实习生 广州弘策网络科技\n${fullJd}` }],
+          },
+        ]),
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['add_job'],
+      permissionMode: 'rules',
+      canonicalJobs: false,
+    });
+
+    const toolDef = findNativeBusinessTool(ticket, 'add_job');
+    expect(toolDef?.inputSchema).toBeDefined();
+    const parsedSchemaArgs = toolDef!.inputSchema!.safeParse({
+      company: '广州弘策网络科技',
+      jobTitle: 'AI产品实习生',
+      jobDescriptionStart: '岗位职责\n1. 独立负责AI产品',
+      jobDescriptionEnd: '主攻市场是东南亚及港澳台地区。',
+    });
+    expect(parsedSchemaArgs.success).toBe(true);
+    if (!parsedSchemaArgs.success) return;
+
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'add_job',
+      args: parsedSchemaArgs.data,
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const body = res.ok ? JSON.parse(res.content[0].text) : null;
+    expect(body).toMatchObject({ created: true });
+
+    const stored = await db.job.findFirst({ where: { id: body.jobId, userId } });
+    expect(stored).not.toBeNull();
+    expect(stored?.description).toContain('独立负责AI产品从调研到落地的全流程');
+    expect(stored?.description).toContain('结合业务场景设计大模型/RAG/Agent方案');
+    expect(stored?.description).toContain('目前主攻市场是东南亚及港澳台地区。');
+  });
+
+  it('add_job materializes jobDescriptionStart..jobDescriptionEnd into frozen proposal under ask mode and rejects unmatched anchors', async () => {
+    const fullJd =
+      '岗位职责：负责核心推荐系统召回与粗排策略迭代，跟进线上AB实验与指标复盘，持续优化转化率与长尾内容分发。';
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'ask',
+    });
+    await db.chatConversation.update({
+      where: { id: conversation.id },
+      data: {
+        messages: JSON.stringify([
+          {
+            id: 'u-span-ask',
+            role: 'user',
+            parts: [{ type: 'text', text: `帮我记录这个岗位：星河科技 推荐算法实习生\n${fullJd}` }],
+          },
+        ]),
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['add_job'],
+      permissionMode: 'ask',
+      canonicalJobs: true,
+    });
+
+    const okRes = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'add_job',
+      args: {
+        company: '星河科技',
+        jobTitle: '推荐算法实习生',
+        jobDescriptionStart: '岗位职责：负责核心推荐系统',
+        jobDescriptionEnd: '优化转化率与长尾内容分发。',
+      },
+      db,
+    });
+    expect(okRes.ok).toBe(true);
+    if (!okRes.ok) return;
+    const receipt = JSON.parse(okRes.content[0].text) as { status?: string; proposalId?: string };
+    expect(receipt.status).toBe('approval_required');
+    const proposal = await getOperationProposal(db, { userId, proposalId: receipt.proposalId! });
+    expect(proposal?.input).toMatchObject({
+      company: '星河科技',
+      jobTitle: '推荐算法实习生',
+      jobDescription: fullJd,
+    });
+    expect(proposal?.input).not.toHaveProperty('jobDescriptionStart');
+    expect(proposal?.input).not.toHaveProperty('jobDescriptionEnd');
+
+    const beforeCount = await db.jobOpportunity.count({ where: { userId } });
+    const badRes = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'add_job',
+      args: {
+        company: '星河科技',
+        jobTitle: '推荐算法实习生',
+        jobDescriptionStart: '不存在的开头片段',
+        jobDescriptionEnd: '不存在的结尾片段',
+      },
+      db,
+    });
+    expect(badRes.ok).toBe(false);
+    if (!badRes.ok) {
+      expect(badRes.error).toContain('invalid input:');
+    }
+    expect(await db.jobOpportunity.count({ where: { userId } })).toBe(beforeCount);
+  });
+
   it('Path 1: review_resume persists reviewData to SQLite without NextAuth session cookies', async () => {
     const profile =
       (await db.profile.findFirst({ where: { userId } })) ??

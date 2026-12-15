@@ -187,15 +187,7 @@ describe("agent harness boundary contract", () => {
         if (!apiTool || !nativeTool) continue;
         const apiKeys = zodShapeKeys(apiTool.inputSchema);
         const nativeKeys = zodShapeKeys(nativeTool.inputSchema);
-        if (name === "add_job") {
-          // The API path additionally exposes transcript-anchor spans because
-          // it owns live UIMessage history. The native bridge deliberately
-          // projects the same base schema without those two API-only keys;
-          // any other key drift fails here.
-          expect(apiKeys.filter((key) => key !== "jobDescriptionStart" && key !== "jobDescriptionEnd")).toEqual(nativeKeys);
-        } else {
-          expect(nativeKeys).toEqual(apiKeys);
-        }
+        expect(nativeKeys).toEqual(apiKeys);
       }
     }
   });
