@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.6.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.5.2...v1.6.0) (2026-12-15)
+
+
+### Features
+
+* add interview question folders and focused practice
+* enable native managed gateway tool turns
+* connect account runtimes to the business MCP bridge
+* add Claude business MCP streaming bridge
+* add searchable quick launch shortcuts
+
+### Bug Fixes
+
+* include missing quick-launch destinations
+* reset in-flight unified native bindings on finish and offer context restart
+* prefer newest install for model listing and allow gpt-6.2/6.3 native models
+* sync settings and pending key across save actions
+* resolve jobDescriptionStart/End spans in native MCP add_job
+* expose question folders, full answers, and CJK bold markdown
+* read ready job lists and explain failures
+* allow editing application dates
+* retain committed plan receipts after runtime errors
+* negotiate and bound streamed reasoning
+* preserve native plan receipts and enforce runtime readiness
+* validate tool turns before execution and retain reasoning
+* preserve search pages and portable backup restores
+
+### Other Changes
+
+* add 1.6.0 release notes
+
+
 ## [1.5.2](https://github.com/Shushushu-coder/vocatrya/compare/v1.5.1...v1.5.2) (2026-12-09)
 
 
