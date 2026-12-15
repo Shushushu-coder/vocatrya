@@ -14,6 +14,15 @@ Vocatrya 当前交付形态是 Windows Electron 桌面应用。Next.js 是内部
 | `npm run desktop:smoke` | 开发桌面启动/截图冒烟，不能证明用户流程通过 |
 | `npm run test:e2e:desktop` | 本文的真实窗口注册、导航、退出重开 E2E；不安装、不发布 |
 
+## 浏览器回归的隔离契约与嵌套 Worktree 限制
+
+共享 Playwright 入口（`playwright.config.ts`）的数据库写入由 `e2e/support/isolation.ts` 逐路径 fail-closed 把关，只允许两类可写根：经 git 双向注册的 linked worktree 自身 `prisma/` 目录，或证明窄化的 `R3_EVIDENCE_DIR`；**主检出 `prisma/` 永远拒绝**（持有真实开发数据）。由此产生两个实测确认的坑：
+
+1. **嵌套 Worktree 无法用标准入口跑浏览器回归**。`.worktrees/<task>/` 物理上位于主检出之内，其 `prisma/` 因路径包含关系被判为「位于受保护主检出」而拒绝——即使 git 双向注册成立也一样。这不是配置错误，是嵌套拓扑与包含式检查的结构冲突。
+2. **`R3_EVIDENCE_DIR` 逃生舱当前在裸 Node 下不可加载**。设置后 global-setup 会触发 `assertR3LegacyJobsFamily`，其 require 链经过 `server-only` 标记的源码模块；`server-only` 由 Next webpack 内置提供、不在 `node_modules`，Playwright transform hook 下直接 `Cannot find module`。在共享入口修复前，各功能窗口不要重复尝试同一路径（共享入口阻塞规约）。
+
+可行替代（Deck Studio S1 实证，`e2e/decks.spec.ts`）：一次性专用 Playwright 配置——global-setup 用 `realpath` 把 `DATABASE_URL` fail-closed 钉死在唯一一个 checkout 之外的一次性迁移库，自起 `next dev` 并复用 `e2e/fixtures.ts` 的标准登录/夹具；测试文件本身保持 harness 兼容，未来共享入口修复后可直接并入常规套件。另注意 dev turbopack 对大型按需依赖图（如 `@react-pdf/renderer`）首次编译可能超过 30 秒，二进制下载类断言需放宽超时，生产构建无此延迟。
+
 ## 手动源码启动
 
 在全新独立 Worktree 安装依赖，不复制真实 `.env` 或旧数据，然后用 PowerShell 指定全新的目录。分步启动，跳过旧 POC 的固定数据库准备脚本，由 Electron 自己迁移/激活隔离库：
