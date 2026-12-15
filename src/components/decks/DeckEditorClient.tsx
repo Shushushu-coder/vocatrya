@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Copy, Download, FileText, Loader2, Play, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Download, ExternalLink, FileText, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import {
   saveDeckSlidesAction,
   updateDeckDetailsAction,
@@ -40,6 +40,7 @@ import {
   type DeckThemeId,
 } from "@/lib/decks/schema";
 import { getDeckTheme } from "@/lib/decks/themes";
+import type { DeckSourceLinkDTO } from "@/lib/decks/aiDraft";
 import type { PresentationDeckDTO } from "@/lib/decks/types";
 import { toastError } from "@/lib/toast";
 
@@ -51,7 +52,13 @@ function cloneSlideWithNewId(slide: DeckSlide): DeckSlide {
   return clone;
 }
 
-export function DeckEditorClient({ initialDeck }: { initialDeck: PresentationDeckDTO }) {
+export function DeckEditorClient({
+  initialDeck,
+  sourceLink = null,
+}: {
+  initialDeck: PresentationDeckDTO;
+  sourceLink?: DeckSourceLinkDTO | null;
+}) {
   const { t } = useI18n();
   const [deckMeta, setDeckMeta] = useState(initialDeck);
   const [title, setTitle] = useState(initialDeck.title);
@@ -300,6 +307,20 @@ export function DeckEditorClient({ initialDeck }: { initialDeck: PresentationDec
             ))}
           </SelectContent>
         </Select>
+        {sourceLink ? (
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="h-9 max-w-64"
+            title={sourceLink.detail ? `${sourceLink.title} · ${sourceLink.detail}` : sourceLink.title}
+          >
+            <Link href={sourceLink.href} data-testid="deck-source-link">
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span className="truncate">{t("decks.editor.sourceBadge", { title: sourceLink.title })}</span>
+            </Link>
+          </Button>
+        ) : null}
         <span className="min-w-16 text-xs text-muted-foreground" aria-live="polite">{saveStateText}</span>
         <div className="ml-auto flex items-center gap-1">
           <Button type="button" variant="outline" size="sm" disabled={exportingFormat !== null} onClick={() => void exportDeck("pptx")}>

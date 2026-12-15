@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ListTodo, Loader, Plus, Sparkles } from "lucide-react";
+import { ListTodo, Loader, Plus, Presentation, Sparkles } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -25,6 +25,7 @@ import { resolveBusinessAiConfig } from "@/actions/aiAssignment.actions";
 import type { ApplicationProcessStepDTO } from "@/lib/career/applicationTimeline";
 import { PROCESS_STEP_SOURCE } from "@/lib/career/identities";
 import { REFLECTION_ITEM_SOURCE_KIND } from "@/lib/career/interviewReflection";
+import { buildDeckWizardHref } from "@/lib/decks/aiDraft";
 import { toastError, toastSuccess } from "@/lib/toast";
 import { useI18n } from "@/i18n";
 
@@ -46,6 +47,8 @@ type InterviewReflectionDialogProps = {
   roleTitle?: string | null;
   /** Archived view: everything renders read-only, no save or AI section. */
   readOnly?: boolean;
+  /** Attempt-level gate for the Deck write shortcut. */
+  allowDeckEntry?: boolean;
 };
 
 type BankQuestion = { id: string; question: string };
@@ -75,6 +78,7 @@ export function InterviewReflectionDialog({
   companyName,
   roleTitle,
   readOnly = false,
+  allowDeckEntry = true,
 }: InterviewReflectionDialogProps) {
   const { t, formatDateTime } = useI18n();
   const router = useRouter();
@@ -828,6 +832,17 @@ export function InterviewReflectionDialog({
             <ListTodo className="mr-2 h-4 w-4" />
             {t("jobs.interviewReflectionToTask")}
           </Button>
+          {!readOnly && allowDeckEntry && step && completed && completedAt ? (
+            <Button asChild variant="outline">
+              <Link
+                href={buildDeckWizardHref("INTERVIEW_DEBRIEF", step.id)}
+                data-testid="interview-reflection-to-deck"
+              >
+                <Presentation className="mr-2 h-4 w-4" />
+                {t("jobs.generateDeckFromReflection")}
+              </Link>
+            </Button>
+          ) : null}
           {!readOnly && (
             <Button
               type="button"

@@ -15,6 +15,7 @@ import {
   ListTodo,
   MessageSquare,
   Plus,
+  Presentation,
   Puzzle,
   Radar,
   RotateCcw,
@@ -209,6 +210,15 @@ export default function JourneySection({
       descriptionKey: "dashboard.quickLaunchExtensionsDesc",
       href: "/dashboard/extensions",
       icon: Puzzle,
+    },
+    {
+      id: "decks",
+      labelKey: "decks.title",
+      descriptionKey: "decks.description",
+      pathKeys: ["extensions.title", "decks.title"],
+      keywords: "项目演说 演说 演讲 演示 演示文稿 幻灯片 PPT ppt 流程图 SOP sop 图解 讲稿 presentation deck slides slide deck studio",
+      href: "/dashboard/extensions/decks",
+      icon: Presentation,
     },
     {
       id: "extensionConnections",

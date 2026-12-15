@@ -198,13 +198,19 @@ const ALL_SECTIONS_SELECTED: Record<ProjectionUiSectionId, boolean> = {
   skills: true,
 };
 
-export function ApplicationProfileWorkspace() {
+export function ApplicationProfileWorkspace({
+  initialTab = "personal",
+  focusMaterialId = null,
+}: {
+  initialTab?: CareerProfileTabId;
+  focusMaterialId?: string | null;
+}) {
   const { t } = useI18n();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [materials, setMaterials] = useState<MaterialItem[]>([]);
   const [tabVisibility, setTabVisibility] =
     useState<CareerProfileTabVisibility>(DEFAULT_VISIBILITY);
-  const [activeTab, setActiveTab] = useState<CareerProfileTabId>("personal");
+  const [activeTab, setActiveTab] = useState<CareerProfileTabId>(initialTab);
   const [sectionSelection, setSectionSelection] = useState<
     Record<ProjectionUiSectionId, boolean>
   >(ALL_SECTIONS_SELECTED);
@@ -588,6 +594,7 @@ export function ApplicationProfileWorkspace() {
                     ? t("applicationProfile.materialsEmploymentReadonly")
                     : undefined
                 }
+                focusMaterialId={focusMaterialId}
                 onChanged={load}
               />
               {tabId === "other" && <RefereeCard />}

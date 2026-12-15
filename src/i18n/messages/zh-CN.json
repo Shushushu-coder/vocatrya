@@ -1021,7 +1021,8 @@
     "submitSummarySections": "{count} 个章节",
     "submitSummaryUpdated": "更新于 {time}",
     "submitSummaryFrozen": "定格于 {time}",
-    "submitDraftSnapshotHint": "这里选择的是当前活跃工作稿；绑定投递时系统会自动定格一份不可变投递快照，之后仍可继续编辑工作稿。"
+    "submitDraftSnapshotHint": "这里选择的是当前活跃工作稿；绑定投递时系统会自动定格一份不可变投递快照，之后仍可继续编辑工作稿。",
+    "generateDeckFromReflection": "从复盘生成 Deck"
   },
   "automations": {
     "title": "自动化巡检",
@@ -3398,7 +3399,8 @@
     "groupBasic": "基本信息",
     "groupContact": "联系方式",
     "groupAddress": "地址与户籍",
-    "linksDataHelper": "每行填写一个链接（个人主页、作品集、GitHub 等）"
+    "linksDataHelper": "每行填写一个链接（个人主页、作品集、GitHub 等）",
+    "generateDeck": "生成 Deck"
   },
   "resumeBuilder": {
     "hidden": "隐藏",
@@ -5027,7 +5029,8 @@
       "confirmDeleteSlide": "删除当前页面？此操作无法撤销。",
       "confirmConvertLayout": "切换版式会保留标题、要点和备注，但会重置该版式专有内容。是否继续？",
       "reorderSlide": "拖拽排序页面",
-      "dragNode": "拖动节点"
+      "dragNode": "拖动节点",
+      "sourceBadge": "来源：{title}"
     },
     "structure": {
       "addItem": "添加",
@@ -5073,6 +5076,60 @@
       "showNotes": "显示备注",
       "hideNotes": "隐藏备注",
       "close": "关闭演练"
+    },
+    "ai": {
+      "trigger": "一键生成初稿",
+      "title": "AI 生成 Deck 初稿",
+      "description": "从活跃职业素材、已完成真实面试复盘或自由文本生成结构化幻灯片与逐页讲稿。确认采用后才会创建 Deck。",
+      "sourceLabel": "输入源",
+      "sourceTypes": {
+        "CAREER_MATERIAL": "职业素材",
+        "INTERVIEW_DEBRIEF": "面试复盘",
+        "FREE_TEXT": "自由文本"
+      },
+      "careerMaterialLabel": "职业素材",
+      "careerMaterialPlaceholder": "选择一条活跃项目 / 实习 / 工作 / 科研素材",
+      "noCareerMaterials": "暂无活跃的项目、实习、工作或科研素材。请先在职业资料中维护。",
+      "interviewDebriefLabel": "已完成面试复盘",
+      "interviewDebriefPlaceholder": "选择一条已完成的真实面试复盘",
+      "noInterviewDebriefs": "暂无未归档职位下已完成的真实面试复盘。",
+      "materialTypes": {
+        "PROJECT": "项目",
+        "INTERNSHIP": "实习",
+        "EMPLOYMENT": "工作",
+        "RESEARCH": "科研"
+      },
+      "freeTextLabel": "自由文本",
+      "freeTextPlaceholder": "粘贴项目介绍、面试复盘或 SOP 草稿。请勿粘贴证件号、推荐人联系方式、紧急联系人或附件内容等敏感信息。",
+      "generate": "生成初稿",
+      "generating": "正在生成…",
+      "confirmCreate": "确认采用并创建 Deck",
+      "creating": "正在创建…",
+      "created": "Deck 已根据 AI 初稿创建。",
+      "createErrorTitle": "无法创建 AI 初稿 Deck",
+      "errorTitle": "无法生成初稿",
+      "preselectMissingTitle": "预选来源不可用",
+      "preselectMissingDescription": "链接中的来源记录不存在、已归档或不属于当前账号。你仍可以手动选择其他活跃来源。",
+      "privacyHint": "仅读取你选择的活跃素材或已完成复盘及必要的轮次/职位/公司基础信息；不会读取证件、推荐人、紧急联系人、附件或 JD 全文。源材料未给出的量化指标会保留占位符。",
+      "slideCount": "{count} 页初稿",
+      "noDefenseNotes": "（无防守 / 问答备注）",
+      "errors": {
+        "NOT_CONFIGURED": "尚未配置全局默认 AI 连接。请先在 AI 设置中配置；Deck 不会静默切换账号。",
+        "INVALID_ASSIGNMENT": "当前分配的 AI 连接不可用（{code}）。请检查 AI 设置；Deck 不会静默回退到其他账号。",
+        "DECK_SOURCE_NOT_FOUND": "所选来源不存在或不属于当前账号。",
+        "DECK_SOURCE_ARCHIVED": "所选来源已归档，不能用于生成 Deck 初稿。",
+        "DECK_SOURCE_UNSUPPORTED": "该来源类型不能用于生成 Deck 初稿。",
+        "DECK_SOURCE_NOT_COMPLETED": "只有已完成的真实面试复盘才能用于生成 Deck 初稿。",
+        "DECK_SOURCE_INVALID": "来源类型与来源 ID 不完整或不匹配。",
+        "DECK_AI_INPUT_INVALID": "输入源为空、过长或格式不正确。",
+        "DECK_CONTENT_INVALID": "AI 初稿未通过 Deck 结构与版式校验。",
+        "DECK_CONTENT_TOO_LARGE": "AI 初稿内容超出 Deck 安全大小限制，请缩短来源文本后重试。",
+        "STRUCTURED_OUTPUT_PARSE_FAILED": "AI 返回内容不是可解析的结构化 JSON。",
+        "STRUCTURED_OUTPUT_SCHEMA_FAILED": "AI 返回内容不符合 Deck 幻灯片结构要求。",
+        "EXECUTION": "AI 连接执行失败（{code}）。请检查默认模型连接后重试。",
+        "EXECUTION_WITH_DETAIL": "AI 连接执行失败（{code}）：{detail}",
+        "UNKNOWN": "生成 Deck 初稿失败，请稍后重试。"
+      }
     }
   }
 }

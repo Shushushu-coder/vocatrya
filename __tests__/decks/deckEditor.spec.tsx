@@ -53,6 +53,32 @@ describe("DeckEditorClient", () => {
     expect(screen.getByRole("button", { name: "Rehearse" })).toBeInTheDocument();
   });
 
+  it("renders the optional verified source badge and omits it when degraded to null", () => {
+    const { unmount } = render(
+      <DeckEditorClient
+        initialDeck={deckFixture()}
+        sourceLink={{
+          sourceType: "CAREER_MATERIAL",
+          sourceId: "mat-1",
+          title: "Recommendation project",
+          detail: "Acme · Backend owner",
+          href: "/dashboard/profile?tab=project&materialId=mat-1",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("deck-source-link")).toHaveAttribute(
+      "href",
+      "/dashboard/profile?tab=project&materialId=mat-1",
+    );
+    expect(screen.getByTestId("deck-source-link")).toHaveTextContent(
+      "Source: Recommendation project",
+    );
+    unmount();
+
+    render(<DeckEditorClient initialDeck={deckFixture()} sourceLink={null} />);
+    expect(screen.queryByTestId("deck-source-link")).not.toBeInTheDocument();
+  });
+
   it("adds a slide locally and autosaves the structured slide array", async () => {
     const user = userEvent.setup();
     render(<DeckEditorClient initialDeck={deckFixture()} />);

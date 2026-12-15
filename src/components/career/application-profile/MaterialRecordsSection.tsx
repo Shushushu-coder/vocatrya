@@ -1,6 +1,7 @@
 "use client";
+import Link from "next/link";
 import { ProfileCopyButton } from "./ProfileCopyButton";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useI18n } from "@/i18n";
@@ -26,6 +27,10 @@ import {
 } from "./MaterialAutosaveField";
 import { INPUT_PREF_REGION_ATTR } from "@/lib/inputPreferences";
 import {
+  buildDeckWizardHref,
+  isDeckAiCareerMaterialType,
+} from "@/lib/decks/aiDraft";
+import {
   StructuredCheckbox,
   StructuredInput,
   StructuredTextarea,
@@ -47,6 +52,8 @@ export type MaterialItem = MaterialLike & {
   notes?: string | null;
   createdAt?: string | Date | null;
 };
+
+const EMPTY_READONLY_ITEMS: MaterialItem[] = [];
 
 type MaterialFormState = {
   title: string;
@@ -150,6 +157,8 @@ type MaterialRecordsSectionProps = {
   /** Legacy read-only items (e.g. EMPLOYMENT) rendered as plain text. */
   readonlyItems?: MaterialItem[];
   readonlyTitle?: string;
+  /** Optional deep-linked record: expand/scroll to it after materials load. */
+  focusMaterialId?: string | null;
   /** Reload callback after any mutation. */
   onChanged: () => Promise<void> | void;
 };
@@ -166,8 +175,9 @@ export function MaterialRecordsSection({
   title,
   items,
   creatableTypes,
-  readonlyItems = [],
+  readonlyItems = EMPTY_READONLY_ITEMS,
   readonlyTitle,
+  focusMaterialId = null,
   onChanged,
 }: MaterialRecordsSectionProps) {
   const { t } = useI18n();
@@ -185,6 +195,25 @@ export function MaterialRecordsSection({
   const [evidenceForms, setEvidenceForms] = useState<
     Record<string, { content: string; metric: string }>
   >({});
+
+  const focusedMaterialRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusMaterialId || focusedMaterialRef.current === focusMaterialId) return;
+    const targetExists =
+      items.some((item) => item.id === focusMaterialId) ||
+      readonlyItems.some((item) => item.id === focusMaterialId);
+    if (!targetExists) return;
+    focusedMaterialRef.current = focusMaterialId;
+    if (items.some((item) => item.id === focusMaterialId)) {
+      setExpandedCards((prev) => ({ ...prev, [focusMaterialId]: true }));
+    }
+    const timer = window.setTimeout(() => {
+      document
+        .getElementById(`material-${focusMaterialId}`)
+        ?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [focusMaterialId, items, readonlyItems]);
 
   function toggleCard(id: string) {
     setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -457,10 +486,20 @@ export function MaterialRecordsSection({
       // stay read-only, same as before. The card still marks a region so
       // the evidence block's bound fields keep Enter→next and hints honest.
       return (
-        <Card key={item.id} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
+        <Card key={item.id} id={`material-${item.id}`} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
           <CardHeader className="flex flex-row items-center justify-between gap-2">
             <CardTitle className="text-sm">{item.title}</CardTitle>
-            <div className="flex gap-1">
+            <div className="flex flex-wrap justify-end gap-1">
+              {isDeckAiCareerMaterialType(item.type) ? (
+                <Button asChild variant="ghost" size="sm">
+                  <Link
+                    href={buildDeckWizardHref("CAREER_MATERIAL", item.id)}
+                    data-testid={`material-${item.id}-deck-ai`}
+                  >
+                    {t("applicationProfile.generateDeck")}
+                  </Link>
+                </Button>
+              ) : null}
               <ProfileCopyButton
                 label={t("applicationProfile.copyItem")}
                 variant="ghost"
@@ -511,7 +550,7 @@ export function MaterialRecordsSection({
     const isInStudy =
       Boolean(item.isCurrent) || educationDetail?.graduationExpected === true;
     return (
-      <Card key={item.id} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
+      <Card key={item.id} id={`material-${item.id}`} {...{ [INPUT_PREF_REGION_ATTR]: true }}>
         <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
           <CardTitle className="flex min-w-0 items-baseline gap-2 text-sm">
             <span className="shrink-0 font-normal text-muted-foreground">
@@ -524,7 +563,17 @@ export function MaterialRecordsSection({
               </span>
             )}
           </CardTitle>
-          <div className="flex shrink-0 gap-1">
+          <div className="flex shrink-0 flex-wrap justify-end gap-1">
+            {isDeckAiCareerMaterialType(item.type) ? (
+              <Button asChild variant="ghost" size="sm">
+                <Link
+                  href={buildDeckWizardHref("CAREER_MATERIAL", item.id)}
+                  data-testid={`${fieldPrefix}-deck-ai`}
+                >
+                  {t("applicationProfile.generateDeck")}
+                </Link>
+              </Button>
+            ) : null}
             <ProfileCopyButton
               label={t("applicationProfile.copyItem")}
               variant="ghost"
@@ -793,8 +842,22 @@ export function MaterialRecordsSection({
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
             {readonlyItems.map((item) => (
-              <div key={item.id} className="text-sm">
-                {item.title}
+              <div
+                key={item.id}
+                id={`material-${item.id}`}
+                className="flex items-center justify-between gap-2 text-sm"
+              >
+                <span className="min-w-0 truncate">{item.title}</span>
+                {isDeckAiCareerMaterialType(item.type) ? (
+                  <Button asChild variant="ghost" size="sm" className="shrink-0">
+                    <Link
+                      href={buildDeckWizardHref("CAREER_MATERIAL", item.id)}
+                      data-testid={`material-${item.id}-deck-ai`}
+                    >
+                      {t("applicationProfile.generateDeck")}
+                    </Link>
+                  </Button>
+                ) : null}
               </div>
             ))}
           </CardContent>

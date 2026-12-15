@@ -1,4 +1,6 @@
 "use client";
+import Link from "next/link";
+import { Presentation } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +17,7 @@ import {
   PROCESS_STEP_STATUS,
 } from "@/lib/career/identities";
 import type { ApplicationProcessStepDTO } from "@/lib/career/applicationTimeline";
+import { buildDeckWizardHref } from "@/lib/decks/aiDraft";
 import { businessTimeFromColumns, formatBusinessTime } from "@/lib/datetime";
 import { useI18n, type Locale } from "@/i18n";
 
@@ -29,6 +32,8 @@ function isClosed(step: ApplicationProcessStepDTO): boolean {
 export type ProcessStepsTableProps = {
   steps: ApplicationProcessStepDTO[];
   canMutate: boolean;
+  /** Attempt-level gate for the Deck write shortcut; archived attempts stay read-only sources. */
+  allowDeckEntry?: boolean;
   busy?: boolean;
   /** Account zone every instant renders in — comes from the timeline DTO. */
   timeZone: string;
@@ -91,6 +96,7 @@ function completedDisplay(
 export function ProcessStepsTable({
   steps,
   canMutate,
+  allowDeckEntry = true,
   busy = false,
   timeZone,
   onEdit,
@@ -283,6 +289,17 @@ export function ProcessStepsTable({
                             })}
                       </Button>
                     )}
+                    {canMutate && allowDeckEntry && canOpenReflection && step.reflectionCompletedAt ? (
+                      <Button asChild size="sm" variant="ghost">
+                        <Link
+                          href={buildDeckWizardHref("INTERVIEW_DEBRIEF", step.id)}
+                          data-testid="interview-deck-ai-entry"
+                        >
+                          <Presentation className="h-3.5 w-3.5" />
+                          {t("jobs.generateDeckFromReflection")}
+                        </Link>
+                      </Button>
+                    ) : null}
                     {canMutate && isUserStep && (
                       <Button
                         type="button"

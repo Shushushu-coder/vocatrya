@@ -858,6 +858,55 @@ describe("InterviewReflectionDialog", () => {
     expect(url).toContain("prefillDescription=");
   });
 
+  it("links a completed reflection to the preselected Deck wizard", async () => {
+    getReflection.mockResolvedValue({
+      success: true,
+      data: {
+        ...existingReflection(),
+        reflectionCompletedAt: "2026-11-04T09:00:00.000Z",
+      },
+    });
+    render(
+      <InterviewReflectionDialog open onOpenChange={vi.fn()} step={step} />,
+    );
+
+    expect(await screen.findByTestId("interview-reflection-to-deck")).toHaveAttribute(
+      "href",
+      "/dashboard/extensions/decks?createFrom=INTERVIEW_DEBRIEF&sourceId=step-interview",
+    );
+  });
+
+  it("omits the Deck write entry for incomplete or read-only reflections", async () => {
+    getReflection.mockResolvedValue({
+      success: true,
+      data: existingReflection(),
+    });
+    const { unmount } = render(
+      <InterviewReflectionDialog open onOpenChange={vi.fn()} step={step} />,
+    );
+    await screen.findByDisplayValue("项目经历回答还是太散。");
+    expect(screen.queryByTestId("interview-reflection-to-deck")).not.toBeInTheDocument();
+    unmount();
+
+    getReflection.mockResolvedValue({
+      success: true,
+      data: {
+        ...existingReflection(),
+        reflectionCompletedAt: "2026-11-04T09:00:00.000Z",
+      },
+    });
+    render(
+      <InterviewReflectionDialog
+        open
+        onOpenChange={vi.fn()}
+        step={step}
+        readOnly
+      />,
+    );
+    await screen.findByDisplayValue("项目经历回答还是太散。");
+    expect(screen.queryByTestId("interview-reflection-to-deck")).not.toBeInTheDocument();
+  });
+
   it("renders read-only without save, AI, or edit affordances", async () => {
     getReflection.mockResolvedValue({
       success: true,

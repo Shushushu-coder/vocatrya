@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CalendarClock, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -77,6 +77,8 @@ type ApplicationTimelineTabProps = {
   canMutate: boolean;
   companyName?: string | null;
   roleTitle?: string | null;
+  /** Optional deep link that opens one reflection once the timeline has loaded. */
+  initialReflectionStepId?: string | null;
 };
 
 const ATTEMPT_RESELECT_ERROR_KEYS: Record<string, string> = {
@@ -139,6 +141,7 @@ export function ApplicationTimelineTab({
   canMutate,
   companyName,
   roleTitle,
+  initialReflectionStepId = null,
 }: ApplicationTimelineTabProps) {
   const { t, formatDateTime } = useI18n();
   const copy = useCopy();
@@ -224,6 +227,22 @@ export function ApplicationTimelineTab({
   useEffect(() => {
     void loadTimeline();
   }, [loadTimeline, refreshKey]);
+
+  const autoOpenedReflectionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialReflectionStepId || !timeline) return;
+    if (autoOpenedReflectionRef.current === initialReflectionStepId) return;
+    const step = timeline.attempts
+      .flatMap((attempt) => attempt.steps)
+      .find(
+        (candidate) =>
+          candidate.id === initialReflectionStepId &&
+          candidate.category === PROCESS_STEP_CATEGORY.INTERVIEW,
+      );
+    if (!step) return;
+    autoOpenedReflectionRef.current = initialReflectionStepId;
+    setReflectionStep(step);
+  }, [initialReflectionStepId, timeline]);
 
   const openCreate = () => {
     setEditStep(null);
@@ -467,6 +486,15 @@ export function ApplicationTimelineTab({
         });
   })();
 
+  const reflectionAttemptArchived = Boolean(
+    reflectionStep &&
+      timeline?.attempts.some(
+        (attempt) =>
+          attempt.archivedAt != null &&
+          attempt.steps.some((candidate) => candidate.id === reflectionStep.id),
+      ),
+  );
+
   // The reflection dialog stays outside the canMutate gate (§6.3): an
   // archived job still exposes read-only reflection viewing. Server-side
   // writes keep being refused by requireOwnedStep → assertOpportunityWritable.
@@ -480,6 +508,7 @@ export function ApplicationTimelineTab({
       companyName={companyName}
       roleTitle={roleTitle}
       readOnly={!canMutate}
+      allowDeckEntry={!reflectionAttemptArchived}
     />
   );
 
@@ -750,6 +779,7 @@ export function ApplicationTimelineTab({
             <ProcessStepsTable
               steps={attempt.steps}
               canMutate={canMutate}
+              allowDeckEntry={attempt.archivedAt == null}
               busy={rowActionBusy}
               timeZone={timeline.timeZone}
               onEdit={openEdit}
