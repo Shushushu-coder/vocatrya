@@ -701,6 +701,14 @@ export async function finishConversationRequest(request: ConversationRequest, in
     }
     await reconcileConversationProposals(tx, { id: row.id, userId: row.userId }, finalMessages);
     const nextContext = contextWithObservedMessageReceipts(row.context, incoming);
+    await tx.nativeConversationBinding.updateMany({
+      where: {
+        conversationId: request.conversationId,
+        userId: request.userId,
+        initializationState: "IN_FLIGHT",
+      },
+      data: { initializationState: "READY" },
+    });
     const saved = await tx.chatConversation.updateMany({ where: ownedWhere(request), data: { messages: JSON.stringify(finalMessages), revision: { increment: 1 }, activeRequestId: null, activeRequestExpiresAt: null,
       ...(row.executionPath === "NATIVE_CODEX_V1" ? { nativeInitializationState: "READY" } : {}),
       ...(nextContext ? { context: nextContext } : {}),

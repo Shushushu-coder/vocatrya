@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { seedAccount } from '../helpers/backupTestDb';
 import { beginNativeTurn, saveNativeBinding, restartNativeContext, nativeReadiness, resolveNativeChatEntry, normalizeNativeSearchEvent } from '@/lib/agent/nativeSession.server';
 import { AGENT_NATIVE_SEARCH_PART_TYPE } from '@/models/agent.model';
-import { cancelConversationRequest, type ConversationRequest } from '@/lib/agent/conversationRequest';
+import { cancelConversationRequest, finishConversationRequest, type ConversationRequest } from '@/lib/agent/conversationRequest';
 import db from '@/lib/db';
 import { buildBackupZip } from '@/lib/backup/export';
 import { importBackup } from '@/lib/backup/import';
@@ -137,4 +137,35 @@ it('backup round-trip preserves persisted native search sources while excluding 
   const JSZip=(await import('jszip')).default;
   const json=await (await JSZip.loadAsync(buffer)).file('data.json')!.async('string');
   expect(json).not.toContain('thread-secret-search');
+});
+
+it('finishConversationRequest restores READY for IN_FLIGHT unified native bindings when a turn stops early',async()=>{
+  const conn=await entryConnection();
+  const row=await db.chatConversation.create({
+    data:{
+      userId,
+      chatMode:'UNIFIED',
+      executionPath:'APP_ORCHESTRATED',
+      messages:'[]',
+      context:'{"version":1,"items":[],"permissionMode":"ask"}',
+      resolvedConnectionId:conn,
+      resolvedModel:'gpt-6.1-sol',
+      activeRequestId:randomUUID(),
+      activeRequestExpiresAt:new Date(Date.now()+60000),
+    },
+  });
+  const req1=request(row);
+  await saveNativeBinding(req1,session,{connectionId:conn,model:'gpt-6.1-sol',promptHash:'p',roleKey:'voca',unified:true},db);
+  // Second turn enters IN_FLIGHT before native-session arrives, then stops and finishes with partial/stopped message.
+  expect((await beginNativeTurn(req1,db,{roleKey:'voca',unified:true,connectionId:conn,model:'gpt-6.1-sol'}))?.threadId).toBe('thread-saved');
+  const inFlight=await db.nativeConversationBinding.findUniqueOrThrow({where:{conversationId_roleKey:{conversationId:row.id,roleKey:'voca'}}});
+  expect(inFlight.initializationState).toBe('IN_FLIGHT');
+
+  await finishConversationRequest(req1,[],db);
+  const afterFinish=await db.nativeConversationBinding.findUniqueOrThrow({where:{conversationId_roleKey:{conversationId:row.id,roleKey:'voca'}}});
+  expect(afterFinish.initializationState).toBe('READY');
+
+  const nextReqId=randomUUID();
+  await db.chatConversation.update({where:{id:row.id},data:{activeRequestId:nextReqId,activeRequestExpiresAt:new Date(Date.now()+60000)}});
+  expect((await beginNativeTurn({...req1,requestId:nextReqId},db,{roleKey:'voca',unified:true,connectionId:conn,model:'gpt-6.1-sol'}))?.threadId).toBe('thread-saved');
 });

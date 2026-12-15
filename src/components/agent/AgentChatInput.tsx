@@ -586,6 +586,9 @@ function ChatErrorBanner() {
     messages,
     regenerate,
     nativeSession,
+    conversationId,
+    status,
+    restartNativeSession,
     startNewConversation,
     startNativeConversation,
     requestModelPicker,
@@ -656,6 +659,21 @@ function ChatErrorBanner() {
         <p className="font-medium">{t(copy.titleKey)}</p>
         <p>{showRaw ? raw : (nativeBody ?? t(copy.bodyKey))}</p>
         {cliUpdateError ? <p className="text-xs">{cliUpdateError}</p> : null}
+        {category === "native-context" && conversationId ? (
+          <Button
+            className="h-7 px-2 text-xs"
+            disabled={status === "streaming" || status === "submitted"}
+            onClick={() => {
+              clearError();
+              void restartNativeSession();
+            }}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {t("nativeSession.restart")}
+          </Button>
+        ) : null}
         {category === "native-unavailable" ? (
           <span className="flex flex-wrap items-center gap-2 pt-1">
             {canUpdateCli ? (

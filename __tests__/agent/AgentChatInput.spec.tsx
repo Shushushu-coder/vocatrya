@@ -61,6 +61,7 @@ const chat = {
   } as any,
   setDraftModel: vi.fn(),
   startNewConversation: vi.fn(),
+  restartNativeSession: vi.fn(),
   modelPickerNonce: 0,
   contextUsage: null as any,
   panelWidth: 640,
@@ -575,5 +576,17 @@ describe("AgentChatInput", () => {
       vocatryaActiveSkill: { skillId: null },
     });
     expect(chat.messages[0].parts[0].text).toBe("继续");
+  });
+
+  it("renders a restart native context action in the error banner for NATIVE_CONTEXT_LOST in unified sessions", async () => {
+    chat.conversationId = "conv-unified-1";
+    chat.actionError = { code: "NATIVE_CONTEXT_LOST" };
+    renderComposer();
+
+    const restartBtn = screen.getByRole("button", { name: /restart native context/i });
+    await userEvent.click(restartBtn);
+    expect(chat.clearError).toHaveBeenCalledTimes(1);
+    expect(chat.restartNativeSession).toHaveBeenCalledTimes(1);
+    chat.conversationId = null;
   });
 });
