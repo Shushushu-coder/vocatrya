@@ -746,6 +746,86 @@ export const getAgentChatPreflight = async (input?: {
           };
         }
       }
+      // VOCA-S3 FIX: LEGACY_ROLE_BOUND (and other non-UNIFIED) conversations
+      // without a creation-time lock can still use a modern AI connection in
+      // fresh-native environments where currentLegacyModel() is null. Attempt
+      // modern resolution via the row's agentRole before falling back to the
+      // legacy settings model. This does NOT change tool permissions — those
+      // are enforced strictly by agentRole in resolveTurnExecutionPlan /
+      // effectiveAgentToolNames; voca:true is never set here.
+      const legacyRolePurpose =
+        row.agentRole === "insight"
+          ? agentRoleAssignmentPurpose("insight")
+          : row.agentRole === "reflect"
+            ? agentRoleAssignmentPurpose("reflect")
+            : row.agentRole === "pilot"
+              ? agentRoleAssignmentPurpose("pilot")
+              : CHAT_LOCK_PURPOSE;
+      const modernResolution = await resolveBusinessAIConfig(
+        { userId: user.id, purpose: legacyRolePurpose },
+        prisma,
+        { vocaPilotFallback: true },
+      );
+      if (modernResolution.status === "RESOLVED") {
+        const connection = await prisma.aIConnection.findFirst({
+          where: { id: modernResolution.connectionId, userId: user.id },
+          select: { displayName: true, status: true },
+        });
+        if (isManagedResolution(modernResolution)) {
+          return {
+            success: true,
+            data: {
+              kind: "managed",
+              connectionId: modernResolution.connectionId,
+              model: modernResolution.model,
+              displayName: connection?.displayName ?? "Vocatrya Managed AI",
+              locked: false,
+            },
+          };
+        }
+        const streamBlock = await accountStreamingBlockCode({
+          backendKind: modernResolution.backendKind,
+          provider: modernResolution.provider,
+          status: connection?.status ?? "CONNECTED",
+        });
+        if (streamBlock) {
+          return {
+            success: true,
+            data: {
+              kind: "blocked",
+              code: streamBlock,
+              connectionId: modernResolution.connectionId,
+              model: modernResolution.model,
+              displayName: connection?.displayName ?? modernResolution.provider,
+              locked: false,
+            },
+          };
+        }
+        return {
+          success: true,
+          data: {
+            kind: "account",
+            connectionId: modernResolution.connectionId,
+            provider: modernResolution.provider,
+            backendKind: modernResolution.backendKind,
+            model: modernResolution.model,
+            displayName: connection?.displayName ?? modernResolution.provider,
+            locked: false,
+          },
+        };
+      }
+      if (modernResolution.status === "INVALID_ASSIGNMENT") {
+        return {
+          success: true,
+          data: {
+            kind: "blocked",
+            code: modernResolution.code,
+            connectionId: modernResolution.connectionId,
+            model: modernResolution.model ?? null,
+            locked: false,
+          },
+        };
+      }
       return {
         success: true,
         data: {

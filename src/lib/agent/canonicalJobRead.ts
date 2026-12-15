@@ -55,6 +55,12 @@ type CanonicalJobRow = {
   deadlinePrecision?: string | null;
   description?: string | null;
   jobUrl?: string | null;
+  // DEFECT-JOB-READ-PROJECTION: canonical jobs without a matching Legacy
+  // lookup row (Location/JobSource table) carry their text directly on the
+  // opportunity row. The fallback fields below ensure get_job/list_jobs
+  // expose the real values and CAS watermarks match previewUpdateJobWrite.
+  locationText?: string | null;
+  sourceLabel?: string | null;
 };
 
 function labelOf(value: JobLabel): string | null {
@@ -208,8 +214,14 @@ function summaryOf(
     id: job.id,
     title: labelOf(job.JobTitle),
     company: labelOf(job.Company),
-    status: job.Status?.label?.trim() || job.Status?.value?.trim() || null,
-    location: labelOf(job.Location),
+    // Always return the lowercase code value so the CAS watermark written by
+    // get_job/list_jobs matches the deriveUiStatus() baseline used by
+    // previewUpdateApplicationStatusWrite on the canonical path (DEFECT-CAS-STATUS-CASING).
+    status: job.Status?.value?.trim() || job.Status?.label?.trim() || null,
+    // DEFECT-JOB-READ-PROJECTION: fall back to the canonical free-text field
+    // when no Legacy Location lookup row exists so the watermark value is
+    // non-null and consistent with previewUpdateJobWrite's row.locationText.
+    location: labelOf(job.Location) ?? trimOrNull(job.locationText),
     salaryRange: trimOrNull(job.salaryRange),
     workplaceType: trimOrNull(job.workplaceType),
     jobType: trimOrNull(job.jobType),
@@ -234,7 +246,9 @@ function detailOf(
     : "";
   return {
     ...summaryOf(job, latestMatch),
-    source: labelOf(job.JobSource),
+    // DEFECT-JOB-READ-PROJECTION: fall back to the canonical free-text field
+    // when no Legacy JobSource lookup row exists.
+    source: labelOf(job.JobSource) ?? trimOrNull(job.sourceLabel),
     jobUrl: job.jobUrl?.trim() || null,
     appliedDate: isoOf(job.appliedDate),
     dueDate: isoOf(job.dueDate),

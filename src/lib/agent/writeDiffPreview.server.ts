@@ -213,17 +213,29 @@ export async function previewUpdateJobWrite(args: {
       } catch { /* invalid input remains for execute-time validation */ }
     }
     if (raw.jobUrl !== undefined) {
-      try {
-        const after = normalizeJobUrl(String(raw.jobUrl));
-        considerScalar(input, "jobUrl", row.sourceUrl, after, after === row.sourceUrl, diffs);
-      } catch { /* invalid input remains for execute-time validation */ }
+      // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string means explicit clear;
+      // only try to normalizeJobUrl when a real non-empty string is supplied.
+      if (raw.jobUrl === null || raw.jobUrl === "") {
+        considerScalar(input, "jobUrl", row.sourceUrl, null, row.sourceUrl === null, diffs);
+      } else {
+        try {
+          const after = normalizeJobUrl(String(raw.jobUrl));
+          considerScalar(input, "jobUrl", row.sourceUrl, after, after === row.sourceUrl, diffs);
+        } catch { /* invalid input remains for execute-time validation */ }
+      }
     }
     if (raw.salaryRange !== undefined) {
-      const after = normalizeOptionalText(String(raw.salaryRange)) ?? null;
+      // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string means explicit clear.
+      const after =
+        raw.salaryRange === null || raw.salaryRange === ""
+          ? null
+          : normalizeOptionalText(String(raw.salaryRange)) ?? null;
       considerScalar(input, "salaryRange", row.salaryText, after, after === row.salaryText, diffs);
     }
     if (raw.deadlineOn !== undefined) {
-      considerScalar(input, "deadlineOn", row.deadlineOn, raw.deadlineOn, raw.deadlineOn === row.deadlineOn, diffs);
+      // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string means explicit clear.
+      const after = raw.deadlineOn === "" ? null : (raw.deadlineOn as string | null);
+      considerScalar(input, "deadlineOn", row.deadlineOn, after, after === row.deadlineOn, diffs);
     }
     if (raw.dueDate !== undefined) {
       const beforeMs = row.deadline?.getTime() ?? null;
@@ -283,18 +295,36 @@ export async function previewUpdateJobWrite(args: {
     } catch { /* invalid input remains for execute-time validation */ }
   }
   if (raw.jobUrl !== undefined) {
-    try {
-      const after = normalizeJobUrl(String(raw.jobUrl));
-      considerScalar(input, "jobUrl", row.jobUrl, after, after === row.jobUrl, diffs);
-    } catch { /* invalid input remains for execute-time validation */ }
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string means explicit clear.
+    if (raw.jobUrl === null || raw.jobUrl === "") {
+      considerScalar(input, "jobUrl", row.jobUrl, null, row.jobUrl === null, diffs);
+    } else {
+      try {
+        const after = normalizeJobUrl(String(raw.jobUrl));
+        considerScalar(input, "jobUrl", row.jobUrl, after, after === row.jobUrl, diffs);
+      } catch { /* invalid input remains for execute-time validation */ }
+    }
   }
   if (raw.salaryRange !== undefined) {
-    considerScalar(input, "salaryRange", row.salaryRange, raw.salaryRange, raw.salaryRange === row.salaryRange, diffs);
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string means explicit clear.
+    const after =
+      raw.salaryRange === null || raw.salaryRange === ""
+        ? null
+        : normalizeOptionalText(String(raw.salaryRange)) ?? null;
+    considerScalar(input, "salaryRange", row.salaryRange, after, after === row.salaryRange, diffs);
   }
   if (raw.dueDate !== undefined) {
     const beforeMs = row.dueDate?.getTime() ?? null;
-    const afterMs = dateMs(raw.dueDate);
-    considerScalar(input, "dueDate", isoOfMs(beforeMs), raw.dueDate, beforeMs !== null && afterMs === beforeMs, diffs);
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: an explicit null/"" dueDate clears the
+    // deadline; a no-op clear (DB already null) strips like other no-ops.
+    // Invalid non-empty strings keep the original semantics: stay in input
+    // so execute-time validation rejects them.
+    if (raw.dueDate === null || raw.dueDate === "") {
+      considerScalar(input, "dueDate", isoOfMs(beforeMs), null, beforeMs === null, diffs);
+    } else {
+      const afterMs = dateMs(raw.dueDate);
+      considerScalar(input, "dueDate", isoOfMs(beforeMs), raw.dueDate, beforeMs !== null && afterMs === beforeMs, diffs);
+    }
   }
   if (typeof raw.jobDescription === "string") {
     const rendered = md.render(raw.jobDescription);

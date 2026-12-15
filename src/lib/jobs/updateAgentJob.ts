@@ -29,13 +29,16 @@ export interface UpdateAgentJobInput {
   company?: string;
   jobTitle?: string;
   jobDescription?: string;
-  location?: string;
-  source?: string;
+  location?: string | null;
+  source?: string | null;
   jobType?: string;
   workplaceType?: string;
-  dueDate?: Date;
-  jobUrl?: string;
-  salaryRange?: string;
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: null means explicit clear of the deadline.
+  dueDate?: Date | null;
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty clears the URL.
+  jobUrl?: string | null;
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty clears the salary range.
+  salaryRange?: string | null;
 }
 
 export type UpdateAgentJobOutcome =
@@ -106,10 +109,10 @@ export async function updateAgentJob(
       input.jobTitle !== undefined
         ? resolveJobTitle(input.jobTitle, userId, db)
         : null,
-      input.location !== undefined
+      input.location !== undefined && input.location !== null && input.location.trim() !== ""
         ? resolveLocation(input.location, userId, db)
         : null,
-      input.source !== undefined
+      input.source !== undefined && input.source !== null && input.source.trim() !== ""
         ? resolveJobSource(input.source, userId, db)
         : null,
     ]);
@@ -131,13 +134,22 @@ export async function updateAgentJob(
     data.jobTitleId = resolvedTitle.id;
     changedFields.push("jobTitle");
   }
-  if (resolvedLocation && resolvedLocation.id !== existing.locationId) {
-    data.locationId = resolvedLocation.id;
-    changedFields.push("location");
+  if (input.location !== undefined) {
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string clears locationId;
+    // a name resolves through the entity registry as before.
+    const nextId = resolvedLocation?.id ?? null;
+    if (nextId !== existing.locationId) {
+      data.locationId = nextId;
+      changedFields.push("location");
+    }
   }
-  if (resolvedSource && resolvedSource.id !== existing.jobSourceId) {
-    data.jobSourceId = resolvedSource.id;
-    changedFields.push("source");
+  if (input.source !== undefined) {
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string clears jobSourceId.
+    const nextId = resolvedSource?.id ?? null;
+    if (nextId !== existing.jobSourceId) {
+      data.jobSourceId = nextId;
+      changedFields.push("source");
+    }
   }
   if (jobTypeValue !== undefined && jobTypeValue !== existing.jobType) {
     data.jobType = jobTypeValue;
@@ -150,19 +162,29 @@ export async function updateAgentJob(
     data.workplaceType = workplaceTypeValue;
     changedFields.push("workplaceType");
   }
-  if (input.salaryRange !== undefined && input.salaryRange !== existing.salaryRange) {
-    data.salaryRange = input.salaryRange;
-    changedFields.push("salaryRange");
+  if (input.salaryRange !== undefined) {
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string explicitly clears.
+    const next = input.salaryRange === null || input.salaryRange === "" ? null : input.salaryRange;
+    if (next !== existing.salaryRange) {
+      data.salaryRange = next;
+      changedFields.push("salaryRange");
+    }
   }
-  if (
-    input.dueDate !== undefined &&
-    input.dueDate.getTime() !== existing.dueDate?.getTime()
-  ) {
-    data.dueDate = input.dueDate;
-    changedFields.push("dueDate");
+  if (input.dueDate !== undefined) {
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null explicitly clears the deadline.
+    const nextMs = input.dueDate === null ? null : input.dueDate.getTime();
+    const prevMs = existing.dueDate?.getTime() ?? null;
+    if (nextMs !== prevMs) {
+      data.dueDate = input.dueDate;
+      changedFields.push("dueDate");
+    }
   }
   if (input.jobUrl !== undefined) {
-    const normalized = normalizeJobUrl(input.jobUrl);
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty-string explicitly clears.
+    const normalized =
+      input.jobUrl === null || input.jobUrl.trim() === ""
+        ? null
+        : normalizeJobUrl(input.jobUrl);
     if (normalized !== existing.jobUrl) {
       data.jobUrl = normalized;
       changedFields.push("jobUrl");

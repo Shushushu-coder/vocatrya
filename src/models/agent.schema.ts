@@ -459,45 +459,71 @@ export const AgentUpdateJobSchema = z.object({
     ),
   location: z
     .string()
+    .nullable()
     .optional()
-    .describe("New location — city, province/state, country, or 'Remote'. No street address."),
+    .describe("New location — city, province/state, country, or 'Remote'. No street address. Pass null or empty string to clear the current value."),
   source: z
     .string()
+    .nullable()
     .optional()
-    .describe("New source — job board or site the listing came from, e.g. 'LinkedIn', 'company website'."),
+    .describe("New source — job board or site the listing came from, e.g. 'LinkedIn', 'company website'. Pass null or empty string to clear the current value."),
   jobType: z
     .string()
     .optional()
     .describe("Employment type: 'Full-time', 'Part-time', 'Contract', or 'Internship'."),
   workplaceType: McpAddJobInputShape.workplaceType,
-  jobUrl: z.string().url().optional().describe("New direct URL to the job posting."),
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: empty string and null are explicit-clear
+  // signals. The url() check is applied only when a non-empty string is given.
+  jobUrl: z.union([z.string().url(), z.literal(""), z.null()]).optional().describe("New direct URL to the job posting. Pass null or empty string to clear the current URL."),
   salaryRange: z
     .string()
+    .nullable()
     .optional()
-    .describe("Salary range as a free-form string, e.g. '¥25k–35k·14薪' or '$120k–$150k'."),
+    .describe("Salary range as a free-form string, e.g. '¥25k–35k·14薪' or '$120k–$150k'. Pass null or empty string to clear the current value."),
   dueDate: z
     .string()
     .datetime({ offset: true })
     .optional()
     .describe("New application deadline as an ISO-8601 datetime string — an exact instant, never invented midnight for a calendar-day deadline."),
-  // Same calendar-day carrier as add_job: only where the canonical job
-  // pipeline is enabled; mutually exclusive with dueDate.
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty explicitly clears the deadline.
+  // The regex check is applied only when a non-empty string is given.
   deadlineOn: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal(""), z.null()])
     .optional()
-    .describe("New application deadline as a calendar date YYYY-MM-DD (the whole local day). Use instead of dueDate when the user only gives a day; never pass both."),
+    .describe("New application deadline as a calendar date YYYY-MM-DD (the whole local day). Pass null or empty string to clear the deadline. Use instead of dueDate when the user only gives a day; never pass both."),
   fieldEvidence: AgentFieldEvidenceSchema,
 });
 
 // Parsed inside execute, after the model's input has been validated — same
-// deferred-transform contract as AgentAddJobParseSchema.
+// deferred-transform contract as AgentAddJobParseSchema. Empty strings are
+// normalized to null here so every downstream executor sees exactly one
+// explicit-clear spelling (DEFECT-EDIT-CLEAR-CONSTRAINED).
 export const AgentUpdateJobParseSchema = AgentUpdateJobSchema.extend({
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: empty string and null are explicit-clear
+  // signals. The url() check is applied only when a non-empty string is given.
+  // The literal("") in the union is required so zod accepts "" before transform.
+  jobUrl: z.union([z.string().url(), z.literal(""), z.null()]).optional()
+    .transform((v) => (v === "" ? null : v))
+    .describe("New direct URL to the job posting. Pass null or empty string to clear the current URL."),
+  salaryRange: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => (v === "" ? null : v))
+    .describe("Salary range as a free-form string, e.g. '¥25k–35k·14薪' or '$120k–$150k'. Pass null or empty string to clear the current value."),
   dueDate: z
     .string()
     .datetime({ offset: true })
+    .nullable()
     .optional()
-    .transform((v) => (v ? new Date(v) : undefined)),
+    .transform((v) => (v === undefined ? undefined : v ? new Date(v) : null)),
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty explicitly clears the deadline.
+  // literal("") is in the union so zod accepts "" before the transform normalizes it.
+  deadlineOn: z
+    .union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal(""), z.null()])
+    .optional()
+    .transform((v) => (v === "" ? null : v))
+    .describe("New application deadline as a calendar date YYYY-MM-DD (the whole local day). Pass null or empty string to clear the deadline. Use instead of dueDate when the user only gives a day; never pass both."),
 }).superRefine((input, ctx) => {
   if (input.deadlineOn && input.dueDate) {
     ctx.addIssue({

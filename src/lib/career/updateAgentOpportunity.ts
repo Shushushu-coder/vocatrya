@@ -23,15 +23,16 @@ export type UpdateAgentOpportunityInput = {
   company?: string;
   jobTitle?: string;
   jobDescription?: string;
-  location?: string;
-  source?: string;
+  location?: string | null;
+  source?: string | null;
   jobType?: string;
   workplaceType?: string;
   dueDate?: Date | null;
-  /** Day-level deadline "YYYY-MM-DD" — mutually exclusive with dueDate. */
+  /** Day-level deadline "YYYY-MM-DD" — mutually exclusive with dueDate.
+   * Null (or empty string, normalized upstream) explicitly clears the triple. */
   deadlineOn?: string | null;
-  jobUrl?: string;
-  salaryRange?: string;
+  jobUrl?: string | null;
+  salaryRange?: string | null;
 };
 
 export type UpdateAgentOpportunityOutcome =
@@ -135,8 +136,9 @@ export async function updateAgentOpportunityInTransaction(
     changedFields.push("jobTitle");
   }
   if (locationName !== null || input.location !== undefined) {
-    // location is a free-text carrier: an explicitly supplied empty string
-    // clears it, a name resolves through the entity registry.
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: empty string input.location is
+    // normalized to null by the parse schema, then locationName is null here,
+    // so this branch explicitly clears locationText on canonical jobs.
     const next = resolvedLocation?.label ?? null;
     if (next !== opportunity.locationText) {
       safeFields.locationText = next;
@@ -144,6 +146,7 @@ export async function updateAgentOpportunityInTransaction(
     }
   }
   if (input.source !== undefined) {
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null input.source clears sourceLabel.
     const next = resolvedSource?.label ?? null;
     if (next !== opportunity.sourceLabel) {
       safeFields.sourceLabel = next;
@@ -165,14 +168,23 @@ export async function updateAgentOpportunityInTransaction(
     changedFields.push("workplaceType");
   }
   if (input.jobUrl !== undefined) {
-    const next = normalizeJobUrl(input.jobUrl);
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/"" clears the URL instead of
+    // feeding a bogus value into normalizeJobUrl.
+    const next =
+      input.jobUrl === null || input.jobUrl.trim() === ""
+        ? null
+        : normalizeJobUrl(input.jobUrl);
     if (next !== opportunity.sourceUrl) {
       safeFields.sourceUrl = next;
       changedFields.push("jobUrl");
     }
   }
   if (input.salaryRange !== undefined) {
-    const next = normalizeOptionalText(input.salaryRange) ?? null;
+    // DEFECT-EDIT-CLEAR-CONSTRAINED: null/"" explicitly clears salaryText.
+    const next =
+      input.salaryRange === null || input.salaryRange === ""
+        ? null
+        : normalizeOptionalText(input.salaryRange) ?? null;
     if (next !== opportunity.salaryText) {
       safeFields.salaryText = next;
       changedFields.push("salaryRange");
@@ -180,9 +192,12 @@ export async function updateAgentOpportunityInTransaction(
   }
   // updateSafe treats a defined deadlineOn as the whole deadline write — the
   // instant carrier is only sent when the calendar-day carrier is absent.
-  if (input.deadlineOn !== undefined && input.deadlineOn !== null) {
-    if (input.deadlineOn !== opportunity.deadlineOn) {
-      safeFields.deadlineOn = input.deadlineOn;
+  // DEFECT-EDIT-CLEAR-CONSTRAINED: null/empty string explicitly clears the
+  // whole deadline triple (deadlineOn + deadlinePrecision + deadline).
+  if (input.deadlineOn !== undefined) {
+    const on = input.deadlineOn === "" ? null : input.deadlineOn;
+    if (on !== opportunity.deadlineOn) {
+      safeFields.deadlineOn = on;
       changedFields.push("deadlineOn");
     }
   } else if (input.dueDate !== undefined) {

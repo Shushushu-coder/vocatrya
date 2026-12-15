@@ -664,6 +664,87 @@ describe("getAgentChatPreflight", () => {
     expect(result.data).toMatchObject({ kind: "legacy", persisted: true });
   });
 
+  it("VOCA-S3: LEGACY_ROLE_BOUND pilot conversation resolves modern connection when GLOBAL_DEFAULT exists", async () => {
+    (prisma.chatConversation.findFirst as any).mockResolvedValue({
+      id: "row-legacy-pilot",
+      userId: "user-1",
+      messages: "[]",
+      chatMode: "LEGACY_ROLE_BOUND",
+      agentRole: "pilot",
+      activeRole: null,
+      resolvedConnectionId: null,
+      resolvedModel: null,
+    });
+    (prisma.aIBusinessAssignment.findMany as any).mockResolvedValue([
+      assignmentRow(),
+    ]);
+    (prisma.aIConnection.findFirst as any).mockResolvedValue(lockedConnection());
+    runtimeState.mockResolvedValue(verifiedState);
+    const result = await getAgentChatPreflight({ conversationId: "row-legacy-pilot" });
+    expect(result.data).toMatchObject({
+      kind: "account",
+      connectionId: "conn-1",
+      locked: false,
+    });
+  });
+
+  it("VOCA-S3: LEGACY_ROLE_BOUND insight conversation resolves modern connection when GLOBAL_DEFAULT exists", async () => {
+    (prisma.chatConversation.findFirst as any).mockResolvedValue({
+      id: "row-legacy-insight",
+      userId: "user-1",
+      messages: "[]",
+      chatMode: "LEGACY_ROLE_BOUND",
+      agentRole: "insight",
+      activeRole: null,
+      resolvedConnectionId: null,
+      resolvedModel: null,
+    });
+    (prisma.aIBusinessAssignment.findMany as any).mockResolvedValue([
+      assignmentRow(),
+    ]);
+    (prisma.aIConnection.findFirst as any).mockResolvedValue(lockedConnection());
+    runtimeState.mockResolvedValue(verifiedState);
+    const result = await getAgentChatPreflight({ conversationId: "row-legacy-insight" });
+    expect(result.data).toMatchObject({ kind: "account", locked: false });
+  });
+
+  it("VOCA-S3: LEGACY_ROLE_BOUND conversation falls back to legacy model when no modern connection is configured", async () => {
+    (prisma.chatConversation.findFirst as any).mockResolvedValue({
+      id: "row-legacy-fallback",
+      userId: "user-1",
+      messages: "[]",
+      chatMode: "LEGACY_ROLE_BOUND",
+      agentRole: "pilot",
+      activeRole: null,
+      resolvedConnectionId: null,
+      resolvedModel: null,
+    });
+    // No assignments configured — NOT_CONFIGURED resolution
+    (prisma.aIBusinessAssignment.findMany as any).mockResolvedValue([]);
+    const result = await getAgentChatPreflight({ conversationId: "row-legacy-fallback" });
+    expect(result.data).toMatchObject({ kind: "legacy", model: "legacy-model", persisted: true });
+  });
+
+  it("VOCA-S3: LEGACY_ROLE_BOUND conversation with broken assignment returns honest blocked instead of silently switching", async () => {
+    (prisma.chatConversation.findFirst as any).mockResolvedValue({
+      id: "row-legacy-broken",
+      userId: "user-1",
+      messages: "[]",
+      chatMode: "LEGACY_ROLE_BOUND",
+      agentRole: "pilot",
+      activeRole: null,
+      resolvedConnectionId: null,
+      resolvedModel: null,
+    });
+    // Assignment row exists but connection field is null (deleted/foreign connection).
+    (prisma.aIBusinessAssignment.findMany as any).mockResolvedValue([
+      { ...assignmentRow(), connection: null },
+    ]);
+    const result = await getAgentChatPreflight({ conversationId: "row-legacy-broken" });
+    expect(result.data?.kind).toBe("blocked");
+    expect((result.data as { code?: string }).code).toBe("ASSIGNED_CONNECTION_UNAVAILABLE");
+  });
+
   it("does not fall back when an explicit draft selection is ineligible", async () => {
     (prisma.aIConnection.findFirst as any).mockResolvedValue(null);
     const before = (prisma.aIBusinessAssignment.findMany as any).mock.calls

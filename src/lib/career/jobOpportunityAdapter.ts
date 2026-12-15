@@ -642,6 +642,11 @@ export function mapOpportunityToJobView(
     Status: status,
     Location: location,
     JobSource: jobSource,
+    // DEFECT-JOB-READ-PROJECTION: pass through the raw text fields so the
+    // CanonicalJobRow surface can fall back to them when no matching Legacy
+    // lookup row (Location/JobSource) exists in the database.
+    locationText: opportunity.locationText ?? null,
+    sourceLabel: opportunity.sourceLabel ?? null,
     jobType: opportunity.employmentType ?? "",
     workplaceType: opportunity.workplaceType,
     createdAt: opportunity.createdAt,
