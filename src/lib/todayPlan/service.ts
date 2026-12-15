@@ -32,7 +32,7 @@ const AMBIGUOUS_CANDIDATE_LIMIT = 5;
 
 export type TodayPlanContext = {
   userId: string;
-  conversationId: string;
+  conversationId: string | null;
   /** Resolved account zone — actions/tools read it once at their entry. */
   timeZone: string;
   /** Injectable clock for deterministic tests. */
@@ -40,6 +40,7 @@ export type TodayPlanContext = {
 };
 
 const ITEM_SELECT = {
+  conversationId: true,
   id: true,
   taskId: true,
   plannedOn: true,
@@ -99,57 +100,40 @@ async function ownedConversation(
   userId: string,
   conversationId: string,
 ) {
-  // Archived conversations are read-only for AI and read-nothing for the
-  // plan surface — the popover only ever follows the active conversation,
-  // which can never be archived, so both paths share the null gate.
+  // Only the calling chat must be active. Archived sources stay visible.
   return db.chatConversation.findFirst({
     where: { id: conversationId, userId, archivedAt: null },
-    select: { id: true, title: true },
+    select: { id: true },
   });
 }
 
 async function loadItems(
   db: Db,
   userId: string,
-  conversationId: string,
 ): Promise<PlanItemRow[]> {
   return db.todayPlanItem.findMany({
-    where: { userId, conversationId },
+    where: { userId, task: { userId } },
     orderBy: [
       { plannedOn: "asc" },
       { position: "asc" },
       { createdAt: "asc" },
+      { id: "asc" },
     ],
     select: ITEM_SELECT,
   });
 }
 
-/**
- * Read the active conversation's checklist. Returns null when the
- * conversation is missing, archived or not owned — the caller maps that to
- * its own not-found/empty surface. Every bucket is recomputed from the
- * account zone on each call, so a day rollover can never serve stale dates.
- */
 export async function readTodayPlan(
   ctx: TodayPlanContext,
   db: Db = prisma,
 ): Promise<TodayPlanView | null> {
-  const conversation = await ownedConversation(
-    db,
-    ctx.userId,
-    ctx.conversationId,
-  );
-  if (!conversation) return null;
+  if (ctx.conversationId !== null && !(await ownedConversation(db, ctx.userId, ctx.conversationId))) {
+    return null;
+  }
   const today = todayDateOnly(ctx.timeZone, ctx.now);
   const tomorrow = addDaysToDateOnly(today, 1);
-  const rows = await loadItems(db, ctx.userId, ctx.conversationId);
+  const rows = await loadItems(db, ctx.userId);
   return {
-    conversationId: ctx.conversationId,
-    conversationTitle: conversation.title,
-    // The store derives titleFallback from message history; the panel keeps
-    // this null and lets the client fall back to a generic label — decoding
-    // the transcript here would be the wrong cost for a badge refresh.
-    conversationTitleFallback: null,
     timeZone: ctx.timeZone,
     today,
     tomorrow,
@@ -162,7 +146,7 @@ export async function readTodayPlan(
 // ---------------------------------------------------------------------------
 
 export type TodayPlanSuggestionSnapshot = {
-  /** Open tasks not already linked to any conversation's checklist. */
+  /** Open tasks not already linked to the checklist. */
   openTasks: { taskId: string; title: string }[];
   /** Next upcoming application deadlines / process steps, sorted by attention. */
   upcoming: {
@@ -206,7 +190,7 @@ export async function listTodayPlanSuggestions(
         where: {
           userId: ctx.userId,
           status: { in: [...OPEN_TASK_STATUSES] },
-          // A task already placed on ANY conversation's checklist is not a
+          // A task already placed on the checklist is not a
           // suggestion — surfacing it again would read as a duplicate.
           todayPlanItems: { none: {} },
         },
@@ -359,6 +343,8 @@ type TaskState = {
 };
 
 type UndoEntry = {
+  /** Missing on legacy entries, where the operation chat was the source. */
+  sourceConversationId?: string | null;
   taskId: string;
   /** null = the plan row did not exist before this operation. */
   planItemId: string | null;
@@ -481,7 +467,7 @@ async function applyAdd(
     task: { id: string; title: string } | null;
   }[] = [];
   for (const title of titles) {
-    // Titles never implicitly link another conversation's (or standalone) Task.
+    // Match across the account checklist, never unrelated standalone Tasks.
     const local = rows.filter(row => normalizeTitle(row.task.title) === normalizeTitle(title));
     const match = local.length === 1
       ? { kind: "task" as const, task: local[0].task }
@@ -510,8 +496,8 @@ async function applyAdd(
     });
   }
 
-  // A resolved task already on this conversation's checklist is reported,
-  // not duplicated — one plan row per (conversation, task) by design.
+  // A resolved task already on the account checklist is reported,
+  // not duplicated.
   const planned: PlanItemRow[] = [];
   const pending: typeof resolved = [];
   for (const entry of resolved) {
@@ -608,12 +594,9 @@ export async function applyTodayPlanWriteInTx(
     return failResult(action, "failed", { message: "invalid operation" });
   }
 
-  const conversation = await ownedConversation(
-    db,
-    ctx.userId,
-    ctx.conversationId,
-  );
-  if (!conversation) return failResult(action, "not_found");
+  if (ctx.conversationId !== null && !(await ownedConversation(db, ctx.userId, ctx.conversationId))) {
+    return failResult(action, "not_found");
+  }
 
   const existing = await db.todayPlanOperation.findUnique({
     where: { operationKey: options.operationKey },
@@ -634,7 +617,7 @@ export async function applyTodayPlanWriteInTx(
   const plannedOnFor = (target: "today" | "tomorrow") =>
     target === "tomorrow" ? tomorrow : today;
 
-  const rows = await loadItems(db, ctx.userId, ctx.conversationId);
+  const rows = await loadItems(db, ctx.userId);
   let outcome: ApplyOutcome;
 
   switch (input.action) {
@@ -1013,6 +996,7 @@ export async function applyTodayPlanWriteInTx(
             planItemId: row.id,
             before: itemStateOf(row),
             after: null,
+            sourceConversationId: row.conversationId,
             taskBefore: taskStateOf(row.task),
             taskAfter: taskStateOf(row.task),
           },
@@ -1073,7 +1057,7 @@ export async function applyTodayPlanWrite(
 
 export async function undoTodayPlanOperationInTx(
   db: Prisma.TransactionClient,
-  ctx: { userId: string; conversationId: string },
+  ctx: { userId: string; conversationId: string | null },
   operationId: string,
 ): Promise<TodayPlanUndoResult> {
   const operation = await db.todayPlanOperation.findFirst({
@@ -1101,7 +1085,7 @@ export async function undoTodayPlanOperationInTx(
     });
     const planRow = entry.planItemId
       ? await db.todayPlanItem.findUnique({
-          where: { id: entry.planItemId, userId: ctx.userId, conversationId: ctx.conversationId, taskId: entry.taskId },
+          where: { id: entry.planItemId, userId: ctx.userId, taskId: entry.taskId },
           select: ITEM_SELECT,
         })
       : null;
@@ -1115,18 +1099,25 @@ export async function undoTodayPlanOperationInTx(
         continue;
       }
       const occupied = await db.todayPlanItem.findFirst({
-        where: { conversationId: ctx.conversationId, taskId: entry.taskId },
+        where: { userId: ctx.userId, taskId: entry.taskId },
         select: { id: true },
       });
       if (occupied) {
         skipped.push({ title });
         continue;
       }
+      const sourceId = entry.sourceConversationId === undefined
+        ? operation.conversationId
+        : entry.sourceConversationId;
+      const source = sourceId && await db.chatConversation.findFirst({
+        where: { id: sourceId, userId: ctx.userId },
+        select: { id: true },
+      });
       try {
         await db.todayPlanItem.create({
           data: {
             userId: ctx.userId,
-            conversationId: ctx.conversationId,
+            conversationId: source ? source.id : null,
             taskId: entry.taskId,
             plannedOn: entry.before.plannedOn,
             position: entry.before.position,
@@ -1211,7 +1202,7 @@ export async function undoTodayPlanOperationInTx(
 }
 
 export async function undoTodayPlanOperation(
-  ctx: { userId: string; conversationId: string },
+  ctx: { userId: string; conversationId: string | null },
   operationId: string,
   db: PrismaClient = prisma,
 ): Promise<TodayPlanUndoResult> {

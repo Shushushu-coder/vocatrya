@@ -452,9 +452,7 @@ export const MODEL_SPECS: Record<BackupModel, ModelSpec> = {
     },
     scope: byUser,
   },
-  // TODAY-PLAN: user state bound to the conversation + task it joins. Both
-  // FKs stay required/fail-closed — a plan row without either endpoint is
-  // unrecoverable context, not evidence worth preserving on its own.
+  // The Task is required. The source chat is optional for manual items.
   TodayPlanItem: {
     delegate: "todayPlanItem",
     owner: "userId",

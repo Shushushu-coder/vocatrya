@@ -3108,9 +3108,9 @@ model AgentTaskEvent {
 }
 
 // ---------------------------------------------------------------------------
-// TODAY-PLAN per-conversation checklist (additive models only).
+// TODAY-PLAN account checklist with optional conversation provenance.
 
-/// A plan row binds one Task to one conversation on one plannedOn date
+/// A plan row binds a Task to an account date with optional source chat
 /// ("YYYY-MM-DD" in the account timezone). The Task stays the single source
 /// of truth for title and completion: toggling a checklist row updates the
 /// shared Task, removing a row only detaches the association. plannedOn is
@@ -3120,7 +3120,7 @@ model AgentTaskEvent {
 model TodayPlanItem {
   id             String   @id @default(uuid())
   userId         String
-  conversationId String
+  conversationId String?
   taskId         String
   plannedOn      String
   position       Int
@@ -3128,13 +3128,13 @@ model TodayPlanItem {
   updatedAt      DateTime @updatedAt
 
   user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversation ChatConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
   task         Task             @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   // One task appears at most once per conversation — moving re-dates the
   // same row instead of duplicating it.
   @@unique([conversationId, taskId])
-  @@index([userId, conversationId, plannedOn])
+  @@index([userId, plannedOn])
   @@index([userId, taskId])
 }
 
@@ -3147,7 +3147,7 @@ model TodayPlanItem {
 model TodayPlanOperation {
   id             String    @id @default(uuid())
   userId         String
-  conversationId String
+  conversationId String?
   operationKey   String    @unique
   // add | set | rename | toggle | reorder | move | carry_over | remove
   kind           String
@@ -3157,7 +3157,7 @@ model TodayPlanOperation {
   createdAt      DateTime  @default(now())
 
   user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversation ChatConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
 
   @@index([userId, conversationId])
 }

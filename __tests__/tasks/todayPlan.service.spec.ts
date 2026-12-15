@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * TODAY-PLAN service over an isolated SQLite db: conversation isolation,
+ * TODAY-PLAN service over an isolated SQLite db: account isolation,
  * Task status sync, operationKey idempotency, safe undo, ambiguity, date
  * buckets and cross-user rejection.
  */
@@ -61,7 +61,7 @@ beforeEach(async () => {
   convB = await conv();
 });
 
-it("adds items for today and isolates conversations", async () => {
+it("shares today across conversations", async () => {
   const res = await applyTodayPlanWrite(ctxA(), {
     operationKey: "op-add-1",
     input: { action: "add", titles: ["投递字节", "准备面试"], target: "today" },
@@ -83,7 +83,7 @@ it("adds items for today and isolates conversations", async () => {
     conversationId: convB,
     timeZone: TZ,
   });
-  expect(other!.buckets.today).toHaveLength(0);
+  expect(other!.buckets.today).toEqual(view.buckets.today);
 });
 
 it("rejects a conversation owned by another user", async () => {
@@ -295,13 +295,38 @@ it("undoes an add but never clobbers a later rename", async () => {
 });
 
 
-it("never reuses a same-title Task from another conversation", async () => {
-  const first = await applyTodayPlanWrite(ctxA(), { operationKey: "scope-a", input: { action: "add", titles: ["独立事项"], target: "today" } });
-  const second = await applyTodayPlanWrite({ ...ctxA(), conversationId: convB }, { operationKey: "scope-b", input: { action: "add", titles: ["独立事项"], target: "today" } });
-  if (first.status !== "ok" || second.status !== "ok") throw new Error("setup");
-  expect(first.changed[0].taskId).not.toBe(second.changed[0].taskId);
-  await applyTodayPlanWrite(ctxA(), { operationKey: "complete-a", input: { action: "toggle", selector: { itemId: first.changed[0].id }, completed: true } });
-  expect((await readTodayPlan({ ...ctxA(), conversationId: convB }))!.buckets.today[0].completed).toBe(false);
+it("shares archived sources, deduplicates and safely undoes cross-chat edits", async () => {
+  const b = { ...ctxA(), conversationId: convB };
+  const manual = { ...ctxA(), conversationId: null };
+  const input = { action: "add" as const, titles: ["笔试"], target: "today" as const };
+  const add = await applyTodayPlanWrite(ctxA(), { operationKey: "a", input });
+  if (add.status !== "ok") throw new Error("setup");
+  const selector = { itemId: add.changed[0].id };
+  await prisma.chatConversation.update({ where: { id: convA }, data: { archivedAt: new Date() } });
+  expect(await readTodayPlan(ctxA())).toBeNull();
+  expect((await readTodayPlan(manual))!.buckets.today).toEqual(add.changed);
+  expect(await applyTodayPlanWrite(b, { operationKey: "b", input })).toMatchObject({ status: "already_planned" });
+  const toggle = await applyTodayPlanWrite(b, { operationKey: "toggle", input: { action: "toggle", selector, completed: true } });
+  if (toggle.status !== "ok") throw new Error("toggle failed");
+  expect((await readTodayPlan(manual))!.buckets.today[0].completed).toBe(true);
+  expect(await undoTodayPlanOperation(b, toggle.operationId)).toMatchObject({ reverted: 1 });
+  const remove = await applyTodayPlanWrite(b, { operationKey: "remove", input: { action: "remove", selector } });
+  if (remove.status !== "ok") throw new Error("remove failed");
+  expect(await undoTodayPlanOperation(b, remove.operationId)).toMatchObject({ reverted: 1 });
+  expect(await prisma.todayPlanItem.findFirstOrThrow({ where: { userId } })).toMatchObject({ conversationId: convA });
+  await prisma.chatConversation.delete({ where: { id: convA } });
+  expect((await readTodayPlan(b))!.buckets.today).toMatchObject([{ completed: false, title: "笔试" }]);
+});
+
+it("supports manual writes without a chat and isolates accounts", async () => {
+  const ctx = { ...ctxA(), conversationId: null };
+  const add = await applyTodayPlanWrite(ctx, { operationKey: "manual", input: { action: "add", titles: ["面试"], target: "today" } });
+  if (add.status !== "ok") throw new Error("setup");
+  const other = { ...ctx, userId: await seedAccount(prisma, `other-${randomUUID()}@x.com`) };
+  expect((await readTodayPlan(other))!.buckets.today).toEqual([]);
+  expect(await applyTodayPlanWrite(other, { operationKey: "foreign", input: { action: "remove", selector: { itemId: add.changed[0].id } } })).toMatchObject({ status: "not_found" });
+  expect((await today()).buckets.today).toEqual(add.changed);
+  expect(await undoTodayPlanOperation(ctx, add.operationId)).toMatchObject({ reverted: 1 });
 });
 
 it("rejects operationKey replay across conversations and users", async () => {

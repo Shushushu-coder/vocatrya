@@ -132,3 +132,25 @@ it("restores embedded ledger ids across users and safely undoes restored state",
   expect(await prisma.todayPlanItem.count({ where: { userId: target } })).toBe(0);
   expect(await prisma.todayPlanItem.count({ where: { userId: source } })).toBe(1);
 });
+
+it("restores manual items and cross-chat undo with the original source remapped", async () => {
+  const source = await seedAccount(prisma, `source-${randomUUID()}@x.com`);
+  const target = await seedAccount(prisma, `target-${randomUUID()}@x.com`);
+  const chat = await prisma.chatConversation.create({ data: { userId: source, messages: "[]", agentRole: "pilot" } });
+  const manual = { userId: source, conversationId: null, timeZone: "Asia/Shanghai" };
+  const added = await applyTodayPlanWrite({ ...manual, conversationId: chat.id }, {
+    operationKey: "chat", input: { action: "add", titles: ["笔试"], target: "today" },
+  });
+  if (added.status !== "ok") throw new Error("setup");
+  await applyTodayPlanWrite(manual, { operationKey: "manual", input: { action: "add", titles: ["面试"], target: "today" } });
+  await applyTodayPlanWrite(manual, {
+    operationKey: "remove", input: { action: "remove", selector: { itemId: added.changed[0].id } },
+  });
+  const { buffer } = await buildBackupZip(source, "source@x.com");
+  await importBackup(buffer, target, "target@x.com", true);
+  const restored = await prisma.chatConversation.findFirstOrThrow({ where: { userId: target } });
+  const op = await prisma.todayPlanOperation.findFirstOrThrow({ where: { userId: target, kind: "remove" } });
+  expect(await undoTodayPlanOperation({ userId: target, conversationId: null }, op.id)).toMatchObject({ reverted: 1 });
+  const items = await prisma.todayPlanItem.findMany({ where: { userId: target }, orderBy: { position: "asc" } });
+  expect(items.map(item => item.conversationId)).toEqual([restored.id, null]);
+});

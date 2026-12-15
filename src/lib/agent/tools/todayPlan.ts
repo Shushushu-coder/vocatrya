@@ -126,7 +126,7 @@ export function mapAgentInput(
 }
 
 /**
- * Read this conversation's checklist plus the suggestion snapshot the model
+ * Read the account checklist plus the suggestion snapshot the model
  * drafts a plan from. Read-only — never checkpointed, never writes.
  */
 export function buildTodayPlanReadTool(

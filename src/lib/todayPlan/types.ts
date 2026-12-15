@@ -1,4 +1,4 @@
-// Client-safe shared contract for the TODAY-PLAN per-conversation checklist.
+// Client-safe shared contract for the TODAY-PLAN account checklist.
 // No server-only imports — the popover, result card, server actions and
 // agent tools all consume these shapes.
 
@@ -29,9 +29,6 @@ export type TodayPlanBuckets = {
 };
 
 export type TodayPlanView = {
-  conversationId: string;
-  conversationTitle: string | null;
-  conversationTitleFallback: string | null;
   timeZone: string;
   /** YYYY-MM-DD the server computed in the account zone. */
   today: string;

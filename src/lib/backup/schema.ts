@@ -1606,12 +1606,12 @@ const Reminder = z.object({
   updatedAt: dt,
 });
 
-// TODAY-PLAN per-conversation checklist. userId travels stripped like every
+// TODAY-PLAN account checklist. userId travels stripped like every
 // owned model — the importer injects it from the session. Both models are
 // absent from pre-feature backups; the group default keeps those files valid.
 const TodayPlanItem = z.object({
   id,
-  conversationId: id,
+  conversationId: id.nullable(),
   taskId: id,
   plannedOn: str.refine(value => parseDateOnly(value) !== null, "Invalid plan date"),
   position: int,
@@ -1621,7 +1621,7 @@ const TodayPlanItem = z.object({
 
 const TodayPlanOperation = z.object({
   id,
-  conversationId: id,
+  conversationId: id.nullable(),
   operationKey: str,
   kind: str,
   undoJson: optStr,

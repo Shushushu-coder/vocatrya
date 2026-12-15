@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { TodayPlanEntry } from "@/components/todayPlan/TodayPlanEntry";
-import type { TodayPlanView } from "@/lib/todayPlan/types";
+import { TODAY_PLAN_CHANGED_EVENT, type TodayPlanView } from "@/lib/todayPlan/types";
 
 const mock = vi.hoisted(() => ({ cid: "a" as string | null, role: "pilot", read: vi.fn(), write: vi.fn(), undo: vi.fn(), ensure: vi.fn(), t: (key: string) => key }));
 vi.mock("@/components/agent/AgentChatProvider", () => ({ useAgentChat: () => ({ conversationId: mock.cid, activeRole: mock.role, ensureTodayPlanConversation: mock.ensure }) }));
@@ -13,38 +13,55 @@ vi.mock("@/components/ui/popover", () => ({
 }));
 vi.mock("next/link", () => ({ default: ({ children, ...props }: any) => <a {...props}>{children}</a> }));
 const item = (id: string) => ({ id, taskId: `task-${id}`, title: id, status: "in-progress", completed: false, plannedOn: "2026-11-24", position: 0 });
-const view = (cid: string): TodayPlanView => ({ conversationId: cid, conversationTitle: `Chat ${cid}`, conversationTitleFallback: null, today: "2026-11-24", tomorrow: "2026-11-25", timeZone: "Asia/Shanghai", buckets: { today: [item(cid)], tomorrow: [], later: [], overdue: [], history: [] } });
+const view = (cid: string): TodayPlanView => ({ today: "2026-11-24", tomorrow: "2026-11-25", timeZone: "Asia/Shanghai", buckets: { today: [item(cid)], tomorrow: [], later: [], overdue: [], history: [] } });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => {
   mock.cid = "a"; mock.role = "pilot";
-  mock.read.mockReset().mockImplementation(async cid => ({ success: true, data: view(cid) }));
+  mock.read.mockReset().mockResolvedValue({ success: true, data: view("a") });
   mock.write.mockReset().mockResolvedValue({ success: true, data: { status: "ok", changed: [], operationId: "op", undoable: true } });
   mock.ensure.mockReset().mockResolvedValue("created"); mock.undo.mockReset();
 });
 afterEach(cleanup);
 
 it("discards a delayed old-conversation read after switching", async () => {
-  const late = deferred<any>(); mock.read.mockImplementation(cid => cid === "a" ? late.promise : Promise.resolve({ success: true, data: view(cid) }));
+  const late = deferred<any>(); mock.read.mockReturnValueOnce(late.promise).mockResolvedValueOnce({ success: true, data: view("b") });
   const ui = render(<TodayPlanEntry />); mock.cid = "b"; ui.rerender(<TodayPlanEntry />);
   await screen.findByText("b");
   await act(async () => late.resolve({ success: true, data: view("a") }));
   expect(screen.queryByText("a")).toBeNull(); expect(screen.getByText("b")).toBeInTheDocument();
 });
-it("discards a pending write receipt after switching, including A-B-A", async () => {
+it("keeps the account undo receipt after switching", async () => {
   const late = deferred<any>(); mock.write.mockReturnValue(late.promise);
   const ui = render(<TodayPlanEntry />); await screen.findByText("a");
   fireEvent.click(screen.getByRole("checkbox"));
-  mock.cid = "b"; ui.rerender(<TodayPlanEntry />); await screen.findByText("b");
+  mock.cid = "b"; ui.rerender(<TodayPlanEntry />); await screen.findByText("a");
   mock.cid = "a"; ui.rerender(<TodayPlanEntry />); await screen.findByText("a");
   await act(async () => late.resolve({ success: true, data: { status: "ok", undoable: true, operationId: "old" } }));
-  expect(screen.queryByRole("button", { name: "todayPlan.undo" })).toBeNull();
+  expect(await screen.findByRole("button", { name: "todayPlan.undo" })).toBeInTheDocument();
 });
-it("creates a conversation only on explicit manual add", async () => {
-  mock.cid = null; render(<TodayPlanEntry />); expect(mock.ensure).not.toHaveBeenCalled(); expect(mock.read).not.toHaveBeenCalled();
+it("keeps the badge in a new chat and adds without creating a conversation", async () => {
+  const ui = render(<TodayPlanEntry />);
+  await screen.findByText("0/1");
+  mock.cid = null;
+  ui.rerender(<TodayPlanEntry />);
+  expect(screen.getByText("0/1")).toBeInTheDocument();
+  await waitFor(() => expect(mock.read).toHaveBeenCalledTimes(2));
+  expect(mock.read).toHaveBeenLastCalledWith();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "manual" } });
-  fireEvent.click(screen.getByRole("button", { name: "todayPlan.createAndAdd" }));
-  await waitFor(() => expect(mock.write).toHaveBeenCalledWith(expect.objectContaining({ conversationId: "created", write: { action: "add", titles: ["manual"], target: "today" } })));
+  fireEvent.click(screen.getByRole("button", { name: "todayPlan.add" }));
+  await waitFor(() => expect(mock.write).toHaveBeenCalledWith(expect.objectContaining({ conversationId: null, write: { action: "add", titles: ["manual"], target: "today" } })));
+  expect(mock.ensure).not.toHaveBeenCalled();
 });
+it("refreshes when a different chat updates the shared checklist", async () => {
+  render(<TodayPlanEntry />);
+  await screen.findByText("0/1");
+  const updated = view("a");
+  updated.buckets.today[0].completed = true;
+  mock.read.mockResolvedValue({ success: true, data: updated });
+  fireEvent(window, new CustomEvent(TODAY_PLAN_CHANGED_EVENT, { detail: { conversationId: "b" } }));
+  expect(await screen.findByText("1/1")).toBeInTheDocument();
+});
+
 it("exposes rename, move and all history items", async () => {
   const data = view("a"); data.buckets.history = Array.from({ length: 8 }, (_, i) => ({ ...item(`history${i}`), plannedOn: "2026-11-01", completed: true }));
   mock.read.mockResolvedValue({ success: true, data }); render(<TodayPlanEntry />);
@@ -72,12 +89,12 @@ it("refreshes on opening, focus, and visible day rollover", async () => {
   await waitFor(() => expect(screen.getByText(/2026-11-25/)).toBeInTheDocument());
   expect(screen.getByText("todayPlan.overdue")).toBeInTheDocument();
 });
-it("shows a distinct header and empty state when the active conversation has no items", async () => {
+it("shows a distinct header and empty state when the account has no items", async () => {
   const emptyView = view("a");
   emptyView.buckets.today = [];
   mock.read.mockResolvedValue({ success: true, data: emptyView });
   render(<TodayPlanEntry />);
-  expect(await screen.findByTestId("today-plan-empty-session")).toHaveTextContent("todayPlan.emptySession");
+  expect(await screen.findByTestId("today-plan-empty")).toHaveTextContent("todayPlan.empty");
   expect(screen.getByTestId("today-plan-header")).toHaveTextContent("todayPlan.title");
-  expect(screen.getByTestId("today-plan-session-scope")).toHaveAttribute("title", "Chat a");
+  expect(screen.getByTestId("today-plan-header")).toHaveTextContent("todayPlan.accountScope");
 });

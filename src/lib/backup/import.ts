@@ -1015,6 +1015,7 @@ export async function importBackup(
                 operationId: String(payload.id),
                 mapId: id => idMap.get(id),
                 taskIds: new Set(data.Task.map(task => task.id)),
+                conversationIds: new Set(data.ChatConversation.map(chat => chat.id)),
                 items: new Map(data.TodayPlanItem.map(item => [item.id, item])),
               }));
             }

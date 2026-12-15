@@ -267,8 +267,8 @@ export function renderVerifiedBusinessAnchors(input: {
         : "";
       lines.push(
         isEn
-          ? `- Conversation checklist (today_plan): today ${todayPlan.todayCompleted}/${todayPlan.todayTotal} done, overdue ${todayPlan.overdueCount}, tomorrow ${todayPlan.tomorrowCount}${openText}`
-          : `- 会话待办（today_plan）：今日已完成 ${todayPlan.todayCompleted}/${todayPlan.todayTotal}，逾期 ${todayPlan.overdueCount}，明日 ${todayPlan.tomorrowCount}${openText}`,
+          ? `- Account checklist (today_plan): today ${todayPlan.todayCompleted}/${todayPlan.todayTotal} done, overdue ${todayPlan.overdueCount}, tomorrow ${todayPlan.tomorrowCount}${openText}`
+          : `- 全局待办（today_plan）：今日已完成 ${todayPlan.todayCompleted}/${todayPlan.todayTotal}，逾期 ${todayPlan.overdueCount}，明日 ${todayPlan.tomorrowCount}${openText}`,
       );
     }
     if (excludedCount > 0) {

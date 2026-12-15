@@ -69,20 +69,11 @@ const WriteInputSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("remove"), selector: SelectorSchema }),
 ]);
 
-export const getTodayPlan = async (
-  conversationId: string,
-): Promise<ActionResult<TodayPlanView>> => {
+export const getTodayPlan = async (): Promise<ActionResult<TodayPlanView>> => {
   try {
     const user = await requireUser();
-    if (typeof conversationId !== "string" || !conversationId) {
-      return {
-        success: false,
-        code: "CONVERSATION_NOT_FOUND",
-        message: "Conversation not found",
-      };
-    }
     const timeZone = await getUserTimeZone(user.id);
-    const view = await readTodayPlan({ userId: user.id, conversationId, timeZone });
+    const view = await readTodayPlan({ userId: user.id, conversationId: null, timeZone });
     if (!view) {
       return {
         success: false,
@@ -97,13 +88,13 @@ export const getTodayPlan = async (
 };
 
 export const mutateTodayPlan = async (input: {
-  conversationId: string;
+  conversationId: string | null;
   operationKey: string;
   write: TodayPlanWriteInput;
 }): Promise<ActionResult<TodayPlanWriteResult>> => {
   try {
     const user = await requireUser();
-    if (typeof input?.conversationId !== "string" || !input.conversationId) {
+    if (input?.conversationId !== null && (typeof input?.conversationId !== "string" || !input.conversationId)) {
       return {
         success: false,
         code: "CONVERSATION_NOT_FOUND",
@@ -137,12 +128,12 @@ export const mutateTodayPlan = async (input: {
 };
 
 export const undoTodayPlan = async (input: {
-  conversationId: string;
+  conversationId: string | null;
   operationId: string;
 }): Promise<ActionResult<TodayPlanUndoResult>> => {
   try {
     const user = await requireUser();
-    if (typeof input?.conversationId !== "string" || !input.conversationId) {
+    if (input?.conversationId !== null && (typeof input?.conversationId !== "string" || !input.conversationId)) {
       return {
         success: false,
         code: "CONVERSATION_NOT_FOUND",
