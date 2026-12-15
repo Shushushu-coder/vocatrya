@@ -18,8 +18,8 @@ export class BackupError extends Error {
   }
 }
 
-export const BACKUP_FORMAT_VERSION = 19;
-export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] as const;
+export const BACKUP_FORMAT_VERSION = 20;
+export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] as const;
 export type SupportedBackupFormatVersion =
   (typeof SUPPORTED_BACKUP_FORMAT_VERSIONS)[number];
 
@@ -46,6 +46,7 @@ export const ManifestSchema = z.object({
     z.literal(17),
     z.literal(18),
     z.literal(19),
+    z.literal(20),
   ]),
   appVersion: z.string(),
   appName: z.string().optional(),
@@ -826,6 +827,23 @@ const JobSearchPreference = z.object({
   availability: optStr,
   hardConstraints: optStr,
   softPreferences: optStr,
+  createdAt: dt,
+  updatedAt: dt,
+});
+
+// DECK-STUDIO user content (format 20). slidesJson is carried verbatim as the
+// service-validated canonical payload; sourceType/sourceId are weak references
+// remapped at restore when the referenced source row travels in the same file.
+const PresentationDeck = z.object({
+  id,
+  title: str,
+  category: str,
+  themeId: str,
+  slidesJson: str,
+  sourceType: optStr,
+  sourceId: optStr,
+  pinnedAt: optDt,
+  archivedAt: optDt,
   createdAt: dt,
   updatedAt: dt,
 });
@@ -1658,6 +1676,7 @@ export const BackupDataSchema = z.object({
   UserSettings: group(UserSettings),
   AbMigrationState: group(AbMigrationState),
   JobSearchPreference: group(JobSearchPreference),
+  PresentationDeck: group(PresentationDeck),
   RecruitmentCampaign: group(RecruitmentCampaign),
   JobOpportunity: group(JobOpportunity),
   JobDescriptionVersion: group(JobDescriptionVersion),

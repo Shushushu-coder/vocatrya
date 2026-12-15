@@ -15,8 +15,8 @@ const validManifest = {
 };
 
 describe("manifest schema", () => {
-  it("pins new backups at format version 19", () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(19);
+  it("pins new backups at format version 20", () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(20);
   });
 
   it("accepts a well-formed v3 manifest", () => {
@@ -220,5 +220,26 @@ describe("data schema", () => {
     expect(() => BackupDataSchema.parse({
       QuestionFolder: [{ ...validRow, name: "bad\u0007name" }],
     })).toThrow();
+  });
+
+  it("carries v20 presentation deck rows including weak source metadata", () => {
+    const parsed = BackupDataSchema.parse({
+      PresentationDeck: [{
+        id: "deck-1",
+        title: "项目答辩",
+        category: "PROJECT",
+        themeId: "slate-navy",
+        slidesJson: "[]",
+        sourceType: "CAREER_MATERIAL",
+        sourceId: "material-1",
+        pinnedAt: "2026-12-15T01:00:00.000Z",
+        archivedAt: null,
+        createdAt: "2026-12-15T00:00:00.000Z",
+        updatedAt: "2026-12-15T00:00:00.000Z",
+      }],
+    });
+    expect(parsed.PresentationDeck[0].slidesJson).toBe("[]");
+    expect(parsed.PresentationDeck[0].pinnedAt).toBeInstanceOf(Date);
+    expect(parsed.PresentationDeck[0].sourceId).toBe("material-1");
   });
 });

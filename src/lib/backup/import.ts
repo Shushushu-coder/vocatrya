@@ -1103,6 +1103,25 @@ export async function importBackup(
                       : "USER_MANUAL",
               };
             }
+            if (model === "PresentationDeck") {
+              // Weak source references are polymorphic and intentionally not
+              // declared FKs. Remap only when the referenced row traveled in
+              // the same backup; otherwise degrade both fields to null rather
+              // than leaving a cross-install id that could alias local data.
+              const sourceType = row.sourceType;
+              const sourceId = row.sourceId;
+              const validType =
+                sourceType === "CAREER_MATERIAL" || sourceType === "INTERVIEW_DEBRIEF";
+              const mappedSourceId =
+                validType && typeof sourceId === "string" && sourceId.length > 0
+                  ? idMap.get(sourceId)
+                  : undefined;
+              payload = {
+                ...payload,
+                sourceType: mappedSourceId ? sourceType : null,
+                sourceId: mappedSourceId ?? null,
+              };
+            }
             if (model === "ResumeArtifact") {
               const { bytesMissing: _marker, storageKey: _ignored, ...rest } = payload;
               payload = {

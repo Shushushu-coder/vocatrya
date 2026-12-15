@@ -91,6 +91,7 @@ export type BackupModel =
   | "UserSettings"
   | "AbMigrationState"
   | "JobSearchPreference"
+  | "PresentationDeck"
   | "RecruitmentCampaign"
   | "JobOpportunity"
   | "PatrolSource"
@@ -521,6 +522,15 @@ export const MODEL_SPECS: Record<BackupModel, ModelSpec> = {
 
   JobSearchPreference: {
     delegate: "jobSearchPreference",
+    owner: "userId",
+    fks: {},
+    scope: byUser,
+  },
+  // Decks are user content. Their sourceType/sourceId pair is a weak
+  // polymorphic reference rather than a Prisma FK; import.ts remaps it only
+  // when the referenced source row is present in the same backup.
+  PresentationDeck: {
+    delegate: "presentationDeck",
     owner: "userId",
     fks: {},
     scope: byUser,
@@ -1026,6 +1036,7 @@ export const INSERT_ORDER: BackupModel[] = [
   "UserSettings",
   "AbMigrationState",
   "JobSearchPreference",
+  "PresentationDeck",
   "RecruitmentCampaign",
   "JobOpportunity",
   "JobDescriptionVersion",
@@ -1231,6 +1242,7 @@ export const EMPTINESS_MODELS: BackupModel[] = [
   "ResumeVariant",
   "CandidateProfile",
   "JobSearchPreference",
+  "PresentationDeck",
   "MatchAnalysis",
   "ApplicationAttempt",
   "InterviewSession",

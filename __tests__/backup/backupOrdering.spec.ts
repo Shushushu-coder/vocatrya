@@ -217,6 +217,7 @@ describe("emptiness models", () => {
       "JobSearchPreference",
       "MatchAnalysis",
       "Note",
+      "PresentationDeck",
       "Profile",
       "Question",
       "QuestionFolder",
