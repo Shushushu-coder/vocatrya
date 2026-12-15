@@ -89,12 +89,40 @@ export function DictationSettingsControls() {
     setKeyInput("");
   };
 
+  const applySavedCredential = (meta: { last4: string; protection: "os" | "app" | "none" }) => {
+    setKeyInput("");
+    setCredentials((current) => ({
+      ...current,
+      [provider]: {
+        ...current?.[provider],
+        shared: current?.[provider]?.shared ?? null,
+        dedicated: current?.[provider]?.dedicated ?? null,
+        [credentialMode]: meta,
+      },
+    }));
+    setCredentialRevision((current) => current + 1);
+  };
+
   const onSave = async () => {
+    const trimmedModel = model.trim();
+    const pendingKey = keyInput.trim();
     setSaving(true);
     try {
+      if (pendingKey) {
+        const keyResult = await saveDictationKey({
+          provider,
+          credentialMode,
+          key: pendingKey,
+        });
+        if (!keyResult.success || !keyResult.data) {
+          toastError(keyResult.message || t("dictation.saveFailed"));
+          return;
+        }
+        applySavedCredential(keyResult.data);
+      }
       const result = await updateDictationSettings({
         provider,
-        model: model.trim(),
+        model: trimmedModel,
         credentialMode,
       });
       if (result.success) {
@@ -113,18 +141,25 @@ export function DictationSettingsControls() {
   const onSaveKey = async () => {
     const key = keyInput.trim();
     if (!key) return;
+    const trimmedModel = model.trim();
     setSavingKey(true);
     try {
       const result = await saveDictationKey({ provider, credentialMode, key });
       if (result.success && result.data) {
+        applySavedCredential(result.data);
+        if (trimmedModel && savedConfig !== configKey) {
+          const configResult = await updateDictationSettings({
+            provider,
+            model: trimmedModel,
+            credentialMode,
+          });
+          if (!configResult.success) {
+            toastError(configResult.message || t("dictation.saveFailed"));
+            return;
+          }
+          setSavedConfig(configKey);
+        }
         toastSuccess(t("dictation.keySaved"));
-        setKeyInput("");
-        setCredentials(current => ({
-          ...current,
-          [provider]: { ...current?.[provider], shared: current?.[provider].shared ?? null,
-            dedicated: current?.[provider].dedicated ?? null, [credentialMode]: result.data },
-        }));
-        setCredentialRevision(current => current + 1);
       } else {
         toastError(result.message || t("dictation.saveFailed"));
       }
@@ -200,6 +235,7 @@ export function DictationSettingsControls() {
                 value={model}
                 onChange={(event) => setModel(event.target.value)}
                 placeholder={DICTATION_DEFAULT_MODELS[provider]}
+                autoComplete="off"
                 data-testid="dictation-model"
                 list={`dictation-models-${provider}`}
                 disabled={saving || savingKey || deletingKey}
@@ -277,7 +313,7 @@ export function DictationSettingsControls() {
                     ? t("dictation.sharedKeyPlaceholder")
                     : t("dictation.dedicatedKeyPlaceholder")
                 }
-                autoComplete="off"
+                autoComplete="new-password"
                 data-testid="dictation-key-input"
                 disabled={saving || savingKey || deletingKey}
               />

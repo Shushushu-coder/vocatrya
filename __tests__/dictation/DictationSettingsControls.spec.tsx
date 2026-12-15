@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("DictationSettingsControls", () => {
-  it("keeps unsaved model and credential edits when saving a dedicated key", async () => {
+  it("persists model and credential edits immediately when saving a dedicated key", async () => {
     actions.getDictationSettings.mockResolvedValue(settings({ config: {
       provider: "gemini", model: "gemini-3.5-flash-lite", credentialMode: "shared",
     } }));
@@ -62,8 +62,33 @@ describe("DictationSettingsControls", () => {
     expect(screen.getByTestId("dictation-model")).toHaveValue("gemini-3.5-transcribe");
     expect(screen.getByTestId("dictation-credential-mode")).toHaveValue("dedicated");
     expect(actions.getDictationSettings).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Test transcription" })).toBeDisabled();
+    expect(actions.updateDictationSettings).toHaveBeenCalledWith({
+      provider: "gemini",
+      model: "gemini-3.5-transcribe",
+      credentialMode: "dedicated",
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test transcription" })).toBeEnabled());
+  });
+
+  it("saves a typed key when clicking save dictation settings directly", async () => {
+    const user = userEvent.setup();
+    render(<DictationSettingsControls />);
+    await screen.findByTestId("dictation-key-input");
+    await user.selectOptions(screen.getByTestId("dictation-credential-mode"), "dedicated");
+    await user.type(screen.getByTestId("dictation-key-input"), "AIza-direct");
     await user.click(screen.getByTestId("dictation-save"));
+    await waitFor(() => expect(screen.getByTestId("dictation-key-badge")).toHaveTextContent("1234"));
+    expect(actions.saveDictationKey).toHaveBeenCalledWith({
+      provider: "gemini",
+      credentialMode: "dedicated",
+      key: "AIza-direct",
+    });
+    expect(actions.updateDictationSettings).toHaveBeenCalledWith({
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      credentialMode: "dedicated",
+    });
+    expect(screen.getByTestId("dictation-key-input")).toHaveValue("");
     await waitFor(() => expect(screen.getByRole("button", { name: "Test transcription" })).toBeEnabled());
   });
 
