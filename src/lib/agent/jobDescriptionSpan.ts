@@ -197,6 +197,8 @@ export function materializeAddJobSpanInput(
   }
   const obj = raw as Record<string, unknown>;
   const {
+    retryId: _retryId,
+    reviewedAbsent: _reviewedAbsent,
     jobDescriptionStart,
     jobDescriptionEnd,
     ...rest

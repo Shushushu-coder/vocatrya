@@ -3,6 +3,7 @@ import "server-only";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { UIMessage } from "ai";
 import prisma from "@/lib/db";
+import { AddJobRetries } from "./addJobRetry";
 import { isAgentFilePart, isAgentPastePart } from "@/models/agent.model";
 import { extractUrls, normalizeUrlKey } from "./webpage/urlScope";
 import {
@@ -32,6 +33,8 @@ export type BeforeWriteVerifyResult =
       evidence: Record<string, string>;
       derivedEvidence: Record<string, string>;
       groundedFields: string[];
+      /** Turn-local correlation only. Never include this in approval or write data. */
+      addJobRetryId?: string;
     }
   | { ok: false; validationError: string };
 
@@ -39,6 +42,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 type Raw = Record<string, unknown>;
 
 export type WriteGroundingRuntimeState = {
+  addJobRetries?: AddJobRetries;
   lastWebpageText?: string;
   jobReadbacks: Record<string, string>;
 };
@@ -426,9 +430,10 @@ function classifyGroundedField(field: GroundedField, quote: string): "GROUNDED_L
   return dateLiteralMatches(field.value, quote, field.kind === "datetime") ? "GROUNDED_LITERAL" : "GROUNDED_DERIVED";
 }
 
-function validationErrorFor(field: GroundedField): string {
+function validationErrorFor(field: GroundedField, mismatch = false): string {
   const evidenceKey = field.evidenceKeys[0];
-  return `Field '${field.key}' requires an exact verbatim quote in fieldEvidence.${evidenceKey} from the current user message or target posting. If the user did not state ${field.key}, omit ${field.key} and retry.`;
+  const reason = mismatch ? "does not match the allowed text" : "is missing";
+  return `fieldEvidence.${evidenceKey} ${reason}. Supply an exact verbatim quote for ${field.key} from the user message or target posting. Preserve supplied fields. Only leave out facts confirmed absent or explicitly excluded; ask if unverifiable.`;
 }
 
 function evidenceFor(field: GroundedField, evidence: Raw | undefined): string | undefined {
@@ -454,13 +459,13 @@ function verifyJobUrl(input: Raw, corpus: readonly string[]): string | null {
       if (normalizeUrlKey(candidate) === key) return null;
     }
   }
-  return "Field 'jobUrl' must be a URL explicitly present in the current user supplied or target posting text. If the user did not supply this URL, omit jobUrl and retry.";
+  return "Field 'jobUrl' must be a URL explicitly present in the current user supplied or target posting text. Check the source and copy the supplied URL exactly. Only leave it out if confirmed absent or explicitly excluded; ask if unverifiable.";
 }
 
 /** Shared deterministic pre-write verifier for the five local business write
  * tools. It performs no model calls and no intent guessing: evidence must be
  * an exact normalized substring of the current entity-scoped corpus. */
-export async function beforeWriteVerify(input: {
+type WriteVerificationInput = {
   toolName: string;
   input: unknown;
   userId: string;
@@ -470,7 +475,16 @@ export async function beforeWriteVerify(input: {
   pageJobId?: string | null;
   runtimeState?: WriteGroundingRuntimeState;
   db?: Db;
-}): Promise<BeforeWriteVerifyResult> {
+};
+
+export async function beforeWriteVerify(input: WriteVerificationInput): Promise<BeforeWriteVerifyResult> {
+  const verified = await verifyEvidence(input);
+  if (input.toolName !== "add_job" || !input.runtimeState || !isRecord(input.input)) return verified;
+  const retries = input.runtimeState.addJobRetries ??= new AddJobRetries();
+  return retries.check(input.input, verified, input.messages, input.pastedText);
+}
+
+async function verifyEvidence(input: WriteVerificationInput): Promise<BeforeWriteVerifyResult> {
   const raw = isRecord(input.input) ? input.input : {};
   const stripped = stripFieldEvidence({ ...raw });
   if (!GROUNDED_WRITE_SET.has(input.toolName)) {
@@ -508,7 +522,7 @@ export async function beforeWriteVerify(input: {
     if (!quote) return { ok: false, validationError: validationErrorFor(field) };
     const normalizedQuote = normalizeGroundingText(quote);
     if (!normalizedQuote || !normalizedCorpus.some((entry) => entry.includes(normalizedQuote))) {
-      return { ok: false, validationError: validationErrorFor(field) };
+      return { ok: false, validationError: validationErrorFor(field, true) };
     }
     groundedFields.push(field.key);
     acceptedEvidence[field.key] = quote;

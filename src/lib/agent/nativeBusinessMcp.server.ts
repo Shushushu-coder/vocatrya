@@ -30,7 +30,7 @@ import type { PrismaClient } from "@prisma/client";
 import { z, type ZodTypeAny } from "zod";
 import prisma from "@/lib/db";
 import {
-  AgentAddJobSchema,
+  AddJobToolSchema,
   AgentAutomationWriteSchema,
   AgentCanonicalMatchJobSchema,
   AgentGetApplicationProfileSchema,
@@ -705,8 +705,8 @@ export function findNativeBusinessTool(
           ? AGENT_TOOL_DESCRIPTIONS.add_job_canonical
           : AGENT_TOOL_DESCRIPTIONS.add_job,
         inputSchema: record.canonicalJobs
-          ? AgentAddJobSchema
-          : AgentAddJobSchema.omit({
+          ? AddJobToolSchema
+          : AddJobToolSchema.omit({
               deadlineOn: true,
             }),
         annotations,
@@ -1668,6 +1668,11 @@ export async function executeNativeBusinessToolCall(input: {
     if (!validated.ok) {
       return { ok: false, error: `invalid input: ${validated.error}` };
     }
+    const retryId = writeGrounding?.ok ? writeGrounding.addJobRetryId : undefined;
+    const retries = record.writeGrounding?.addJobRetries;
+    if (retryId && retries && !retries.reserve(retryId)) {
+      return { ok: false, error: "This correction is already being submitted. Do not add it again." };
+    }
     const needsApproval =
       approvalPolicy === "always" ||
       approvalPolicy === "conditional" ||
@@ -1707,6 +1712,7 @@ export async function executeNativeBusinessToolCall(input: {
         toolCallId: `native-mcp:${record.requestId}:${randomUUID()}`,
         db,
       });
+      if (retryId && !result.created && result.validationError) retries?.release(retryId);
       return okJson(result);
     } catch (error) {
       log.error("[native-mcp] add_job direct write failed", nativeMcpLogFields(record, name, error));

@@ -725,7 +725,17 @@ export function buildAgentTools(ctx: {
           : input;
       const verification = cached ?? (await verify(inputForVerification));
       if (!verification.ok) return writeGroundingValidationPayload(name, input, verification.validationError);
-      return originalExecute(verification.input, options);
+      const retryId = verification.addJobRetryId;
+      const retries = groundingState.addJobRetries;
+      if (!retryId || !retries) return originalExecute(verification.input, options);
+      if (!retries.reserve(retryId)) {
+        return writeGroundingValidationPayload(name, input, "This correction is already being submitted. Do not add it again.");
+      }
+      const result = await originalExecute(verification.input, options);
+      if (result && typeof result === "object" && "validationError" in result && result.validationError) {
+        retries.release(retryId);
+      }
+      return result;
     }) as never;
   }
   return tools;

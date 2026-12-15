@@ -5,7 +5,7 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/lib/agent/prompt";
 import { materializeAddJobSpanInput } from "@/lib/agent/jobDescriptionSpan";
 import { stripFieldEvidence } from "@/lib/agent/beforeWriteVerify";
-import { AgentAddJobParseSchema, AgentAddJobSchema } from "@/models/agent.schema";
+import { AgentAddJobParseSchema, AddJobToolSchema } from "@/models/agent.schema";
 import { createAgentOpportunity, createAgentOpportunityInTransaction } from "@/lib/career/createAgentOpportunity";
 import { createJobFromNames, renderJobDescription } from "@/lib/jobs/createJobFromNames";
 import { JobResolutionError } from "@/lib/jobs/resolve";
@@ -54,8 +54,8 @@ export function buildAddJobTool(
     // Date transforms are deferred here so this schema doubles as the JSON
     // schema the model reads — see src/models/agent.schema.ts.
     inputSchema: canonical
-      ? AgentAddJobSchema
-      : AgentAddJobSchema.omit({ deadlineOn: true }),
+      ? AddJobToolSchema
+      : AddJobToolSchema.omit({ deadlineOn: true }),
     // Approval is asked for every call that could write, and skipped only for
     // one that execute is already certain to reject. The card renders before
     // execute runs, so a doomed call otherwise spends a Confirm and the retry

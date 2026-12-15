@@ -120,7 +120,7 @@ export const AgentAddJobSchema = z
       .string()
       .refine((val) => val === "N/A" || val.length >= 10, "jobDescription must be at least 10 characters")
       .optional()
-      .describe("What the job involves, in the user's own words, copied verbatim and never summarised. Always include this field (or pass jobDescriptionStart + jobDescriptionEnd for a long description already written in the user's message), even if their description is only one sentence and looks nothing like a full posting, and never condense it into tags instead. If you were shown only the opening portion of a pasted posting, copy the portion you were shown. Use 'N/A' only if the user explicitly declines to give any description after being asked once."),
+      .describe("What the job involves, in the user's own words, copied verbatim and never summarised. Always include this field when supplied. Transcribe readable job details from screenshots directly into jobDescription. Preserve them on retries. For text only, pass jobDescriptionStart + jobDescriptionEnd for a long description already written in the user's message. Include the description even if their description is only one sentence and looks nothing like a full posting, and never condense it into tags instead. If you were shown only the opening portion of a pasted posting, copy the portion you were shown. Use 'N/A' only if the user explicitly declines to give any description after being asked once."),
     jobDescriptionStart: z
       .string()
       .min(1)
@@ -135,6 +135,13 @@ export const AgentAddJobSchema = z
       .describe("Fast verbatim-span alternative paired with jobDescriptionStart: an exact 10-30 character closing quote where that job's description ends."),
     fieldEvidence: AgentFieldEvidenceSchema,
   });
+
+// Retry hints belong to the model-facing tool only, never to persisted job data.
+export const AddJobToolSchema = AgentAddJobSchema.extend({
+  retryId: z.string().max(64).optional().describe("On retry, echo the retryId from the previous error for this job only, even if correcting its title."),
+  reviewedAbsent: z.array(z.enum(["jobDescription", "location", "salaryRange", "deadlineOn", "dueDate", "jobUrl"])).optional()
+    .describe("Only list fields explicitly excluded by the user or confirmed absent after reviewing the posting and images. Never use for failed extraction or unverified facts."),
+});
 
 export const AgentAddJobInputShape = AgentAddJobSchema.shape;
 
