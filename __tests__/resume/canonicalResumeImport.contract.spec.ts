@@ -1,9 +1,11 @@
 // @vitest-environment node
 import {
+  extractImportValidationDiagnostic,
+  importDate,
+  ResumeImportValidationError,
+  safeImportName,
   validateResumeImport,
   validateResumeImportWithReport,
-  importDate,
-  safeImportName,
 } from "@/lib/career/resumeImportContract";
 import { canonicalImportJsonSchema } from "@/lib/ai/resume-import/canonicalSchema";
 import { findUnsupportedSchemaKeys, validateStructuredValue } from "@/lib/ai/structured-output";
@@ -16,6 +18,15 @@ import {
   internshipBullet,
   projectBullet,
 } from "../helpers/canonicalImportFixture";
+
+function validationErrorFor(value: unknown, rawText = importRawText): unknown {
+  try {
+    validateResumeImport(value, rawText);
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected import validation to fail");
+}
 
 it("accepts Chinese and mixed resume, continuous Chinese, exact metrics and partial dates", async () => {
   expect(validateResumeImport(importFixture, importRawText)).toEqual(importFixture);
@@ -53,6 +64,107 @@ it.each(["company", "date", "skill", "metric", "bullet", "profile", "unknown key
   if (caseName === "evidence") item.evidenceCandidates[0].expressionIndex = 99;
   expect(() => validateResumeImport(value, importRawText)).toThrow();
 });
+
+it.each([
+  [
+    "profile field",
+    (value: typeof importFixture) => { value.profile.fullName = "张三"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "profile_field", field: "fullName" },
+  ],
+  [
+    "profile source block",
+    (value: typeof importFixture) => { value.profileSourceText = "陈启明\n不在原文的联系方式"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "profile_source_block" },
+  ],
+  [
+    "section title",
+    (value: typeof importFixture) => { value.sections[0].title = "不存在模块"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "section_title", sectionIndex: 0 },
+  ],
+  [
+    "item source",
+    (value: typeof importFixture) => { value.sections[1].items[0].sourceText = `不在原文的经历\n${internshipBullet}`; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "item_source", sectionIndex: 1, itemIndex: 0 },
+  ],
+  [
+    "item title",
+    (value: typeof importFixture) => { value.sections[1].items[0].title = "不存在标题"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "item_title", sectionIndex: 1, itemIndex: 0 },
+  ],
+  [
+    "structured field",
+    (value: typeof importFixture) => { value.sections[1].items[0].structuredFields.organization = "不存在公司"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "structured_field", field: "organization", sectionIndex: 1, itemIndex: 0 },
+  ],
+  [
+    "expression",
+    (value: typeof importFixture) => { value.sections[1].items[0].expressions[1] = "大幅优化后端性能"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "expression", sectionIndex: 1, itemIndex: 0, expressionIndex: 1 },
+  ],
+  [
+    "evidence",
+    (value: typeof importFixture) => { value.sections[1].items[0].evidenceCandidates[0].content = "P95 从 480ms 降至 100ms"; },
+    "IMPORT_SOURCE_MISMATCH",
+    { location: "evidence", sectionIndex: 1, itemIndex: 0, evidenceIndex: 0, expressionIndex: 1 },
+  ],
+] as const)("attaches positional %s diagnostics without exposing values", (_name, mutate, code, expected) => {
+  const value = structuredClone(importFixture);
+  mutate(value);
+  const error = validationErrorFor(value);
+  expect(error).toBeInstanceOf(ResumeImportValidationError);
+  expect((error as Error).message).toBe(code);
+  expect(extractImportValidationDiagnostic(error)).toMatchObject(expected);
+  expect(JSON.stringify(extractImportValidationDiagnostic(error))).not.toMatch(/不存在|张三|100ms/);
+});
+
+it("attaches schema, item coverage and document coverage diagnostics", () => {
+  const schemaError = validationErrorFor({ arbitrary: true });
+  expect((schemaError as Error).message).toBe("IMPORT_SCHEMA_INVALID");
+  expect(extractImportValidationDiagnostic(schemaError)).toEqual({ location: "schema" });
+
+  const missingExpression = structuredClone(importFixture);
+  missingExpression.sections[1].items[0].expressions.pop();
+  const itemError = validationErrorFor(missingExpression);
+  expect((itemError as Error).message).toBe("IMPORT_EXPRESSION_INCOMPLETE");
+  expect(extractImportValidationDiagnostic(itemError)).toMatchObject({
+    location: "item_expression_coverage",
+    sectionIndex: 1,
+    itemIndex: 0,
+    requiredCoverageRatio: 0.8,
+  });
+  expect(extractImportValidationDiagnostic(itemError)?.coverageRatio).toBeLessThan(0.8);
+
+  const missingDocument = structuredClone(importFixture);
+  missingDocument.sections = [missingDocument.sections[0]];
+  const documentError = validationErrorFor(missingDocument);
+  expect((documentError as Error).message).toBe("IMPORT_SOURCE_INCOMPLETE");
+  expect(extractImportValidationDiagnostic(documentError)).toMatchObject({
+    location: "document_coverage",
+    requiredCoverageRatio: 0.7,
+  });
+  expect(extractImportValidationDiagnostic(documentError)?.coverageRatio).toBeLessThan(0.7);
+});
+
+it("keeps legacy error messages while whitelisting diagnostic metadata", () => {
+  const error = new ResumeImportValidationError("IMPORT_SOURCE_MISMATCH", {
+    location: "profile_field",
+    field: "fullName",
+    sectionIndex: 0,
+    secretFieldValue: "张三",
+    sourceText: "原始简历正文",
+  } as never);
+  expect(error.message).toBe("IMPORT_SOURCE_MISMATCH");
+  expect(error.diagnostic).toEqual({ location: "profile_field", field: "fullName", sectionIndex: 0 });
+  expect(JSON.stringify(error.diagnostic)).not.toContain("张三");
+});
+
 it("rejects dropped expression wording and reordered sections", () => {
   const parsed = structuredClone(importFixture);
   parsed.sections[1].items[0].expressions.pop();

@@ -463,7 +463,16 @@ describe("P1-01 resume canonical import durable identity", () => {
         kind: "failed",
         code: "IMPORT_VALIDATION_FAILED",
         detailCode: "IMPORT_SOURCE_MISMATCH",
+        validationDiagnostic: {
+          location: "structured_field",
+          field: "organization",
+          sectionIndex: 1,
+          itemIndex: 0,
+        },
       });
+      if (first.kind === "failed") {
+        expect(JSON.stringify(first.validationDiagnostic)).not.toContain("不存在公司");
+      }
       const failedRow = await prisma.resumeImportAttempt.findUniqueOrThrow({
         where: { id: requestId },
       });

@@ -32,9 +32,11 @@ import { createHash, randomUUID } from "node:crypto";
 import db from "@/lib/db";
 import { auth } from "@/auth";
 import { POST } from "@/app/api/profile/resume-import/route";
+import { extractText } from "@/lib/ai/import/extract-text";
 import { activateFreshAbNative } from "@/lib/career/freshActivation";
 import { ResumeVariantService } from "@/lib/career/resumeVariantService";
-import { importFixture, importRawText } from "../helpers/canonicalImportFixture";
+import { parseResumeItemMetaSnapshot } from "@/lib/career/resumeItemMeta";
+import { importFixture, importItem, importRawText } from "../helpers/canonicalImportFixture";
 
 const env: NodeJS.ProcessEnv = { NODE_ENV: "test" };
 let userId: string;
@@ -127,13 +129,96 @@ it("upload replays the settled parse; excluded items never persist and reopen re
   expect(await db.resumeVariant.count()).toBe(1);
 });
 
+it("dedupes new education and project draft displays while preserving source text and evidence", async () => {
+  const educationHeader = "某大学 硕士 计算机科学 2022.9-2026.6 QS前100 211工程";
+  const educationSummary = "课程：数据结构、操作系统 · 雅思 7.0 · 专业排名 前 5%";
+  const educationResearch = "研究方向：分布式系统";
+  const educationSource = `${educationHeader}\n${educationSummary}\n${educationResearch}`;
+  const projectHeader = "订单系统 后端负责人 2025.3至今 项目定位：订单中台";
+  const techStack = "技术栈：TypeScript, PostgreSQL";
+  const projectMetric = "负责订单查询接口，P95 从 480ms 降至 120ms";
+  const projectSource = `${projectHeader}\n${techStack}\n${projectMetric}`;
+  const parsed = {
+    profile: { fullName: null, headline: null, email: null, phone: null, address: null, linksData: null },
+    profileSourceText: null,
+    sections: [
+      { title: "教育经历", items: [importItem("EDUCATION", "某大学", educationSource, {
+        institution: "某大学", degree: "硕士", fieldOfStudy: "计算机科学", startDate: "2022.9", endDate: "2026.6",
+      })] },
+      { title: "项目经历", items: [importItem("PROJECT", "订单系统", projectSource, {
+        role: "后端负责人", startDate: "2025.3", endDate: "至今",
+      })] },
+    ],
+  };
+  const raw = `教育经历\n${educationSource}\n项目经历\n${projectSource}`;
+  const requestId = randomUUID();
+  await db.resumeImportAttempt.create({ data: {
+    id: requestId,
+    userId,
+    requestSha: createHash("sha256").update(raw).digest("hex"),
+    state: "EXECUTED",
+    resultJson: JSON.stringify(parsed),
+    resolvedConnectionId: connectionId,
+    resolvedModel: "test-model",
+  } });
+  vi.mocked(extractText).mockResolvedValueOnce({ success: true, data: { text: raw, truncated: false } });
+
+  const previewResponse = await POST(upload(requestId));
+  expect(previewResponse.status).toBe(200);
+  const preview = await previewResponse.json();
+  const confirmResponse = await POST(confirm({ approval: preview.approval }));
+  expect(confirmResponse.status).toBe(200);
+
+  const items = await db.resumeVariantSectionItem.findMany({
+    where: { section: { version: { resumeVariantId: requestId } } },
+    include: {
+      careerMaterialItem: true,
+      expressions: { orderBy: { sortOrder: "asc" }, include: { evidenceLinks: true } },
+    },
+  });
+  const education = items.find((item) => item.itemKind === "EDUCATION");
+  const project = items.find((item) => item.itemKind === "PROJECT");
+  expect(education).toBeTruthy();
+  expect(project).toBeTruthy();
+
+  expect(parseResumeItemMetaSnapshot(education!.itemMetaSnapshot)).toMatchObject({
+    primaryTitle: "某大学",
+    secondaryTitle: "硕士 · 计算机科学",
+    dateRangeText: "2022.09 – 2026.06",
+    summaryLine: educationSummary,
+  });
+  expect(education!.expressions.map((expression) => expression.content)).toEqual([
+    "QS前100 211工程",
+    educationResearch,
+  ]);
+  expect(education!.careerMaterialItem?.notes).toBe(educationSource);
+  expect(await db.careerEvidence.count({ where: { materialItemId: education!.careerMaterialItemId! } })).toBe(2);
+  expect(education!.expressions[1].evidenceLinks.map((link) => link.evidenceContentSnapshot)).toEqual([educationResearch]);
+
+  expect(parseResumeItemMetaSnapshot(project!.itemMetaSnapshot)).toMatchObject({
+    primaryTitle: "订单系统",
+    secondaryTitle: "后端负责人",
+    dateRangeText: "2025.03 – 至今",
+    summaryLine: techStack,
+  });
+  expect(project!.expressions.map((expression) => expression.content)).toEqual([
+    "项目定位：订单中台",
+    projectMetric,
+  ]);
+  expect(project!.careerMaterialItem?.notes).toBe(projectSource);
+  expect(await db.careerEvidence.count({ where: { materialItemId: project!.careerMaterialItemId! } })).toBe(2);
+  expect(project!.expressions[1].evidenceStatus).toBe("LINKED");
+  expect(project!.expressions[1].evidenceLinks.map((link) => link.evidenceContentSnapshot)).toEqual([projectMetric]);
+});
+
 it("an unsettled attempt surfaces AI_NOT_CONFIGURED with zero writes when no RESUME assignment exists", async () => {
   const requestId = randomUUID();
+  const variantsBefore = await db.resumeVariant.count();
   await db.resumeImportAttempt.create({ data: { id: requestId, userId, requestSha, state: "PENDING" } });
   const response = await POST(upload(requestId));
   expect(response.status).toBe(502);
   expect((await response.json()).code).toBe("AI_NOT_CONFIGURED");
-  expect(await db.resumeVariant.count()).toBe(1); // only the first test's variant
+  expect(await db.resumeVariant.count()).toBe(variantsBefore);
   // NOT_CONFIGURED is not an invocation failure — the attempt stays retriable
   // so the same requestId succeeds once an assignment exists.
   expect((await db.resumeImportAttempt.findUniqueOrThrow({ where: { id: requestId } })).state).toBe("PENDING");

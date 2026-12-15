@@ -134,6 +134,39 @@ it("passes local validator to durable import and surfaces IMPORT_VALIDATION_FAIL
   expect((await response.json()).code).toBe("IMPORT_VALIDATION_FAILED");
   expect(typeof mocks.execute.mock.calls[0][1].validate).toBe("function");
 });
+it("logs positional validation diagnostics without sending them to the client", async () => {
+  vi.stubEnv("NODE_ENV", "development");
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    mocks.execute.mockResolvedValueOnce({
+      kind: "failed",
+      code: "IMPORT_VALIDATION_FAILED",
+      detailCode: "IMPORT_SOURCE_MISMATCH",
+      validationDiagnostic: { location: "structured_field", field: "organization", sectionIndex: 1, itemIndex: 0, sourceText: "不存在公司" },
+      resolvedModel: "model",
+    });
+    const response = await POST(upload());
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ code: "IMPORT_VALIDATION_FAILED" });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const [prefix, serialized] = errorSpy.mock.calls[0];
+    expect(prefix).toBe("[resume-import] failed");
+    const logged = JSON.parse(String(serialized));
+    expect(logged).toMatchObject({
+      stage: "parsing",
+      errorCode: "IMPORT_VALIDATION_FAILED",
+      detailCode: "IMPORT_SOURCE_MISMATCH",
+      diagnostic: { location: "structured_field", field: "organization", sectionIndex: 1, itemIndex: 0 },
+      fileKind: "pdf",
+      resolvedModel: "model",
+    });
+    expect(JSON.stringify(logged)).not.toMatch(/Synthetic\.pdf|不存在公司|synthetic@example\.com|13900000000/);
+  } finally {
+    errorSpy.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
 it("includes uncoveredSegments in preview when minor source text is unmapped", async () => {
   mocks.extract.mockResolvedValueOnce({
     success: true,

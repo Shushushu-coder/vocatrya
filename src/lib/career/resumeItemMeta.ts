@@ -1,4 +1,4 @@
-import type { ResumeImportItem } from "./resumeImportContract";
+import { normalizeImportMatchText, type ResumeImportItem } from "./resumeImportContract";
 
 export type ResumeItemMetaSnapshot = {
   primaryTitle: string | null;
@@ -99,6 +99,208 @@ export function formatResumeItemDateRange(
   const endText = isCurrent ? "至今" : formatMonth(end);
   if (startText && endText) return `${startText} – ${endText}`;
   return startText ?? endText;
+}
+
+type ImportedDisplayItem = Pick<ResumeImportItem, "type" | "structuredFields">;
+type DisplayFactRole = "title" | "date" | "location" | "summary";
+type DisplayFact = { text: string; role: DisplayFactRole; date?: boolean; primary?: boolean };
+type TextSpan = { start: number; end: number };
+type SelectedFactSpan = TextSpan & { role: DisplayFactRole; primary?: boolean };
+
+const DISPLAY_ATOM_PATTERN = /[^\s|｜·•●▪,，;；、。\/\\:：\-–—]+/g;
+const DISPLAY_EDGE_SEPARATOR_PATTERN = /^[\s|｜·•●▪,，;；、。\/\\:：\-–—]+|[\s|｜·•●▪,，;；、。\/\\:：\-–—]+$/g;
+const MAX_DISPLAY_FACT_ATOMS = 64;
+
+function comparableDisplayFact(value: string, date = false): string {
+  const base = normalizeImportMatchText(value);
+  if (!date) return base.replace(/[-\/,.，:：;；、()（）]/g, "");
+  return base
+    .replace(/至今|现在|present|current/gi, "present")
+    .replace(/(\d{4})[./\/年-](\d{1,2})月?(?!\d)/g, (_, year: string, month: string) => `${year}.${month.padStart(2, "0")}`)
+    .replace(/(\d{4})年(?!\d)/g, "$1")
+    .replace(/至/g, "-")
+    .replace(/-?present/g, "present")
+    .replace(/[/,()（）]/g, "");
+}
+
+function splitDisplayFactVariants(value: string | null): string[] {
+  const trimmed = value?.trim();
+  if (!trimmed) return [];
+  const variants = [trimmed];
+  for (const part of trimmed.split(/\s*·\s*/)) {
+    const text = part.trim();
+    if (text) variants.push(text);
+  }
+  return [...new Set(variants)];
+}
+
+function pushDisplayFact(facts: DisplayFact[], text: string | null, role: DisplayFactRole, date = false, primary = false): void {
+  const trimmed = text?.trim();
+  if (!trimmed || !comparableDisplayFact(trimmed, date)) return;
+  facts.push({ text: trimmed, role, date, primary });
+}
+
+function sortAndDedupeDisplayFacts(facts: DisplayFact[]): DisplayFact[] {
+  const seen = new Set<string>();
+  return facts
+    .sort((a, b) => comparableDisplayFact(b.text, b.date).length - comparableDisplayFact(a.text, a.date).length)
+    .filter((fact) => {
+      const key = `${fact.role}:${comparableDisplayFact(fact.text, fact.date)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
+function headingDisplayFacts(item: ImportedDisplayItem, meta: ResumeItemMetaSnapshot): DisplayFact[] {
+  const facts: DisplayFact[] = [];
+  pushDisplayFact(facts, meta.primaryTitle, "title", false, true);
+  for (const part of splitDisplayFactVariants(meta.secondaryTitle)) pushDisplayFact(facts, part, "title");
+  pushDisplayFact(facts, meta.dateRangeText, "date", true);
+  pushDisplayFact(facts, item.structuredFields.startDate, "date", true);
+  pushDisplayFact(facts, item.structuredFields.endDate, "date", true);
+  for (const part of splitDisplayFactVariants(meta.locationText)) pushDisplayFact(facts, part, "location");
+  return sortAndDedupeDisplayFacts(facts);
+}
+
+function summaryDisplayFacts(meta: ResumeItemMetaSnapshot): DisplayFact[] {
+  const facts: DisplayFact[] = [];
+  for (const part of splitDisplayFactVariants(meta.summaryLine)) {
+    if (comparableDisplayFact(part).length >= 4) pushDisplayFact(facts, part, "summary");
+  }
+  return sortAndDedupeDisplayFacts(facts);
+}
+
+function displayAtoms(line: string): TextSpan[] {
+  const atoms: TextSpan[] = [];
+  for (const match of line.matchAll(DISPLAY_ATOM_PATTERN)) {
+    if (match.index !== undefined) atoms.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return atoms;
+}
+
+function findDisplayFactSpans(line: string, atoms: TextSpan[], fact: DisplayFact): TextSpan[] {
+  const target = comparableDisplayFact(fact.text, fact.date);
+  if (!target || atoms.length === 0) return [];
+  const matches = new Map<string, TextSpan>();
+  for (let first = 0; first < atoms.length; first++) {
+    const lastBoundary = Math.min(atoms.length, first + MAX_DISPLAY_FACT_ATOMS);
+    for (let last = first; last < lastBoundary; last++) {
+      const start = atoms[first].start;
+      const end = atoms[last].end;
+      const comparable = comparableDisplayFact(line.slice(start, end), fact.date);
+      if (comparable === target) {
+        matches.set(`${start}:${end}`, { start, end });
+      }
+      if (comparable.length >= target.length) break;
+    }
+  }
+  return [...matches.values()];
+}
+
+function spansOverlap(a: TextSpan, b: TextSpan): boolean {
+  return a.start < b.end && b.start < a.end;
+}
+
+function selectDisplayFactSpans(line: string, facts: DisplayFact[]): SelectedFactSpan[] {
+  const atoms = displayAtoms(line);
+  const selected: SelectedFactSpan[] = [];
+  for (const fact of facts) {
+    const matches = findDisplayFactSpans(line, atoms, fact)
+      .filter((span) => !selected.some((existing) => spansOverlap(existing, span)));
+    if (matches.length === 1) {
+      selected.push({ ...matches[0], role: fact.role, primary: fact.primary });
+    }
+  }
+  return selected;
+}
+
+function removeDisplayFactSpans(line: string, spans: TextSpan[]): string {
+  const ordered = [...spans].sort((a, b) => a.start - b.start);
+  let remainder = "";
+  let cursor = 0;
+  for (const span of ordered) {
+    remainder += line.slice(cursor, span.start);
+    cursor = Math.max(cursor, span.end);
+  }
+  remainder += line.slice(cursor);
+  const cleaned = remainder
+    .replace(DISPLAY_EDGE_SEPARATOR_PATTERN, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : "";
+}
+
+function stripHeadingDisplayFacts(line: string, item: ImportedDisplayItem, meta: ResumeItemMetaSnapshot): string {
+  const selected = selectDisplayFactSpans(line, headingDisplayFacts(item, meta));
+  if (!selected.some((span) => span.role === "title" && span.primary)) return line;
+  return removeDisplayFactSpans(line, selected);
+}
+
+function stripSummaryDisplayFacts(line: string, meta: ResumeItemMetaSnapshot): string {
+  const facts = summaryDisplayFacts(meta);
+  if (facts.length === 0 || !line.trim()) return line;
+  const comparableLine = comparableDisplayFact(line);
+  if (facts.some((fact) => comparableDisplayFact(fact.text) === comparableLine)) return "";
+  const selected = selectDisplayFactSpans(line, facts);
+  if (selected.length === 0) return line;
+  return removeDisplayFactSpans(line, selected);
+}
+
+function comparableImportHeading(value: string | null) {
+  return normalizeImportMatchText(value ?? "")
+    .replace(/(\d{4})[./年-](\d{1,2})月?(?!\d)/g, (_, year, month) => `${year}.${month.padStart(2, "0")}`)
+    .replace(/至(?=\d{4})/g, "-")
+    .replace(/[/,()]/g, "");
+}
+
+function stripLegacyImportedHeading(content: string, type: ImportedDisplayItem["type"], meta: ResumeItemMetaSnapshot) {
+  const firstLine = content.split(/\r?\n/, 1)[0];
+  const primary = comparableImportHeading(meta.primaryTitle);
+  if (!primary) return content;
+  const title = primary + comparableImportHeading(meta.secondaryTitle);
+  const datedTitle = title + comparableImportHeading(meta.dateRangeText);
+  const heading = comparableImportHeading(firstLine);
+  if ([primary, title, datedTitle, datedTitle + comparableImportHeading(meta.locationText)].includes(heading)) {
+    return content.slice(firstLine.length).trimStart();
+  }
+  if (type === "SKILL") {
+    const colon = firstLine.search(/[:：]/);
+    if (colon >= 0 && normalizeImportMatchText(firstLine.slice(0, colon)) === normalizeImportMatchText(meta.primaryTitle ?? "")) {
+      return content.slice(colon + 1).trimStart();
+    }
+  }
+  return content;
+}
+
+/**
+ * Display-only dedupe for newly imported drafts. Material sourceText and the
+ * signed parse remain verbatim; this only avoids repeating complete meta facts
+ * already shown in the five-field header. Education/project heading cleanup is
+ * limited to the first line, while summary cleanup requires exact line or
+ * separator-bounded fragment matches inside the same item.
+ */
+export function buildImportedDisplayBody(
+  content: string,
+  item: ImportedDisplayItem,
+  meta: ResumeItemMetaSnapshot,
+  isFirstExpression: boolean,
+): string {
+  if (item.type !== "EDUCATION" && item.type !== "PROJECT") {
+    return isFirstExpression ? stripLegacyImportedHeading(content, item.type, meta) : content;
+  }
+  const lines = content.split(/\r?\n/);
+  const processed = lines.map((line, index) => {
+    let next = line;
+    if (isFirstExpression && index === 0) {
+      next = stripHeadingDisplayFacts(next, item, meta);
+    }
+    return stripSummaryDisplayFacts(next, meta);
+  });
+  return processed
+    .filter((line, index) => line.trim() || !lines[index].trim())
+    .join("\n")
+    .trim();
 }
 
 type DetailRecord = Record<string, unknown> & { structuredData?: unknown };

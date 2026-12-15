@@ -36,6 +36,92 @@ export const ParsedResumeImportSchema = z.object({
 export type ParsedResumeImport = z.infer<typeof ParsedResumeImportSchema>;
 export type ResumeImportItem = z.infer<typeof ImportItemSchema>;
 
+export const IMPORT_VALIDATION_DIAGNOSTIC_LOCATIONS = [
+  "schema",
+  "profile_field",
+  "profile_source_block",
+  "section_title",
+  "item_source",
+  "item_title",
+  "structured_field",
+  "expression",
+  "evidence",
+  "item_expression_coverage",
+  "document_coverage",
+] as const;
+export type ResumeImportValidationDiagnosticLocation = typeof IMPORT_VALIDATION_DIAGNOSTIC_LOCATIONS[number];
+export type ResumeImportValidationDiagnosticField =
+  | (typeof importProfileFields)[number]
+  | keyof z.infer<typeof ImportFieldsSchema>;
+
+/**
+ * Positional, enum-only validation metadata safe for backend diagnostics.
+ * It deliberately carries no field values, source text, filenames, model output,
+ * credentials, or zod issue payloads.
+ */
+export type ResumeImportValidationDiagnostic = {
+  location: ResumeImportValidationDiagnosticLocation;
+  field?: ResumeImportValidationDiagnosticField;
+  sectionIndex?: number;
+  itemIndex?: number;
+  expressionIndex?: number;
+  evidenceIndex?: number;
+  coverageRatio?: number;
+  requiredCoverageRatio?: number;
+};
+
+const diagnosticLocationSet = new Set<string>(IMPORT_VALIDATION_DIAGNOSTIC_LOCATIONS);
+const diagnosticFieldSet = new Set<string>([
+  ...importProfileFields,
+  ...Object.keys(ImportFieldsSchema.shape),
+]);
+
+function diagnosticIndex(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10000
+    ? value
+    : undefined;
+}
+
+function diagnosticRatio(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+    ? Math.round(value * 10000) / 10000
+    : undefined;
+}
+
+export function sanitizeImportValidationDiagnostic(input: unknown): ResumeImportValidationDiagnostic | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const raw = input as Record<string, unknown>;
+  if (typeof raw.location !== "string" || !diagnosticLocationSet.has(raw.location)) return null;
+  const diagnostic: ResumeImportValidationDiagnostic = {
+    location: raw.location as ResumeImportValidationDiagnosticLocation,
+  };
+  if (typeof raw.field === "string" && diagnosticFieldSet.has(raw.field)) {
+    diagnostic.field = raw.field as ResumeImportValidationDiagnosticField;
+  }
+  for (const key of ["sectionIndex", "itemIndex", "expressionIndex", "evidenceIndex"] as const) {
+    const value = diagnosticIndex(raw[key]);
+    if (value !== undefined) diagnostic[key] = value;
+  }
+  for (const key of ["coverageRatio", "requiredCoverageRatio"] as const) {
+    const value = diagnosticRatio(raw[key]);
+    if (value !== undefined) diagnostic[key] = value;
+  }
+  return diagnostic;
+}
+
+/** Error message remains the legacy stable code for existing callers and tests. */
+export class ResumeImportValidationError extends Error {
+  readonly code: string;
+  readonly diagnostic: ResumeImportValidationDiagnostic;
+
+  constructor(code: string, diagnostic: ResumeImportValidationDiagnostic) {
+    super(code);
+    this.name = "ResumeImportValidationError";
+    this.code = code;
+    this.diagnostic = sanitizeImportValidationDiagnostic(diagnostic) ?? { location: "schema" };
+  }
+}
+
 export type ResumeImportValidationReport = {
   parsed: ParsedResumeImport;
   /** Substantive source segments not assigned to any parsed section/item. */
@@ -149,11 +235,23 @@ function markFragmentCoverage(
 }
 
 export function extractImportValidationCode(error: unknown): string | null {
+  if (error instanceof ResumeImportValidationError) return error.code;
   if (error instanceof ZodError) return "IMPORT_SCHEMA_INVALID";
   if (error instanceof Error && IMPORT_VALIDATION_ERROR_CODES.has(error.message)) {
     return error.message;
   }
   return null;
+}
+
+export function extractImportValidationDiagnostic(error: unknown): ResumeImportValidationDiagnostic | null {
+  return error instanceof ResumeImportValidationError ? error.diagnostic : null;
+}
+
+function failValidation(
+  code: string,
+  diagnostic: ResumeImportValidationDiagnostic,
+): never {
+  throw new ResumeImportValidationError(code, diagnostic);
 }
 
 export function isImportValidationError(error: unknown): boolean {
@@ -170,7 +268,15 @@ export function validateResumeImportWithReport(
   value: unknown,
   rawText: string,
 ): ResumeImportValidationReport {
-  const parsed = ParsedResumeImportSchema.parse(value);
+  let parsed: ParsedResumeImport;
+  try {
+    parsed = ParsedResumeImportSchema.parse(value);
+  } catch (error) {
+    if (error instanceof ZodError) {
+      failValidation("IMPORT_SCHEMA_INVALID", { location: "schema" });
+    }
+    throw error;
+  }
   const rawLines = rawText.split(/\r?\n/);
   const lineSpans: Array<{ raw: string; start: number; length: number; noise: boolean }> = [];
   let normRaw = "";
@@ -187,11 +293,11 @@ export function validateResumeImportWithReport(
 
   for (const field of importProfileFields) {
     if (!containsNormalized(normRaw, parsed.profile[field])) {
-      throw new Error("IMPORT_SOURCE_MISMATCH");
+      failValidation("IMPORT_SOURCE_MISMATCH", { location: "profile_field", field });
     }
   }
   if (!containsBlockNormalized(normRaw, parsed.profileSourceText)) {
-    throw new Error("IMPORT_SOURCE_MISMATCH");
+    failValidation("IMPORT_SOURCE_MISMATCH", { location: "profile_source_block" });
   }
 
   const rawMask = new Uint8Array(normRaw.length);
@@ -201,41 +307,52 @@ export function validateResumeImportWithReport(
   }
 
   let sectionCursor = 0;
-  for (const section of parsed.sections) {
+  for (const [sectionIndex, section] of parsed.sections.entries()) {
     const normTitle = normalizeImportMatchText(section.title);
     if (!normTitle || !normRaw.includes(normTitle)) {
-      throw new Error("IMPORT_SOURCE_MISMATCH");
+      failValidation("IMPORT_SOURCE_MISMATCH", { location: "section_title", sectionIndex });
     }
     const sectionPos = normRaw.indexOf(normTitle, sectionCursor);
-    if (sectionPos < 0) throw new Error("IMPORT_SOURCE_ORDER");
+    if (sectionPos < 0) {
+      failValidation("IMPORT_SOURCE_ORDER", { location: "section_title", sectionIndex });
+    }
     markRange(rawMask, sectionPos, normTitle.length);
     sectionCursor = sectionPos + normTitle.length;
 
     let itemCursor = sectionPos;
-    for (const item of section.items) {
+    for (const [itemIndex, item] of section.items.entries()) {
       if (!containsBlockNormalized(normRaw, item.sourceText)) {
-        throw new Error("IMPORT_SOURCE_MISMATCH");
+        failValidation("IMPORT_SOURCE_MISMATCH", { location: "item_source", sectionIndex, itemIndex });
       }
       itemCursor = markFragmentCoverage(normRaw, rawMask, item.sourceText, itemCursor);
 
       const normItemSource = normalizeImportMatchText(item.sourceText);
       if (!containsNormalized(normItemSource, item.title)) {
-        throw new Error("IMPORT_SOURCE_MISMATCH");
+        failValidation("IMPORT_SOURCE_MISMATCH", { location: "item_title", sectionIndex, itemIndex });
       }
-      for (const field of Object.values(item.structuredFields)) {
-        if (!containsNormalized(normItemSource, field)) {
-          throw new Error("IMPORT_SOURCE_MISMATCH");
+      for (const [field, value] of Object.entries(item.structuredFields)) {
+        if (!containsNormalized(normItemSource, value)) {
+          failValidation("IMPORT_SOURCE_MISMATCH", {
+            location: "structured_field",
+            field: field as ResumeImportValidationDiagnosticField,
+            sectionIndex,
+            itemIndex,
+          });
         }
       }
 
       const itemMask = new Uint8Array(normItemSource.length);
       let expressionCursor = 0;
-      for (const expression of item.expressions) {
+      for (const [expressionIndex, expression] of item.expressions.entries()) {
         const normExpression = normalizeImportMatchText(expression);
-        if (!normExpression) throw new Error("IMPORT_SOURCE_MISMATCH");
+        if (!normExpression) {
+          failValidation("IMPORT_SOURCE_MISMATCH", { location: "expression", sectionIndex, itemIndex, expressionIndex });
+        }
         let exprPos = normItemSource.indexOf(normExpression, expressionCursor);
         if (exprPos < 0) exprPos = normItemSource.indexOf(normExpression);
-        if (exprPos < 0) throw new Error("IMPORT_SOURCE_MISMATCH");
+        if (exprPos < 0) {
+          failValidation("IMPORT_SOURCE_MISMATCH", { location: "expression", sectionIndex, itemIndex, expressionIndex });
+        }
         markRange(itemMask, exprPos, normExpression.length);
         expressionCursor = exprPos + normExpression.length;
         markFragmentCoverage(normRaw, rawMask, expression, sectionPos);
@@ -243,15 +360,36 @@ export function validateResumeImportWithReport(
 
       let itemCovered = 0;
       for (let i = 0; i < itemMask.length; i++) itemCovered += itemMask[i];
-      if (normItemSource.length > 0 && itemCovered / normItemSource.length < MIN_ITEM_EXPRESSION_COVERAGE_RATIO) {
-        throw new Error("IMPORT_EXPRESSION_INCOMPLETE");
+      const itemCoverageRatio = normItemSource.length === 0 ? 1 : itemCovered / normItemSource.length;
+      if (normItemSource.length > 0 && itemCoverageRatio < MIN_ITEM_EXPRESSION_COVERAGE_RATIO) {
+        failValidation("IMPORT_EXPRESSION_INCOMPLETE", {
+          location: "item_expression_coverage",
+          sectionIndex,
+          itemIndex,
+          coverageRatio: itemCoverageRatio,
+          requiredCoverageRatio: MIN_ITEM_EXPRESSION_COVERAGE_RATIO,
+        });
       }
 
-      for (const evidence of item.evidenceCandidates) {
+      for (const [evidenceIndex, evidence] of item.evidenceCandidates.entries()) {
         const expression = item.expressions[evidence.expressionIndex];
-        if (!expression) throw new Error("IMPORT_EVIDENCE_INDEX");
+        if (!expression) {
+          failValidation("IMPORT_EVIDENCE_INDEX", {
+            location: "evidence",
+            sectionIndex,
+            itemIndex,
+            evidenceIndex,
+            expressionIndex: evidence.expressionIndex,
+          });
+        }
         if (!containsNormalized(normalizeImportMatchText(expression), evidence.content)) {
-          throw new Error("IMPORT_SOURCE_MISMATCH");
+          failValidation("IMPORT_SOURCE_MISMATCH", {
+            location: "evidence",
+            sectionIndex,
+            itemIndex,
+            evidenceIndex,
+            expressionIndex: evidence.expressionIndex,
+          });
         }
       }
     }
@@ -289,7 +427,11 @@ export function validateResumeImportWithReport(
   const coverageRatio =
     totalSubstantiveChars === 0 ? 1 : totalCoveredChars / totalSubstantiveChars;
   if (coverageRatio < MIN_DOCUMENT_COVERAGE_RATIO) {
-    throw new Error("IMPORT_SOURCE_INCOMPLETE");
+    failValidation("IMPORT_SOURCE_INCOMPLETE", {
+      location: "document_coverage",
+      coverageRatio,
+      requiredCoverageRatio: MIN_DOCUMENT_COVERAGE_RATIO,
+    });
   }
 
   return { parsed, uncoveredSegments, coverageRatio };

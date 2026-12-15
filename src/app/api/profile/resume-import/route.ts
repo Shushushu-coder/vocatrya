@@ -11,10 +11,13 @@ import { APP_CONSTANTS } from "@/lib/constants";
 import { CANONICAL_IMPORT_PROMPT } from "@/lib/ai/resume-import/canonicalPrompt";
 import {
   extractImportValidationCode,
+  extractImportValidationDiagnostic,
   safeImportName,
+  sanitizeImportValidationDiagnostic,
   validateResumeImport,
   validateResumeImportWithReport,
   type ParsedResumeImport,
+  type ResumeImportValidationDiagnostic,
 } from "@/lib/career/resumeImportContract";
 import { canonicalImportJsonSchema } from "@/lib/ai/resume-import/canonicalSchema";
 import { inspectResumeImport, persistResumeImport } from "@/lib/career/canonicalResumeImport";
@@ -51,12 +54,16 @@ class ImportFailure extends Error {
   code: string;
   status: number;
   detailCode?: string;
+  diagnostic?: ResumeImportValidationDiagnostic;
 
-  constructor(code: string, status = 422, detailCode?: string) {
+  constructor(code: string, status = 422, detailCode?: string, diagnostic?: ResumeImportValidationDiagnostic) {
     super(code);
     this.code = code;
     this.status = status;
     this.detailCode = detailCode;
+    this.diagnostic = diagnostic
+      ? sanitizeImportValidationDiagnostic(diagnostic) ?? undefined
+      : undefined;
   }
 }
 
@@ -78,7 +85,12 @@ function asImportFailure(error: unknown): ImportFailure {
   }
   const validationCode = extractImportValidationCode(error);
   if (validationCode) {
-    return new ImportFailure("IMPORT_VALIDATION_FAILED", 422, validationCode);
+    return new ImportFailure(
+      "IMPORT_VALIDATION_FAILED",
+      422,
+      validationCode,
+      extractImportValidationDiagnostic(error) ?? undefined,
+    );
   }
   return new ImportFailure("AI_PARSE_FAILED", 502);
 }
@@ -91,6 +103,7 @@ function logImportDiagnostic(meta: {
   stage: ImportStage | "preflight";
   errorCode: string;
   detailCode?: string;
+  diagnostic?: ResumeImportValidationDiagnostic;
   fileKind: "pdf" | "docx" | null;
   fileSize: number;
   rawTextLength?: number;
@@ -124,6 +137,7 @@ async function createImportPreview({
       stage,
       errorCode: failure.code,
       detailCode: failure.detailCode,
+      diagnostic: failure.diagnostic,
       fileKind,
       fileSize: file.size,
       rawTextLength,
@@ -187,7 +201,12 @@ async function createImportPreview({
   if (result.kind !== "ok") {
     resolvedModel = result.resolvedModel;
     if (result.code === "NOT_CONFIGURED") throw toLoggedFailure(new ImportFailure("AI_NOT_CONFIGURED", 502));
-    throw toLoggedFailure(new ImportFailure(result.code, structuredErrorStatus(result.code), result.detailCode));
+    throw toLoggedFailure(new ImportFailure(
+      result.code,
+      structuredErrorStatus(result.code),
+      result.detailCode,
+      result.validationDiagnostic,
+    ));
   }
   resolvedModel = result.resolvedModel;
 

@@ -15,7 +15,9 @@ import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import type { ManagedAiProvenanceV1 } from "@/lib/ai/managed-provenance";
 import {
   extractImportValidationCode,
+  extractImportValidationDiagnostic,
   IMPORT_VALIDATION_ERROR_CODES,
+  type ResumeImportValidationDiagnostic,
 } from "@/lib/career/resumeImportContract";
 import type { PrismaClient } from "@prisma/client";
 
@@ -55,6 +57,8 @@ export type DurableResumeImportResult =
       code: string;
       /** Optional finer-grained local validation code for sanitized diagnostics. */
       detailCode?: string;
+      /** In-memory positional validation diagnostic — never persisted or sent to the client. */
+      validationDiagnostic?: ResumeImportValidationDiagnostic;
       resolvedModel?: string;
     };
 
@@ -309,6 +313,7 @@ export async function executeDurableResumeImport(
       } catch (validationError) {
         const detailCode =
           extractImportValidationCode(validationError) ?? "IMPORT_VALIDATION_FAILED";
+        const validationDiagnostic = extractImportValidationDiagnostic(validationError) ?? undefined;
         await db.resumeImportAttempt.update({
           where: { id: requestId },
           data: {
@@ -321,6 +326,7 @@ export async function executeDurableResumeImport(
           kind: "failed",
           code: "IMPORT_VALIDATION_FAILED",
           detailCode,
+          validationDiagnostic,
           resolvedModel: result.resolvedModel,
         };
       }
