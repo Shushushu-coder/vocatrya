@@ -63,6 +63,11 @@ const CODEX_SMOKE_EXPECTED = "VOCATRYA_CODEX_OK";
 // with codex-cli 0.154.0 (`codex debug models --bundled`, entries with
 // visibility "list"). Used only when the runtime cannot produce a catalog.
 const CODEX_CURATED_MODELS = Object.freeze([
+  { id: "gpt-6.3-astra", displayName: "GPT-6.3-Astra" },
+  { id: "gpt-6.2-sol", displayName: "GPT-6.2-Sol" },
+  { id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra" },
+  { id: "gpt-6.1-sol", displayName: "GPT-6.1-Sol" },
+  { id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra" },
   { id: "gpt-6-astra", displayName: "GPT-6-Astra" },
   { id: "gpt-5.6-sol", displayName: "GPT-5.6-Sol" },
   { id: "gpt-5.6-terra", displayName: "GPT-5.6-Terra" },

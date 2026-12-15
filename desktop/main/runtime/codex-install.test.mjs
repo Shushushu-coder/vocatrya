@@ -72,6 +72,7 @@ describe("codex install discovery and selection", () => {
     const { deps } = thisMachine();
     const result = resolveCodexInstalls(definition, deps);
     expect(result.selections.native.path).toBe(NPM_VENDOR);
+    expect(result.selections.models.path).toBe(NPM_VENDOR);
     expect(result.selections.exec.path).toBe(STANDALONE);
     expect(result.selected.path).toBe(STANDALONE);
     expect(result.installs.map((i) => i.selectedFor)).toEqual([["default", "exec"], ["native"], []]);

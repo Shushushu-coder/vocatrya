@@ -80,6 +80,7 @@ function npmRootFromExecutable(executable) {
 function buildResolution(all, verifiedVersions, target) {
   const selections = {};
   for (const purpose of PURPOSES) selections[purpose] = selectCodexInstall(all, verifiedVersions, purpose, target);
+  selections.models = selectCodexInstall(all, verifiedVersions, "models", target);
   return {
     selected: selections.default,
     selections,
@@ -178,6 +179,12 @@ function selectCodexInstall(installs, verifiedVersions = NATIVE_VERIFIED_VERSION
     const supportedPick = live.filter((i) => i.ok && isNativeVersionSupported(i.version))
       .sort((a, b) => (compareSemver(b.version, a.version) || 0) || a.order - b.order)[0];
     return supportedPick || def;
+  }
+  if (purpose === "models") {
+    const newest = live
+      .filter((i) => i.ok && i.version)
+      .sort((a, b) => (compareSemver(b.version, a.version) || 0) || a.order - b.order)[0];
+    return newest || def;
   }
   if (purpose === "exec") return (version && live.find((i) => i.ok && i.version === version)) || def;
   return def;

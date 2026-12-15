@@ -55,7 +55,7 @@ function reportedCodexVersion(userAgent) {
   const match = typeof userAgent === "string" ? /^vocatrya-native\/(\S+)/.exec(userAgent) : null;
   return match ? match[1] : null;
 }
-const NATIVE_MODELS = ["gpt-5.4", "gpt-5.3-codex", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"];
+const NATIVE_MODELS = ["gpt-5.4", "gpt-5.3-codex", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"];
 const NATIVE_CONFIG = Object.freeze({
   web_search: "live",
   project_doc_max_bytes: 0,

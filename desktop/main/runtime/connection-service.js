@@ -1214,7 +1214,7 @@ function createConnectionService({
       if (resolved.error) return resolved.error;
       const { adapter, connection } = resolved;
 
-      const runtime = resolveRuntime(adapter);
+      const runtime = resolveRuntime(adapter, "models");
       if (runtime.error) return runtime.error;
       const profileDir = profileManager.ensureProfile(
         connection.runtimeProfileRef,
