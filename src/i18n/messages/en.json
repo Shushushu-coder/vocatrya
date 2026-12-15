@@ -1021,7 +1021,8 @@
     "submitSummarySections": "{count} sections",
     "submitSummaryUpdated": "updated {time}",
     "submitSummaryFrozen": "frozen {time}",
-    "submitDraftSnapshotHint": "This selects the active working draft. When it is bound for submission, the system automatically freezes an immutable submission snapshot; you can keep editing the working draft afterward."
+    "submitDraftSnapshotHint": "This selects the active working draft. When it is bound for submission, the system automatically freezes an immutable submission snapshot; you can keep editing the working draft afterward.",
+    "generateDeckFromReflection": "Generate deck from reflection"
   },
   "automations": {
     "title": "Automations",
@@ -3398,7 +3399,8 @@
     "groupBasic": "Basic info",
     "groupContact": "Contact",
     "groupAddress": "Address & registration",
-    "linksDataHelper": "One link per line (homepage, portfolio, GitHub, etc.)"
+    "linksDataHelper": "One link per line (homepage, portfolio, GitHub, etc.)",
+    "generateDeck": "Generate deck"
   },
   "resumeBuilder": {
     "hidden": "Hidden",
@@ -5023,7 +5025,8 @@
       "confirmDeleteSlide": "Delete the current slide? This cannot be undone.",
       "confirmConvertLayout": "Changing layout keeps the title, takeaway, and notes, but resets layout-specific content. Continue?",
       "reorderSlide": "Reorder slide",
-      "dragNode": "Drag node"
+      "dragNode": "Drag node",
+      "sourceBadge": "Source: {title}"
     },
     "structure": {
       "addItem": "Add",
@@ -5069,6 +5072,60 @@
       "showNotes": "Show notes",
       "hideNotes": "Hide notes",
       "close": "Close rehearsal"
+    },
+    "ai": {
+      "trigger": "Generate AI draft",
+      "title": "Generate a deck draft with AI",
+      "description": "Create structured slides and per-page speaker notes from an active career material, a completed real-interview reflection, or free text. A deck is created only after you confirm the draft.",
+      "sourceLabel": "Input source",
+      "sourceTypes": {
+        "CAREER_MATERIAL": "Career material",
+        "INTERVIEW_DEBRIEF": "Interview debrief",
+        "FREE_TEXT": "Free text"
+      },
+      "careerMaterialLabel": "Career material",
+      "careerMaterialPlaceholder": "Select an active project / internship / work / research material",
+      "noCareerMaterials": "No active project, internship, work, or research material yet. Maintain one in your career profile first.",
+      "interviewDebriefLabel": "Completed interview debrief",
+      "interviewDebriefPlaceholder": "Select a completed real-interview reflection",
+      "noInterviewDebriefs": "No completed real-interview reflection under an active job yet.",
+      "materialTypes": {
+        "PROJECT": "Project",
+        "INTERNSHIP": "Internship",
+        "EMPLOYMENT": "Work",
+        "RESEARCH": "Research"
+      },
+      "freeTextLabel": "Free text",
+      "freeTextPlaceholder": "Paste a project introduction, interview reflection, or SOP draft. Do not paste ID numbers, referee contact details, emergency contacts, or attachment contents.",
+      "generate": "Generate draft",
+      "generating": "Generating…",
+      "confirmCreate": "Use draft and create deck",
+      "creating": "Creating…",
+      "created": "Deck created from the AI draft.",
+      "createErrorTitle": "Could not create the AI draft deck",
+      "errorTitle": "Could not generate the draft",
+      "preselectMissingTitle": "Preselected source unavailable",
+      "preselectMissingDescription": "The linked source does not exist, is archived, or does not belong to this account. You can still select another active source manually.",
+      "privacyHint": "Only the selected active material or completed reflection plus basic round/job/company context is read. Sensitive identity, referee, emergency-contact, attachment records, and full job descriptions are never read. Missing quantitative metrics remain placeholders.",
+      "slideCount": "{count}-slide draft",
+      "noDefenseNotes": "(No defense / Q&A notes)",
+      "errors": {
+        "NOT_CONFIGURED": "No global default AI connection is configured. Configure one in AI settings first; Deck Studio never switches accounts silently.",
+        "INVALID_ASSIGNMENT": "The assigned AI connection is unavailable ({code}). Check AI settings; Deck Studio never falls back to another account silently.",
+        "DECK_SOURCE_NOT_FOUND": "The selected source does not exist or does not belong to this account.",
+        "DECK_SOURCE_ARCHIVED": "The selected source is archived and cannot be used for a deck draft.",
+        "DECK_SOURCE_UNSUPPORTED": "This source type cannot be used for a deck draft.",
+        "DECK_SOURCE_NOT_COMPLETED": "Only a completed real-interview reflection can be used for a deck draft.",
+        "DECK_SOURCE_INVALID": "The source type and source id are incomplete or mismatched.",
+        "DECK_AI_INPUT_INVALID": "The input source is empty, too long, or malformed.",
+        "DECK_CONTENT_INVALID": "The AI draft failed deck structure and layout validation.",
+        "DECK_CONTENT_TOO_LARGE": "The AI draft exceeds the deck safety size limit. Shorten the source text and try again.",
+        "STRUCTURED_OUTPUT_PARSE_FAILED": "The AI response was not parseable structured JSON.",
+        "STRUCTURED_OUTPUT_SCHEMA_FAILED": "The AI response did not match the required deck slide structure.",
+        "EXECUTION": "The AI connection failed ({code}). Check the default model connection and try again.",
+        "EXECUTION_WITH_DETAIL": "The AI connection failed ({code}): {detail}",
+        "UNKNOWN": "Failed to generate the deck draft. Please try again later."
+      }
     }
   }
 }

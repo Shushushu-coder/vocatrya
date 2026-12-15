@@ -344,6 +344,114 @@ describe("ApplicationTimelineTab process step actions", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("links only completed reflections to the preselected Deck wizard in mutable mode", async () => {
+    getTimeline.mockResolvedValue({
+      success: true,
+      data: timeline([
+        step({
+          id: "step-complete",
+          status: "COMPLETED",
+          completedAt: "2026-10-10T09:00:00.000Z",
+          reflectionCompletedAt: "2026-10-10T11:00:00.000Z",
+        }),
+        step({
+          id: "step-draft",
+          label: "Second round",
+          status: "COMPLETED",
+          completedAt: "2026-10-11T09:00:00.000Z",
+          reflectionCompletedAt: null,
+        }),
+      ]),
+    });
+    render(
+      <ApplicationTimelineTab jobId="job-1" refreshKey={0} canMutate />,
+    );
+
+    const rows = await screen.findAllByTestId("application-process-step");
+    const link = within(rows[0]).getByTestId("interview-deck-ai-entry");
+    expect(link).toHaveAttribute(
+      "href",
+      "/dashboard/extensions/decks?createFrom=INTERVIEW_DEBRIEF&sourceId=step-complete",
+    );
+    expect(
+      within(rows[1]).queryByTestId("interview-deck-ai-entry"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides the Deck write entry when the timeline is read-only", async () => {
+    getTimeline.mockResolvedValue({
+      success: true,
+      data: timeline([
+        step({
+          status: "COMPLETED",
+          completedAt: "2026-10-10T09:00:00.000Z",
+          reflectionCompletedAt: "2026-10-10T11:00:00.000Z",
+        }),
+      ]),
+    });
+    render(
+      <ApplicationTimelineTab jobId="job-1" refreshKey={0} canMutate={false} />,
+    );
+
+    expect(await screen.findByTestId("interview-reflection-entry")).toBeInTheDocument();
+    expect(screen.queryByTestId("interview-deck-ai-entry")).not.toBeInTheDocument();
+  });
+
+  it("auto-opens the deep-linked interview reflection once the timeline loads", async () => {
+    getTimeline.mockResolvedValue({ success: true, data: timeline([step()]) });
+    getReflection.mockResolvedValue({
+      success: true,
+      data: {
+        applicationProcessStepId: "step-user",
+        reflectionText: "Completed debrief",
+        reflectionCompletedAt: "2026-10-10T11:00:00.000Z",
+        items: [],
+      },
+    });
+    render(
+      <ApplicationTimelineTab
+        jobId="job-1"
+        refreshKey={0}
+        canMutate
+        initialReflectionStepId="step-user"
+      />,
+    );
+
+    await waitFor(() =>
+      expect(getReflection).toHaveBeenCalledWith("step-user"),
+    );
+    expect(await screen.findByTestId("interview-reflection-dialog")).toBeInTheDocument();
+    expect(getReflection).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens an archived-attempt reflection without the Deck write entry", async () => {
+    const data = timeline([step()]);
+    data.attempts[0].archivedAt = "2024-02-01T00:00:00.000Z";
+    getTimeline.mockResolvedValue({ success: true, data });
+    getReflection.mockResolvedValue({
+      success: true,
+      data: {
+        applicationProcessStepId: "step-user",
+        reflectionText: "Completed debrief",
+        reflectionCompletedAt: "2026-10-10T11:00:00.000Z",
+        items: [],
+      },
+    });
+    render(
+      <ApplicationTimelineTab
+        jobId="job-1"
+        refreshKey={0}
+        canMutate
+        initialReflectionStepId="step-user"
+      />,
+    );
+
+    expect(await screen.findByTestId("interview-reflection-dialog")).toBeInTheDocument();
+    const completed = await screen.findByTestId("interview-reflection-completed");
+    await waitFor(() => expect(completed).toBeChecked());
+    expect(screen.queryByTestId("interview-reflection-to-deck")).not.toBeInTheDocument();
+  });
+
   it("does not load interview reflection until the entry is clicked", async () => {
     getTimeline.mockResolvedValue({ success: true, data: timeline([step()]) });
     getReflection.mockResolvedValue({
@@ -607,8 +715,14 @@ describe("ApplicationTimelineTab process step actions", () => {
     expect(dialog).toBeInTheDocument();
   });
 
-  it("hides quick-add for archived attempts", async () => {
-    const data = timeline([]);
+  it("hides quick-add and the Deck write entry for archived attempts", async () => {
+    const data = timeline([
+      step({
+        status: "COMPLETED",
+        completedAt: "2026-10-10T09:00:00.000Z",
+        reflectionCompletedAt: "2026-10-10T11:00:00.000Z",
+      }),
+    ]);
     data.attempts[0].archivedAt = "2024-02-01T00:00:00.000Z";
     getTimeline.mockResolvedValue({ success: true, data });
     render(
@@ -616,6 +730,7 @@ describe("ApplicationTimelineTab process step actions", () => {
     );
     expect(await screen.findByText("Careers page")).toBeInTheDocument();
     expect(screen.queryByTestId("quick-add-step")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("interview-deck-ai-entry")).not.toBeInTheDocument();
   });
 
   it("reschedules a step through the reschedule dialog", async () => {

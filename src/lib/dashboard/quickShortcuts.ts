@@ -24,6 +24,7 @@ export const STATIC_QUICK_SHORTCUT_IDS = [
   "addQuestion",
   "analytics",
   "extensions",
+  "decks",
   "extensionConnections",
   "extensionSkills",
   "extensionCompanion",

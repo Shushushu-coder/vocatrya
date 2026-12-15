@@ -6,6 +6,7 @@ import prisma from "@/lib/db";
 import {
   DECK_CATEGORIES,
   DECK_LAYOUT_IDS,
+  DECK_MAX_SLIDES,
   DECK_THEME_IDS,
   DECK_TITLE_MAX,
   createEmptySlide,
@@ -13,12 +14,18 @@ import {
   serializeDeckSlides,
   type DeckSlide,
 } from "./schema";
-import type {
-  CreateDeckInput,
-  DeckListItemDTO,
-  DeckSourceType,
-  PresentationDeckDTO,
-  UpdateDeckDetailsInput,
+import {
+  assertDeckSourceReferenceActive,
+  type DeckSourceDbClient,
+} from "./source";
+import {
+  DECK_SOURCE_TYPES,
+  type CreateDeckInput,
+  type CreateDeckWithSlidesInput,
+  type DeckListItemDTO,
+  type DeckSourceType,
+  type PresentationDeckDTO,
+  type UpdateDeckDetailsInput,
 } from "./types";
 
 export const DECK_SLIDES_JSON_MAX_BYTES = 512 * 1024;
@@ -33,12 +40,28 @@ export class DeckServiceError extends Error {
   }
 }
 
+const sourceFieldsSchema = {
+  sourceType: z.enum(DECK_SOURCE_TYPES).nullish(),
+  sourceId: z.string().trim().min(1).max(120).nullish(),
+} as const;
+
 const createDeckSchema = z
   .object({
     title: z.string().trim().min(1).max(DECK_TITLE_MAX),
     category: z.enum(DECK_CATEGORIES),
     themeId: z.enum(DECK_THEME_IDS),
     layout: z.enum(DECK_LAYOUT_IDS),
+    ...sourceFieldsSchema,
+  })
+  .strict();
+
+const createDeckWithSlidesSchema = z
+  .object({
+    title: z.string().trim().min(1).max(DECK_TITLE_MAX),
+    category: z.enum(DECK_CATEGORIES),
+    themeId: z.enum(DECK_THEME_IDS),
+    slides: z.array(z.unknown()).min(1).max(DECK_MAX_SLIDES),
+    ...sourceFieldsSchema,
   })
   .strict();
 
@@ -51,9 +74,55 @@ const updateDeckDetailsSchema = z
   .strict();
 
 type DbClient = Pick<PrismaClient, "presentationDeck">;
+type SourceAwareDbClient = DbClient & DeckSourceDbClient;
 
 function client(db?: DbClient): DbClient {
   return db ?? prisma;
+}
+
+function normalizeSourceFields(input: {
+  sourceType?: DeckSourceType | null;
+  sourceId?: string | null;
+}): { sourceType: DeckSourceType | null; sourceId: string | null } {
+  const sourceType = input.sourceType ?? null;
+  const sourceId = input.sourceId ?? null;
+  if ((sourceType === null) !== (sourceId === null)) {
+    throw new DeckServiceError(
+      "DECK_SOURCE_INVALID",
+      "Deck sourceType and sourceId must be provided together.",
+    );
+  }
+  return { sourceType, sourceId };
+}
+
+async function assertSourceReferenceIfPresent(
+  userId: string,
+  source: { sourceType: DeckSourceType | null; sourceId: string | null },
+  db: SourceAwareDbClient,
+): Promise<void> {
+  if (!source.sourceType || !source.sourceId) return;
+  await assertDeckSourceReferenceActive(
+    userId,
+    source.sourceType,
+    source.sourceId,
+    db,
+  );
+}
+
+function serializeSlidesForWrite(slides: unknown): string {
+  let slidesJson: string;
+  try {
+    slidesJson = serializeDeckSlides(slides);
+  } catch (error) {
+    throw new DeckServiceError(
+      "DECK_CONTENT_INVALID",
+      error instanceof Error ? error.message : "Invalid deck slide payload.",
+    );
+  }
+  if (Buffer.byteLength(slidesJson, "utf8") > DECK_SLIDES_JSON_MAX_BYTES) {
+    throw new DeckServiceError("DECK_CONTENT_TOO_LARGE", "Deck slide payload exceeds the 512 KB safety limit.");
+  }
+  return slidesJson;
 }
 
 function iso(date: Date | null): string | null {
@@ -144,19 +213,51 @@ export async function getPresentationDeck(userId: string, deckId: string, db?: D
 export async function createPresentationDeck(
   userId: string,
   input: CreateDeckInput,
-  db?: DbClient,
+  db?: SourceAwareDbClient,
 ): Promise<PresentationDeckDTO> {
   const parsed = createDeckSchema.parse(input);
   const slides = [createEmptySlide(parsed.layout)];
-  const row = await client(db).presentationDeck.create({
+  const source = normalizeSourceFields(parsed);
+  const dbClient = client(db) as SourceAwareDbClient;
+  await assertSourceReferenceIfPresent(userId, source, dbClient);
+  const row = await dbClient.presentationDeck.create({
     data: {
       userId,
       title: parsed.title,
       category: parsed.category,
       themeId: parsed.themeId,
       slidesJson: serializeDeckSlides(slides),
-      sourceType: null,
-      sourceId: null,
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
+    },
+  });
+  return toDeckDTO(row);
+}
+
+/**
+ * Creates a deck from an already validated multi-slide draft. Like manual
+ * creation the source reference is written once here; later deck edits and
+ * archive state never write back to the source record.
+ */
+export async function createPresentationDeckWithSlides(
+  userId: string,
+  input: CreateDeckWithSlidesInput,
+  db?: SourceAwareDbClient,
+): Promise<PresentationDeckDTO> {
+  const parsed = createDeckWithSlidesSchema.parse(input);
+  const slidesJson = serializeSlidesForWrite(parsed.slides);
+  const source = normalizeSourceFields(parsed);
+  const dbClient = client(db) as SourceAwareDbClient;
+  await assertSourceReferenceIfPresent(userId, source, dbClient);
+  const row = await dbClient.presentationDeck.create({
+    data: {
+      userId,
+      title: parsed.title,
+      category: parsed.category,
+      themeId: parsed.themeId,
+      slidesJson,
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
     },
   });
   return toDeckDTO(row);

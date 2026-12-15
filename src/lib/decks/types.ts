@@ -1,6 +1,10 @@
 import type { DeckCategory, DeckLayoutId, DeckSlide, DeckThemeId } from "./schema";
 
-export type DeckSourceType = "CAREER_MATERIAL" | "INTERVIEW_DEBRIEF";
+export const DECK_SOURCE_TYPES = [
+  "CAREER_MATERIAL",
+  "INTERVIEW_DEBRIEF",
+] as const;
+export type DeckSourceType = (typeof DECK_SOURCE_TYPES)[number];
 
 export interface PresentationDeckDTO {
   id: string;
@@ -27,6 +31,18 @@ export interface CreateDeckInput {
   category: DeckCategory;
   themeId: DeckThemeId;
   layout: DeckLayoutId;
+  /** Optional weak source reference, written only at creation time after server-side ownership/active-state verification. */
+  sourceType?: DeckSourceType | null;
+  sourceId?: string | null;
+}
+
+export interface CreateDeckWithSlidesInput {
+  title: string;
+  category: DeckCategory;
+  themeId: DeckThemeId;
+  slides: DeckSlide[];
+  sourceType?: DeckSourceType | null;
+  sourceId?: string | null;
 }
 
 export interface UpdateDeckDetailsInput {

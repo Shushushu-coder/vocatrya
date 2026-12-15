@@ -56,6 +56,8 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useI18n } from "@/i18n";
+import type { DeckAiSourceOptions } from "@/lib/decks/aiDraft";
+import { DeckAiWizard } from "./DeckAiWizard";
 import {
   DECK_CATEGORIES,
   DECK_LAYOUT_IDS,
@@ -64,7 +66,7 @@ import {
   type DeckLayoutId,
   type DeckThemeId,
 } from "@/lib/decks/schema";
-import type { DeckListItemDTO } from "@/lib/decks/types";
+import type { DeckListItemDTO, DeckSourceType, PresentationDeckDTO } from "@/lib/decks/types";
 import { toastError, toastSuccess } from "@/lib/toast";
 
 type ArchiveFilter = "active" | "archived";
@@ -100,7 +102,26 @@ function listItemFromDeck(deck: {
   };
 }
 
-export function DecksListClient({ initialDecks }: { initialDecks: DeckListItemDTO[] }) {
+const EMPTY_AI_SOURCE_OPTIONS: DeckAiSourceOptions = {
+  careerMaterials: [],
+  interviewDebriefs: [],
+};
+
+export function DecksListClient({
+  initialDecks,
+  aiSourceOptions = EMPTY_AI_SOURCE_OPTIONS,
+  aiInitialOpen = false,
+  aiInitialSourceType = null,
+  aiInitialSourceId = null,
+  aiInitialSourceMissing = false,
+}: {
+  initialDecks: DeckListItemDTO[];
+  aiSourceOptions?: DeckAiSourceOptions;
+  aiInitialOpen?: boolean;
+  aiInitialSourceType?: DeckSourceType | null;
+  aiInitialSourceId?: string | null;
+  aiInitialSourceMissing?: boolean;
+}) {
   const { t, formatDateTime } = useI18n();
   const router = useRouter();
   const [decks, setDecks] = useState(initialDecks);
@@ -131,6 +152,10 @@ export function DecksListClient({ initialDecks }: { initialDecks: DeckListItemDT
 
   const resetForm = () => {
     setForm({ title: "", category: "PROJECT", themeId: "slate-navy", layout: "star_overview" });
+  };
+
+  const handleAiDeckCreated = (deck: PresentationDeckDTO) => {
+    setDecks((current) => [listItemFromDeck(deck), ...current]);
   };
 
   const createDeck = async () => {
@@ -219,10 +244,21 @@ export function DecksListClient({ initialDecks }: { initialDecks: DeckListItemDT
           <h1 className="text-2xl font-semibold tracking-tight">{t("decks.title")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t("decks.description")}</p>
         </div>
-        <Button type="button" onClick={() => setCreateOpen(true)}>
-          <Plus className="h-4 w-4" />
-          {t("decks.list.create")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <DeckAiWizard
+            key={`${aiInitialSourceType ?? "none"}:${aiInitialSourceId ?? "none"}:${aiInitialOpen ? "open" : "closed"}`}
+            sourceOptions={aiSourceOptions}
+            initialOpen={aiInitialOpen}
+            initialSourceType={aiInitialSourceType}
+            initialSourceId={aiInitialSourceId}
+            initialSourceMissing={aiInitialSourceMissing}
+            onCreated={handleAiDeckCreated}
+          />
+          <Button type="button" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4" />
+            {t("decks.list.create")}
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

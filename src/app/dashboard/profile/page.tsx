@@ -9,13 +9,33 @@ import {
   isResumeV1CapabilityEnabled,
 } from "@/lib/career/capabilities";
 import { isFreshNativeFullSurface } from "@/lib/career/freshSurfacePolicy";
+import {
+  CAREER_PROFILE_TAB_IDS,
+  type CareerProfileTabId,
+} from "@/components/career/application-profile/careerProfileTabs";
 
 export async function generateMetadata() {
   const { t } = await getServerI18n();
   return { title: t("nav.profile") };
 }
 
-async function Profile() {
+function firstParam(value: string | string[] | undefined): string | null {
+  const first = Array.isArray(value) ? value[0] : value;
+  return typeof first === "string" && first.trim() ? first.trim() : null;
+}
+
+async function Profile({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const query = await searchParams;
+  const tabParam = firstParam(query.tab);
+  const initialTab: CareerProfileTabId =
+    tabParam && (CAREER_PROFILE_TAB_IDS as readonly string[]).includes(tabParam)
+      ? (tabParam as CareerProfileTabId)
+      : "personal";
+  const focusMaterialId = firstParam(query.materialId);
   const runtime = await getCareerRuntimeSnapshot();
   const { t } = await getServerI18n();
   const resumeReadOnly = isLegacyResumeEditorReadOnly(
@@ -42,7 +62,11 @@ async function Profile() {
             <h1 className="text-xl font-semibold">{t("applicationProfile.title")}</h1>
             <p className="text-sm text-muted-foreground">{t("applicationProfile.subtitle")}</p>
           </div>
-          <ApplicationProfileWorkspace />
+          <ApplicationProfileWorkspace
+            key={`${initialTab}:${focusMaterialId ?? ""}`}
+            initialTab={initialTab}
+            focusMaterialId={focusMaterialId}
+          />
         </div>
       )}
       {hideLegacyProfile ? null : (

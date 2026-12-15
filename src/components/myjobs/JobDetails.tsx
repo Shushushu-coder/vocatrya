@@ -14,7 +14,7 @@ import { Badge } from "../ui/badge";
 import { Card } from "../ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Sparkles } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useTabQueryParam } from "@/hooks/useTabQueryParam";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import {
@@ -160,6 +160,8 @@ function JobDetails({
   const [notesCount, setNotesCount] = useState(0);
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const reflectionStepDeepLinkId = searchParams.get("reflectionStepId");
   const [activeTab, handleTabChange] = useTabQueryParam(
     jobDetailTabs,
     "description",
@@ -362,6 +364,7 @@ function JobDetails({
                   canMutate={canMutateTimeline && !isArchived}
                   companyName={job.Company?.label}
                   roleTitle={job.JobTitle?.label}
+                  initialReflectionStepId={reflectionStepDeepLinkId}
                 />
               </Card>
             </TabsContent>
