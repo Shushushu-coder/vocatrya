@@ -4258,6 +4258,12 @@
         "error.EMAIL_FOLDER_SELECTION_INVALID": "Select 1–10 valid provider folders.",
         "error.EMAIL_AUTO_REFRESH_INVALID": "Invalid automatic refresh setting."
       }
+    },
+    "decks": {
+      "name": "Deck Studio",
+      "description": "Structured editable presentations for projects, SOPs, and retrospectives.",
+      "available": "Available",
+      "cta": "Open decks"
     }
   },
   "careerProfileTabs": {
@@ -4924,6 +4930,149 @@
       "HTTP_429": "The site is limiting requests. Refresh this source later.",
       "PATROL_PROBE_FAILED": "Could not probe this page",
       "PATROL_RUN_FAILED": "Patrol execution failed"
+    }
+  },
+  "decks": {
+    "title": "Deck Studio",
+    "description": "Build structured project, SOP, and retrospective presentations, rehearse them fullscreen, and export editable PPTX or PDF files.",
+    "copySuffix": " (Copy)",
+    "categories": {
+      "PROJECT": "Project",
+      "SOP": "SOP",
+      "RETRO": "Retrospective"
+    },
+    "themes": {
+      "slate-navy": "Slate Navy",
+      "minimal-ink": "Minimal Ink",
+      "teal-ops": "Teal Ops",
+      "amber-retro": "Amber Retro"
+    },
+    "layouts": {
+      "star_overview": "STAR overview",
+      "stage_flow": "Stage flow",
+      "swimlane_sop": "Swimlane SOP",
+      "decision_tree": "Decision tree",
+      "retro_compare": "Before / after"
+    },
+    "canvas": {
+      "contextTitle": "Situation / Task",
+      "solutionTitle": "Action",
+      "resultsTitle": "Result",
+      "keyMilestoneLabel": "Key milestone",
+      "deliverableLabel": "Deliverable",
+      "deliverySummaryTitle": "Delivery summary",
+      "triggerLabel": "Trigger",
+      "beforeTitle": "Before: pain points",
+      "rootCauseTitle": "Root cause",
+      "afterTitle": "After: standard SOP"
+    },
+    "list": {
+      "create": "New deck",
+      "createDescription": "Choose the first slide layout. You can add, reorder, convert, and edit slides on the canvas afterwards.",
+      "created": "Deck created.",
+      "createErrorTitle": "Could not create deck",
+      "searchPlaceholder": "Search deck title or first slide",
+      "categoryFilter": "Category filter",
+      "allCategories": "All categories",
+      "active": "Active",
+      "archivedFilter": "Archived",
+      "empty": "No decks yet",
+      "emptyHint": "Create a structured deck for interviews, project reviews, or SOP walkthroughs.",
+      "untitledFirstSlide": "First slide has no title yet",
+      "slideCount": "{count} slides",
+      "open": "Open",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "duplicate": "Duplicate",
+      "duplicated": "Deck duplicated.",
+      "archive": "Archive",
+      "archived": "Deck archived.",
+      "restore": "Restore",
+      "restored": "Deck restored.",
+      "delete": "Delete",
+      "deleted": "Deck deleted.",
+      "deleteTitle": "Delete this deck?",
+      "deleteDescription": "This permanently deletes \"{title}\". Export it first if you still need a copy."
+    },
+    "form": {
+      "title": "Deck title",
+      "titlePlaceholder": "For example: Project interview deck",
+      "category": "Category",
+      "theme": "Theme",
+      "layout": "First layout",
+      "create": "Create",
+      "creating": "Creating…"
+    },
+    "editor": {
+      "slides": "Slides",
+      "newSlideLayout": "New slide layout",
+      "addSlide": "Add slide",
+      "layout": "Layout",
+      "duplicateSlide": "Duplicate",
+      "deleteSlide": "Delete",
+      "structure": "Structure",
+      "notes": "Notes",
+      "speakerNotes": "Speaker notes",
+      "defenseNotes": "Defense / Q&A notes",
+      "rehearsal": "Rehearse",
+      "exportPptx": "Export PPTX",
+      "exportPdf": "Export PDF",
+      "emptyField": "Click to edit",
+      "canvasHint": "Click any editable text on the canvas to revise it. Drag the left edge of a swimlane node to move it across lanes or columns.",
+      "saveSaving": "Saving…",
+      "saveSaved": "Saved",
+      "saveDirty": "Unsaved changes",
+      "saveError": "Save failed",
+      "saveErrorTitle": "Could not save deck",
+      "confirmDeleteSlide": "Delete the current slide? This cannot be undone.",
+      "confirmConvertLayout": "Changing layout keeps the title, takeaway, and notes, but resets layout-specific content. Continue?",
+      "reorderSlide": "Reorder slide",
+      "dragNode": "Drag node"
+    },
+    "structure": {
+      "addItem": "Add",
+      "removeItem": "Remove",
+      "reorderItem": "Drag to reorder",
+      "contextItems": "Situation / task points",
+      "solutionHighlights": "Action highlights",
+      "metricValue": "Metric value",
+      "metricLabel": "Metric label",
+      "metricNote": "Metric note",
+      "addMetric": "Add metric",
+      "stages": "Stages",
+      "stageTitle": "Stage title",
+      "stageSummary": "Stage summary",
+      "deliverable": "Deliverable",
+      "addStage": "Add stage",
+      "lanes": "Lanes",
+      "laneTitle": "Lane title",
+      "addLane": "Add lane",
+      "columns": "Columns",
+      "columnTitle": "Column title",
+      "addColumn": "Add column",
+      "nodes": "Nodes",
+      "nodeTitle": "Node title",
+      "nodeLane": "Node lane",
+      "nodeColumn": "Node column",
+      "nodeDetail": "Node detail",
+      "nodeConnections": "Connections",
+      "addNode": "Add node",
+      "decision": "Decision",
+      "condition": "Decision condition",
+      "branches": "Branches",
+      "branchLabel": "Branch",
+      "branchAction": "Branch action",
+      "branchSteps": "Steps",
+      "addStep": "Add step",
+      "addBranch": "Add branch"
+    },
+    "rehearsal": {
+      "progress": "Slide {current} / {total}",
+      "previous": "Previous slide",
+      "next": "Next slide",
+      "showNotes": "Show notes",
+      "hideNotes": "Hide notes",
+      "close": "Close rehearsal"
     }
   }
 }

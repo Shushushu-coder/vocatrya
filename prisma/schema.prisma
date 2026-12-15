@@ -112,6 +112,9 @@ model User {
   patrolSources            PatrolSource[]
   patrolDiscoveredPostings PatrolDiscoveredPosting[]
   patrolSeenFingerprints   PatrolSeenFingerprint[]
+
+  // DECK-STUDIO user-owned presentation decks (additive backrelation only).
+  presentationDecks       PresentationDeck[]
 }
 
 /// Instance-level A+B readiness marker. Runtime enablement reads this row
@@ -1395,6 +1398,29 @@ model JobSearchPreference {
   updatedAt DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+}
+
+/// DECK-STUDIO user-owned presentation deck. slidesJson is a Zod-validated
+/// serialized DeckSlide[] payload; sourceType/sourceId form an optional weak
+/// polymorphic source reference, so no physical foreign key is declared.
+model PresentationDeck {
+  id         String   @id @default(uuid())
+  userId     String
+  title      String
+  category   String
+  themeId    String
+  slidesJson String
+  sourceType String?
+  sourceId   String?
+  pinnedAt   DateTime?
+  archivedAt DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, category, archivedAt])
+  @@index([userId, pinnedAt])
 }
 
 /// Unified career-fact parent. Service-layer invariant: exactly one type-detail
