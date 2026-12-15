@@ -985,9 +985,9 @@ function createAppUpdateService({
     // argument rather than embedding it in the script text.
     return [
       "Set shell = CreateObject(\"Wscript.Shell\")",
-      "If WScript.Arguments.Count >= 1 Then",
+      "If WScript.Arguments.Count = 2 Then",
       "  scriptPath = WScript.Arguments.Item(0)",
-      "  shell.Run \"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \" & Chr(34) & scriptPath & Chr(34), 0, False",
+      "  shell.Run \"powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File \" & Chr(34) & scriptPath & Chr(34) & \" \" & WScript.Arguments.Item(1), 0, False",
       "End If",
       "",
     ].join("\r\n");
@@ -1000,6 +1000,8 @@ function createAppUpdateService({
       "# Vocatrya in-app update: wait for the app to exit, run the NSIS",
       "# silent install over the recorded install directory with visible",
       "# progress feedback, and relaunch cleanly.",
+      "param([Parameter(Mandatory)][guid]$attempt)",
+      "$signal = Join-Path $PSScriptRoot $attempt.ToString()",
       "$ErrorActionPreference = 'Continue'",
       `$installerPath = ${psQuote(installerPath)}`,
       `$resultPath = ${psQuote(resultPath)}`,
@@ -1018,66 +1020,92 @@ function createAppUpdateService({
       "",
       `Write-UpdateLog ("handoff started pid=${pid} target=" + $versionLabel + " installDir=" + $installDir)`,
       "",
-      "$uiEnabled = $false",
-      "$form = $null",
-      "$statusLabel = $null",
       "try {",
-      "  Add-Type -AssemblyName System.Windows.Forms",
-      "  Add-Type -AssemblyName System.Drawing",
+      "  Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop",
+      "  Add-Type -AssemblyName System.Drawing -ErrorAction Stop",
       "  [System.Windows.Forms.Application]::EnableVisualStyles()",
       "  $form = New-Object System.Windows.Forms.Form",
       "  $form.Text = 'Vocatrya 更新'",
-      "  $form.Size = New-Object System.Drawing.Size(420, 148)",
+      "  $form.ClientSize = New-Object System.Drawing.Size(420, 122)",
       "  $form.StartPosition = 'CenterScreen'",
       "  $form.FormBorderStyle = 'FixedDialog'",
       "  $form.ControlBox = $false",
+      "  $form.Add_FormClosing({ param($sender, $eventArgs)",
+      "    if ($eventArgs.CloseReason -eq 'UserClosing') { $eventArgs.Cancel = $true }",
+      "  })",
       "  $form.MaximizeBox = $false",
       "  $form.MinimizeBox = $false",
-      "  $form.TopMost = $false",
+      "  $form.TopMost = $true",
+      "  try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($execPath) } catch {}",
+      "  $logo = New-Object System.Windows.Forms.PictureBox",
+      "  $logo.Bounds = New-Object System.Drawing.Rectangle(20, 21, 36, 36)",
+      "  $logo.SizeMode = 'Zoom'",
+      "  $logo.Image = $form.Icon.ToBitmap()",
+      "  $form.Controls.Add($logo)",
       "  $statusLabel = New-Object System.Windows.Forms.Label",
-      "  $statusLabel.Location = New-Object System.Drawing.Point(20, 20)",
-      "  $statusLabel.Size = New-Object System.Drawing.Size(370, 40)",
+      "  $statusLabel.Bounds = New-Object System.Drawing.Rectangle(70, 18, 330, 24)",
+      "  $statusLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10)",
+      "  $statusLabel.AutoEllipsis = $true",
+      "  $hint = New-Object System.Windows.Forms.Label",
+      "  $hint.Bounds = New-Object System.Drawing.Rectangle(70, 45, 330, 24)",
+      "  $hint.Text = '更新完成后会自动重启应用，请稍候。'",
+      "  $form.Controls.Add($hint)",
       "  $statusLabel.Text = '正在等待旧版本 Vocatrya 退出…'",
       "  $progress = New-Object System.Windows.Forms.ProgressBar",
-      "  $progress.Location = New-Object System.Drawing.Point(20, 68)",
-      "  $progress.Size = New-Object System.Drawing.Size(370, 20)",
+      "  $progress.Bounds = New-Object System.Drawing.Rectangle(20, 83, 380, 18)",
       "  $progress.Style = 'Marquee'",
       "  $progress.MarqueeAnimationSpeed = 30",
       "  $form.Controls.Add($statusLabel)",
       "  $form.Controls.Add($progress)",
       "  $form.Show()",
+      "  # WScript hides the console via SW_HIDE, which can also consume the first ShowWindow.",
+      "  # WinForms Visible alone can still be true when Windows hid the native window.",
+      "  $hostProcess = [Diagnostics.Process]::GetCurrentProcess()",
+      "  if ($hostProcess.MainWindowHandle -eq [IntPtr]::Zero) {",
+      "    $form.Hide()",
+      "    $form.Show()",
+      "  }",
       "  $form.Activate()",
+      "  $form.Refresh()",
       "  [System.Windows.Forms.Application]::DoEvents()",
-      "  $uiEnabled = $true",
+      "  $hostProcess.Refresh()",
+      "  if ($hostProcess.MainWindowHandle -ne $form.Handle) { throw 'Update window is hidden' }",
       "} catch {",
-      "  $uiEnabled = $false",
+      "  Write-UpdateLog ('update window failed: ' + $_.Exception.Message)",
+      "  [IO.File]::WriteAllText($signal + '.failed', '')",
+      "  exit 1",
       "}",
       "",
       "function Set-UpdateUiStatus([string]$text) {",
-      "  if ($uiEnabled -and $statusLabel -and $form -and -not $form.IsDisposed) {",
-      "    try {",
-      "      $statusLabel.Text = $text",
-      "      [System.Windows.Forms.Application]::DoEvents()",
-      "    } catch {}",
-      "  }",
+      "  $statusLabel.Text = $text",
+      "  $form.Refresh()",
       "}",
       "",
       "function Pump-UpdateUi([int]$ms) {",
       "  $until = (Get-Date).AddMilliseconds($ms)",
       "  while ((Get-Date) -lt $until) {",
-      "    if ($uiEnabled -and $form -and -not $form.IsDisposed) {",
-      "      try { [System.Windows.Forms.Application]::DoEvents() } catch {}",
-      "    }",
+      "    [System.Windows.Forms.Application]::DoEvents()",
       "    Start-Sleep -Milliseconds 100",
       "  }",
       "}",
       "",
       "function Close-UpdateUi {",
-      "  if ($uiEnabled -and $form -and -not $form.IsDisposed) {",
-      "    try { $form.Close(); $form.Dispose() } catch {}",
-      "  }",
+      "  $form.Dispose()",
       "}",
       "",
+      "# Only the originating Electron instance can acknowledge this attempt.",
+      "[IO.File]::WriteAllText($signal + '.ready', '')",
+      "$ackDeadline = (Get-Date).AddSeconds(30)",
+      "while (-not [IO.File]::Exists($signal + '.go')) {",
+      "  if ((Get-Date) -ge $ackDeadline) {",
+      "    Write-UpdateLog 'update window acknowledgement timed out'",
+      "    [IO.File]::Delete($signal + '.ready')",
+      "    Close-UpdateUi",
+      "    exit 1",
+      "  }",
+      "  Pump-UpdateUi 100",
+      "}",
+      "[IO.File]::Delete($signal + '.go')",
       "# Wait for the main Electron process to exit while keeping the progress window responsive.",
       "$mainDeadline = (Get-Date).AddSeconds(90)",
       "while ((Get-Date) -lt $mainDeadline) {",
@@ -1155,17 +1183,26 @@ function createAppUpdateService({
       "Set-Content -LiteralPath $resultPath -Value $code -Encoding ascii",
       "if ($code -eq 0) {",
       "  Set-UpdateUiStatus ('安装完成，正在启动 ' + $versionLabel + '…')",
-      "  Pump-UpdateUi 300",
-      "  Close-UpdateUi",
-      "  if (Test-Path -LiteralPath $execPath) { Start-Process -FilePath $execPath }",
+      "  $hint.Text = '应用窗口出现后，此窗口将自动关闭。'",
+      "  try {",
+      "    $appProcess = Start-Process -FilePath $execPath -PassThru -ErrorAction Stop",
+      "    $deadline = (Get-Date).AddSeconds(90)",
+      "    while ($true) {",
+      "      $appProcess.Refresh()",
+      "      if ($appProcess.HasExited) { throw 'App exited before showing a window' }",
+      "      if ($appProcess.MainWindowHandle -ne [IntPtr]::Zero) { break }",
+      "      if ((Get-Date) -ge $deadline) { throw 'App window timed out' }",
+      "      Pump-UpdateUi 150",
+      "    }",
+      "    Write-UpdateLog 'relaunched application window visible'",
+      "  } catch {",
+      "    Write-UpdateLog ('relaunch not confirmed: ' + $_.Exception.Message)",
+      "    [void][System.Windows.Forms.MessageBox]::Show($form, '安装已完成，但未检测到应用窗口。请检查任务栏或系统托盘，必要时手动打开 Vocatrya。', 'Vocatrya 更新', 'OK', 'Warning')",
+      "  } finally { Close-UpdateUi }",
       "} else {",
+      "  $msg = $versionLabel + ' 安装未完成（退出码 ' + $code + '）。' + [Environment]::NewLine + '将尝试重新打开当前版本，你也可以前往下载页手动安装。'",
+      "  [void][System.Windows.Forms.MessageBox]::Show($form, $msg, 'Vocatrya 更新失败', 'OK', 'Warning')",
       "  Close-UpdateUi",
-      "  if ($uiEnabled) {",
-      "    try {",
-      "      $msg = $versionLabel + ' 安装未完成（退出码 ' + $code + '）。' + [Environment]::NewLine + '将重新打开当前版本，你也可以前往下载页手动安装。'",
-      "      [void][System.Windows.Forms.MessageBox]::Show($msg, 'Vocatrya 更新失败', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)",
-      "    } catch {}",
-      "  }",
       "  if (Test-Path -LiteralPath $execPath) { Start-Process -FilePath $execPath }",
       "}",
       "",
@@ -1175,6 +1212,25 @@ function createAppUpdateService({
     return "\uFEFF" + lines.join("\r\n");
   }
 
+  async function waitForUpdateWindow(child, signal) {
+    let launchError;
+    child.once("error", (error) => { launchError = error; });
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      if (launchError) throw launchError;
+      if (fsImpl.existsSync(signal + ".failed")) {
+        await fsImpl.promises.rm(signal + ".failed", { force: true });
+        throw new Error("Update window initialization failed");
+      }
+      if (fsImpl.existsSync(signal + ".ready")) {
+        await fsImpl.promises.rename(signal + ".ready", signal + ".go");
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("Update window did not respond");
+  }
+
   async function install() {
     if (!isSupported()) {
       throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged Windows install");
@@ -1182,7 +1238,21 @@ function createAppUpdateService({
     if (!operation || operation.phase !== "ready" || typeof operation.filePath !== "string") {
       throw updateError("UPDATE_NOT_READY", "No verified installer is staged");
     }
-    const { filePath, expectedHex, version, tag } = operation;
+    const staged = operation;
+    setOperation({ ...staged, phase: "installing" });
+    try {
+      await launchUpdate(staged);
+    } catch (error) {
+      if (operation.phase === "installing") setOperation(staged);
+      logUpdate("error", `install handoff failed: ${error.message}`);
+      throw error;
+    }
+    lastInstallState = null;
+    if (typeof requestQuit === "function") requestQuit();
+    return { ok: true };
+  }
+
+  async function launchUpdate({ filePath, expectedHex, version, tag }) {
     // Re-hash right before launch: the staged file is the only thing the
     // installer may ever run, and tampering after the first verify must
     // still fail closed.
@@ -1208,17 +1278,15 @@ function createAppUpdateService({
       "utf8",
     );
     await fsImpl.promises.writeFile(launcherPath, buildInstallLauncherScript(), "utf8");
+    const attempt = crypto.randomUUID();
     const child = spawnImpl(
       "wscript.exe",
-      [launcherPath, scriptPath],
+      [launcherPath, scriptPath, attempt],
       { detached: true, stdio: "ignore", windowsHide: true },
     );
     if (child && typeof child.unref === "function") child.unref();
-    lastInstallState = null;
-    logUpdate("info", `spawned install handoff for version=${version || tag || "unknown"}`);
-    setOperation({ ...operation, phase: "installing" });
-    if (typeof requestQuit === "function") requestQuit();
-    return { ok: true };
+    await waitForUpdateWindow(child, path.join(cacheDir, attempt));
+    logUpdate("info", `install window ready for version=${version || tag || "unknown"}`);
   }
 
   function readInstallResult() {

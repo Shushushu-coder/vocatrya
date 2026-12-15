@@ -755,17 +755,23 @@ describe("install handoff", () => {
       const base = `http://127.0.0.1:${rig.server.address().port}`;
       standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
     });
-    const spawnImpl = vi.fn(() => ({ unref: vi.fn() }));
+    const spawnImpl = vi.fn(() => new EventEmitter());
     const requestQuit = vi.fn();
     const service = makeService(root, { apiBaseUrl: rig.base, spawnImpl, requestQuit });
     await service.startDownload();
-    const result = await service.install();
-    expect(result.ok).toBe(true);
+    const pending = service.install();
+    await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalledOnce());
+    expect(requestQuit).not.toHaveBeenCalled();
+    await expect(service.install()).rejects.toMatchObject({ code: "UPDATE_NOT_READY" });
 
     expect(spawnImpl).toHaveBeenCalledOnce();
     const [exe, args, options] = spawnImpl.mock.calls[0];
     expect(exe).toBe("wscript.exe");
-    const [launcherPath, scriptPath] = args;
+    const [launcherPath, scriptPath, attempt] = args;
+    const signal = path.join(root, "updates", attempt);
+    fs.writeFileSync(signal + ".ready", "");
+    expect(await pending).toEqual({ ok: true });
+    expect(fs.existsSync(signal + ".go")).toBe(true);
     expect(options.detached).toBe(true);
     const launcher = fs.readFileSync(launcherPath, "utf8");
     expect(launcher).toContain("Wscript.Shell");
@@ -779,9 +785,40 @@ describe("install handoff", () => {
     expect(script).toContain("Win32_Process");
     expect(script).toContain("GetPathRoot");
     expect(script).toContain("System.Windows.Forms");
+    expect(script).toContain("$form.TopMost = $true");
+    expect(script).toMatch(/\$form\.Hide\(\)[\s\S]*\$form\.Show\(\)/);
+    expect(script).toMatch(/\$hostProcess\.MainWindowHandle -ne \$form\.Handle[\s\S]*\$signal \+ '\.ready'/);
+    expect(script).toContain("$appProcess.MainWindowHandle");
+    expect(script).toContain("finally { Close-UpdateUi }");
     expect(script).toContain("MessageBox");
     expect(requestQuit).toHaveBeenCalledOnce();
     expect(service.getState().operation.phase).toBe("installing");
+    await rig.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("keeps the app open and allows retry after window or launcher failure", async () => {
+    const root = makeRoot();
+    const rig = await startServer((req, res) => {
+      const base = `http://127.0.0.1:${rig.server.address().port}`;
+      standardHandler({ base, payload: releasePayload({ base }), sumsBody: validSums() })(req, res);
+    });
+    const requestQuit = vi.fn();
+    const spawnImpl = vi.fn((exe, [, , attempt]) => {
+      const child = new EventEmitter();
+      if (spawnImpl.mock.calls.length === 1) {
+        fs.writeFileSync(path.join(root, "updates", attempt + ".failed"), "");
+      } else {
+        queueMicrotask(() => child.emit("error", new Error("launcher unavailable")));
+      }
+      return child;
+    });
+    const service = makeService(root, { apiBaseUrl: rig.base, spawnImpl, requestQuit });
+    await service.startDownload();
+    await expect(service.install()).rejects.toThrow("initialization failed");
+    await expect(service.install()).rejects.toThrow("launcher unavailable");
+    expect(requestQuit).not.toHaveBeenCalled();
+    expect(service.getState().operation.phase).toBe("ready");
     await rig.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
