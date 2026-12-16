@@ -203,7 +203,9 @@
       "AI_EXECUTION_TIMEOUT": "AI 解析超时，简历较长或模型响应较慢。请重试，或在 AI 设置中切换响应更快的模型。",
       "STRUCTURED_OUTPUT_TRUNCATED": "AI 输出达到长度上限被截断。请切换输出上限更大的模型，或精简内容后重试。",
       "AI_OUTPUT_INVALID": "AI 未返回有效的结构化简历格式。请重试，或在 AI 设置中切换更强的模型。",
-      "IMPORT_VALIDATION_FAILED": "AI 解析结果未通过防编造与原文完整性校验。建议点击重试，或将 Word 文件导出为 PDF 后再导入。",
+      "IMPORT_VALIDATION_FAILED": "AI 解析结果未通过防编造与原文完整性校验。请重试；若仍失败，请检查文件文本是否清晰可复制。",
+      "IMPORT_VALIDATION_FAILED_DOCX": "AI 解析结果未通过防编造与原文完整性校验。请重试；若仍失败，可将 Word 文件导出为 PDF 后再导入。",
+      "IMPORT_VALIDATION_FAILED_PDF": "AI 解析结果未通过防编造与原文完整性校验。请重试；若仍失败，请检查 PDF 文本是否清晰可复制且顺序正确。",
       "QUOTA_EXCEEDED": "当前 AI 额度已用完。请检查套餐额度或切换自有 API 连接后重试。",
       "NOT_ENTITLED": "当前套餐未包含该 AI 模型。请在 AI 设置中切换可用模型后重试。",
       "AI_PARSE_FAILED": "未能安全解析简历，请重试。"

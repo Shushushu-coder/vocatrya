@@ -203,7 +203,9 @@
       "AI_EXECUTION_TIMEOUT": "AI parsing timed out because the resume is long or the model responded slowly. Retry or switch to a faster model in AI settings.",
       "STRUCTURED_OUTPUT_TRUNCATED": "The AI output was truncated by its length limit. Switch to a model with a larger output limit or shorten the file and retry.",
       "AI_OUTPUT_INVALID": "The AI did not return a valid structured resume. Retry or switch to a stronger model in AI settings.",
-      "IMPORT_VALIDATION_FAILED": "The AI output did not pass anti-fabrication and source coverage checks. Retry, or export the Word file as PDF and try again.",
+      "IMPORT_VALIDATION_FAILED": "The AI output did not pass anti-fabrication and source coverage checks. Retry; if it still fails, check whether the document text is clear and selectable.",
+      "IMPORT_VALIDATION_FAILED_DOCX": "The AI output did not pass anti-fabrication and source coverage checks. Retry; if it still fails, export the Word file as a PDF and try again.",
+      "IMPORT_VALIDATION_FAILED_PDF": "The AI output did not pass anti-fabrication and source coverage checks. Retry; if it still fails, check whether the PDF text is clear, selectable, and in the right order.",
       "QUOTA_EXCEEDED": "Your AI quota has been exhausted. Check your plan quota or switch to a BYOK connection and retry.",
       "NOT_ENTITLED": "Your current plan does not include this AI model. Switch to an eligible model in AI settings and retry.",
       "AI_PARSE_FAILED": "Could not parse the resume safely. Try again."

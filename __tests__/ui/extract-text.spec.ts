@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import JSZip from "jszip";
 import {
   sniffFileType,
   extractText,
@@ -69,6 +70,36 @@ function makeDocxBufWithEntries(n: number, uncompressedSizeEach = 0): Buffer {
   buf.writeUInt32LE(cdSize, eocdOffset + 12);
   buf.writeUInt32LE(cdOffset, eocdOffset + 16); // CD starts at offset 4
   return buf;
+}
+
+function makeDocxBufWithDocumentXml(documentXml: string): Buffer {
+  const xml = Buffer.from(documentXml, "utf8");
+  const name = Buffer.from("word/document.xml", "utf8");
+  const lfh = Buffer.alloc(30 + name.length);
+  lfh.writeUInt32LE(0x04034b50, 0);
+  lfh.writeUInt16LE(0, 8); // stored
+  lfh.writeUInt32LE(xml.length, 18);
+  lfh.writeUInt32LE(xml.length, 22);
+  lfh.writeUInt16LE(name.length, 26);
+  name.copy(lfh, 30);
+
+  const cdOffset = lfh.length + xml.length;
+  const cd = Buffer.alloc(46 + name.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(0, 10); // stored
+  cd.writeUInt32LE(xml.length, 20);
+  cd.writeUInt32LE(xml.length, 24);
+  cd.writeUInt16LE(name.length, 28);
+  cd.writeUInt32LE(0, 42); // local header offset
+  name.copy(cd, 46);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  return Buffer.concat([lfh, xml, cd, eocd]);
 }
 
 function makePdfBuf(): Buffer {
@@ -302,37 +333,9 @@ describe("extractText — DOCX", () => {
   });
 
   it("recovers missing Word floating textbox paragraphs from word/document.xml", async () => {
-    const xml = Buffer.from(
+    const zipBuf = makeDocxBufWithDocumentXml(
       '<w:document><w:body><w:p><w:r><w:t>主体内容</w:t></w:r></w:p><w:txbxContent><w:p><w:r><w:t>浮动文本框头部：林夏</w:t></w:r></w:p><w:p><w:r><w:t>主体内容</w:t></w:r></w:p></w:txbxContent></w:body></w:document>',
-      "utf8",
     );
-    const name = Buffer.from("word/document.xml", "utf8");
-    const lfh = Buffer.alloc(30 + name.length);
-    lfh.writeUInt32LE(0x04034b50, 0);
-    lfh.writeUInt16LE(0, 8); // stored
-    lfh.writeUInt32LE(xml.length, 18);
-    lfh.writeUInt32LE(xml.length, 22);
-    lfh.writeUInt16LE(name.length, 26);
-    name.copy(lfh, 30);
-
-    const cdOffset = lfh.length + xml.length;
-    const cd = Buffer.alloc(46 + name.length);
-    cd.writeUInt32LE(0x02014b50, 0);
-    cd.writeUInt16LE(0, 10); // stored
-    cd.writeUInt32LE(xml.length, 20);
-    cd.writeUInt32LE(xml.length, 24);
-    cd.writeUInt16LE(name.length, 28);
-    cd.writeUInt32LE(0, 42); // local header offset
-    name.copy(cd, 46);
-
-    const eocd = Buffer.alloc(22);
-    eocd.writeUInt32LE(0x06054b50, 0);
-    eocd.writeUInt16LE(1, 8);
-    eocd.writeUInt16LE(1, 10);
-    eocd.writeUInt32LE(cd.length, 12);
-    eocd.writeUInt32LE(cdOffset, 16);
-
-    const zipBuf = Buffer.concat([lfh, xml, cd, eocd]);
     mockMammothConvertToHtml.mockResolvedValue({
       value: "<p>主体内容</p>",
       messages: [],
@@ -345,6 +348,148 @@ describe("extractText — DOCX", () => {
       expect(result.data.text).toContain("浮动文本框头部：林夏");
       // Duplicate paragraph already extracted by mammoth is not appended twice
       expect(result.data.text.match(/主体内容/g)).toHaveLength(1);
+    }
+  });
+
+  const txbx = (text: string) =>
+    `<w:txbxContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:txbxContent>`;
+  const positionedAlternateTextbox = ({
+    text,
+    x,
+    y,
+    horizontalReference = "margin",
+    verticalReference = "margin",
+    useAlign = false,
+  }: {
+    text: string;
+    x: number;
+    y: number;
+    horizontalReference?: string;
+    verticalReference?: string;
+    useAlign?: boolean;
+  }) => {
+    const horizontal = useAlign ? "<wp:align>left</wp:align>" : `<wp:posOffset>${x}</wp:posOffset>`;
+    const vertical = useAlign ? "<wp:align>top</wp:align>" : `<wp:posOffset>${y}</wp:posOffset>`;
+    return `<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>` +
+      `<wp:positionH relativeFrom="${horizontalReference}">${horizontal}</wp:positionH>` +
+      `<wp:positionV relativeFrom="${verticalReference}">${vertical}</wp:positionV>` +
+      `<wps:txbx>${txbx(text)}</wps:txbx>` +
+      `</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox>${txbx(text)}</v:textbox></w:pict></mc:Fallback></mc:AlternateContent>`;
+  };
+  const extractTextFromDocumentXml = async (bodyXml: string, mainHtml = "<p>主体内容</p>") => {
+    mockMammothConvertToHtml.mockResolvedValue({ value: mainHtml, messages: [] });
+    const result = await extractText(makeDocxBufWithDocumentXml(
+      `<w:document><w:body><w:p><w:r><w:t>主体内容</w:t></w:r></w:p>${bodyXml}</w:body></w:document>`,
+    ));
+    expect(result.success).toBe(true);
+    if (!result.success) throw new Error("expected extraction to succeed");
+    return result.data.text;
+  };
+  const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
+
+  it("deduplicates paired mc:AlternateContent Choice/Fallback copies of the same textbox", async () => {
+    const text = await extractTextFromDocumentXml(positionedAlternateTextbox({
+      text: "姓名：林夏", x: 100, y: 100,
+    }));
+    expect(occurrences(text, "姓名：林夏")).toBe(1);
+  });
+
+  it("orders comparable basic-info floating textboxes top-to-bottom then left-to-right", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "电话：10000000000", x: 500, y: 200 }),
+      positionedAlternateTextbox({ text: "林夏", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("林夏")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("林夏")).toBeLessThan(text.indexOf("电话：10000000000"));
+  });
+
+  it("recovers and sorts textboxes from a compressed DOCX document.xml entry", async () => {
+    const zip = new JSZip();
+    zip.file("word/document.xml", `<w:document><w:body><w:p><w:r><w:t>主体内容</w:t></w:r></w:p>${[
+      positionedAlternateTextbox({ text: "电话：10000000000", x: 500, y: 200 }),
+      positionedAlternateTextbox({ text: "林夏", x: 100, y: 100 }),
+    ].join("")}</w:body></w:document>`);
+    mockMammothConvertToHtml.mockResolvedValue({ value: "<p>主体内容</p>", messages: [] });
+    const result = await extractText(await zip.generateAsync({ type: "nodebuffer" }));
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.text.indexOf("林夏")).toBeLessThan(result.data.text.indexOf("电话：10000000000"));
+    }
+  });
+
+  it("keeps XML order when any floating textbox uses align positioning", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "电话：10000000000", x: 500, y: 200, useAlign: true }),
+      positionedAlternateTextbox({ text: "林夏", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("电话：10000000000")).toBeLessThan(text.indexOf("林夏"));
+  });
+
+  it("keeps XML order when anchor reference systems are not comparable", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "电话：10000000000", x: 500, y: 200, verticalReference: "page" }),
+      positionedAlternateTextbox({ text: "林夏", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("电话：10000000000")).toBeLessThan(text.indexOf("林夏"));
+  });
+
+  it("keeps XML order when any floating textbox has no usable position", async () => {
+    const text = await extractTextFromDocumentXml([
+      txbx("电话：10000000000"),
+      positionedAlternateTextbox({ text: "林夏", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("电话：10000000000")).toBeLessThan(text.indexOf("林夏"));
+  });
+
+  it("keeps XML order when dated module entries merely look numeric", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "2018-2022", x: 500, y: 200 }),
+      positionedAlternateTextbox({ text: "示例大学", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("2018-2022")).toBeLessThan(text.indexOf("示例大学"));
+  });
+
+  it("keeps XML order when contact and skill/module textboxes are mixed", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "电话：10000000000", x: 500, y: 200 }),
+      positionedAlternateTextbox({ text: "TypeScript", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("电话：10000000000")).toBeLessThan(text.indexOf("TypeScript"));
+  });
+
+  it("keeps XML order when the textbox group crosses module content", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "电话：10000000000", x: 500, y: 200 }),
+      positionedAlternateTextbox({ text: "教育经历", x: 100, y: 100 }),
+    ].join(""));
+    expect(text.indexOf("电话：10000000000")).toBeLessThan(text.indexOf("教育经历"));
+  });
+
+  it("preserves legitimate repeated textbox content at distinct positions", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "重复标签", x: 100, y: 100 }),
+      positionedAlternateTextbox({ text: "重复标签", x: 100, y: 300 }),
+    ].join(""));
+    expect(occurrences(text, "重复标签")).toBe(2);
+  });
+
+  it("recovers the missing occurrence when mammoth extracted only one legitimate duplicate", async () => {
+    const text = await extractTextFromDocumentXml([
+      positionedAlternateTextbox({ text: "重复标签", x: 100, y: 100 }),
+      positionedAlternateTextbox({ text: "重复标签", x: 100, y: 300 }),
+    ].join(""), "<p>重复标签</p>");
+    expect(occurrences(text, "重复标签")).toBe(2);
+  });
+
+  it("does not strip a standalone phone line as if it were a PDF page number", async () => {
+    mockGetDocumentProxy.mockResolvedValue({ numPages: 1 });
+    mockPdfExtractText.mockResolvedValue({ text: ["10000000000\n- 1 -\n第 2 页\nPlain text"] });
+    const result = await extractText(makePdfBuf());
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.text).toContain("10000000000");
+      expect(result.data.text).not.toContain("- 1 -");
+      expect(result.data.text).not.toContain("第 2 页");
     }
   });
 
