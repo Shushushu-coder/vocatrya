@@ -336,6 +336,23 @@ export type AgentQuestionsWriteResult =
       status: "ok" | "failed";
       saved: boolean;
       questionId?: string;
+      /** Question stem the write targeted — user-facing positioning, so the
+       * receipt and card never have to lean on the bare UUID. */
+      question?: string;
+      /** Field names that actually changed on the record. */
+      changedFields?: string[];
+      /** True when every supplied field already matched — nothing was written. */
+      noChanges?: boolean;
+      fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
+      /** Fields whose stored value drifted from the proposal-frozen original
+       * during the approval wait — the write was refused, not applied. */
+      conflictFields?: string[];
+      /** Conflicted fields whose freeze-time original-value evidence itself
+       * was unavailable; the write failed closed rather than re-basing. */
+      evidenceMissingFields?: string[];
+      /** Current stored truth for conflicted fields, so the model can align
+       * and re-propose without guessing. */
+      latestSnapshot?: Record<string, { value: unknown }>;
       newTags?: string[];
       detail?: string;
       validationError?: string;

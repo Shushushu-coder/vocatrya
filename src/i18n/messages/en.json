@@ -2557,6 +2557,12 @@
     "questionNoAnswer": "no reference answer",
     "questionsWriteFailed": "Could not save interview questions — {error}",
     "questionUpdated": "Updated this interview question.",
+    "questionNoChanges": "This interview question already matches the approved content; no storage change was needed.",
+    "questionUpdateConflict": "This question changed after approval; nothing was written.",
+    "questionEvidenceMissing": "The original values captured for approval are missing, so overwrite safety cannot be verified; nothing was written.",
+    "questionCurrentValues": "Current values: {values}",
+    "conflictKeys": "Conflict keys: {keys}",
+    "evidenceMissingKeys": "Evidence-missing keys: {keys}",
     "questionUpdateFailed": "Could not update this interview question — {error}",
     "questionsCreateSummary": "Created {created}, skipped {duplicate} duplicates, failed {failed}.",
     "questionItemCreated": "Created",
@@ -2591,6 +2597,7 @@
     "addedJob": "Added {title}.",
     "addedJobAt": "Added {title} at {company}.",
     "openTheJob": "Open the job",
+    "openTheQuestion": "Open the question",
     "newEntities": "New: {list}",
     "fallbackJob": "job",
     "couldntRead": "Couldn't read {title} — {reason}",
@@ -3067,7 +3074,10 @@
     },
     "vocaName": "Voca",
     "emptyVocaTagline": "One assistant for preparation, action, and reflection.",
-    "writeDiffUserConfirmed": "Overwrites a value you previously confirmed"
+    "writeDiffUserConfirmed": "Overwrites a value you previously confirmed",
+    "writeDiffShowMore": "Show all",
+    "writeDiffShowLess": "Show less",
+    "questionDuplicateBadge": "Already exists"
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",

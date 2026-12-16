@@ -1,12 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { isNotionAgentToolName } from "@/lib/extensions/notion/constants";
 import type { AgentOperationProposalDTO } from "@/lib/agent/operationProposalContract";
+import { AgentWriteFieldDiffList } from "@/components/agent/AgentWriteFieldDiffs";
+import {
+  dispatchQuestionsChanged,
+  readQuestionsChangedOutcome,
+} from "@/lib/questions/questionsChangedEvent";
+import { toPlainText } from "@/lib/tasks/description";
 import {
   decideOperationProposalAction,
   getOperationProposalAction,
@@ -85,35 +92,7 @@ function DerivedEvidenceLines({ evidence }: { evidence?: Record<string, string> 
 }
 
 function ProposalFieldDiffLines({ diffs }: { diffs?: AgentOperationProposalDTO["fieldDiffs"] }) {
-  const { t } = useI18n();
-  if (!diffs?.length) return null;
-  const valueText = (value: unknown) => {
-    if (value === null || value === undefined || value === "") return t("agent.writeDiffEmpty");
-    const raw = typeof value === "string" ? value : JSON.stringify(value);
-    return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw;
-  };
-  return (
-    <div className="mt-2 rounded-sm border bg-background/60 p-2" data-testid="agent-write-field-diffs">
-      <p className="text-xs font-medium text-muted-foreground">{t("agent.writeDiffTitle")}</p>
-      <div className="mt-1 space-y-1">
-        {diffs.map((row) => (
-          <div key={row.field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
-            <span className="break-words font-medium">{row.field}</span>
-            <span className="min-w-0 break-words">
-              {row.wasUserConfirmed ? (
-                <Badge variant="destructive" className="mr-1 align-middle text-[10px]" data-testid="agent-user-confirmed-conflict">
-                  {t("agent.writeDiffUserConfirmed")}
-                </Badge>
-              ) : null}
-              <span className="text-red-600 line-through dark:text-red-400">{valueText(row.before)}</span>
-              <span className="mx-1 text-muted-foreground">→</span>
-              <span className="text-emerald-700 dark:text-emerald-400">{row.cleared ? t("agent.writeDiffCleared") : valueText(row.after)}</span>
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+  return <AgentWriteFieldDiffList diffs={diffs ?? []} />;
 }
 
 type ActionRes = {
@@ -127,6 +106,25 @@ function asDto(value: unknown): AgentOperationProposalDTO | null {
   return value && typeof value === "object" && "id" in value
     ? (value as AgentOperationProposalDTO)
     : null;
+}
+
+function outcomeSnapshotText(snapshot: unknown, emptyLabel: string): string | null {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return null;
+  const entries = Object.entries(snapshot as Record<string, unknown>).flatMap(([field, row]) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return [];
+    const value = (row as Record<string, unknown>).value;
+    let text = Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string").join(", ")
+      : typeof value === "string"
+        ? value
+        : value == null
+          ? ""
+          : JSON.stringify(value);
+    if (/<[a-z][\s\S]*>/i.test(text)) text = toPlainText(text) || text;
+    if (text.length > 240) text = `${text.slice(0, 237)}...`;
+    return [`${field}: ${text || emptyLabel}`];
+  });
+  return entries.length > 0 ? entries.join(" | ") : null;
 }
 
 /**
@@ -192,6 +190,30 @@ export function AgentProposalStatus({
     };
   }, [load, refreshEpoch]);
 
+  // A durable question write settles in the harness, outside the streaming
+  // tool-result path. Once this card observes an authoritative terminal
+  // outcome, feed the existing same-window questions-changed signal. This is
+  // deliberately not S2's cross-context notification backbone: it only covers
+  // the window that is already rendering the proposal card.
+  const questionsEventKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!dto || dto.toolName !== "questions_write") return;
+    // Partial batch creates settle the proposal as failed even though their
+    // created rows are real persisted writes. Conversely an uncertain outcome
+    // must never publish: the harness has not proved whether those rows exist.
+    if (dto.derived !== "succeeded" && dto.derived !== "failed") return;
+    const detail = readQuestionsChangedOutcome(dto.outcome);
+    if (!detail) return;
+    const key = [
+      dto.id,
+      detail.updatedQuestionIds.join(","),
+      detail.createdQuestionIds.join(","),
+    ].join(":");
+    if (questionsEventKeyRef.current === key) return;
+    questionsEventKeyRef.current = key;
+    dispatchQuestionsChanged(detail);
+  }, [dto]);
+
   if (failed) {
     return <p className="mt-1 text-xs text-destructive">{t("loadFailed")}</p>;
   }
@@ -248,17 +270,85 @@ export function AgentProposalStatus({
           : null;
   const outcomeReceiptLine =
     dto.derived === "succeeded" && outcomeObj
-      ? [
-          typeof outcomeObj.company === "string" ? outcomeObj.company : null,
-          typeof outcomeObj.title === "string"
-            ? outcomeObj.title
-            : typeof outcomeObj.jobTitle === "string"
-              ? outcomeObj.jobTitle
-              : null,
-          typeof outcomeObj.verdict === "string" ? outcomeObj.verdict : null,
-        ]
-          .filter(Boolean)
-          .join(" · ") || null
+      ? dto.toolName === "questions_write"
+        ? outcomeObj.action === "create"
+          ? gt("agent.questionsCreateSummary", {
+              created: typeof outcomeObj.createdCount === "number" ? outcomeObj.createdCount : 0,
+              duplicate: typeof outcomeObj.duplicateCount === "number" ? outcomeObj.duplicateCount : 0,
+              failed: typeof outcomeObj.failedCount === "number" ? outcomeObj.failedCount : 0,
+            })
+          : outcomeObj.noChanges === true
+            ? [
+                typeof outcomeObj.question === "string" ? outcomeObj.question : null,
+                gt("agent.questionNoChanges"),
+              ].filter(Boolean).join(" · ")
+            : [
+                typeof outcomeObj.question === "string" ? outcomeObj.question : null,
+                Array.isArray(outcomeObj.changedFields) && outcomeObj.changedFields.length > 0
+                  ? gt("agent.changedFields", {
+                      fields: outcomeObj.changedFields.filter((field): field is string => typeof field === "string").join(", "),
+                    })
+                  : null,
+              ].filter(Boolean).join(" · ") || null
+        : [
+            typeof outcomeObj.company === "string" ? outcomeObj.company : null,
+            typeof outcomeObj.title === "string"
+              ? outcomeObj.title
+              : typeof outcomeObj.jobTitle === "string"
+                ? outcomeObj.jobTitle
+                : null,
+            typeof outcomeObj.verdict === "string" ? outcomeObj.verdict : null,
+          ]
+            .filter(Boolean)
+            .join(" · ") || null
+      : null;
+  const outcomeConflictFields =
+    dto.toolName === "questions_write" && outcomeObj?.action === "update" && Array.isArray(outcomeObj.conflictFields)
+      ? outcomeObj.conflictFields.filter((field): field is string => typeof field === "string")
+      : [];
+  const outcomeEvidenceMissingFields =
+    dto.toolName === "questions_write" && outcomeObj?.action === "update" && Array.isArray(outcomeObj.evidenceMissingFields)
+      ? outcomeObj.evidenceMissingFields.filter((field): field is string => typeof field === "string")
+      : [];
+  const outcomeDriftConflictFields = outcomeConflictFields.filter(
+    (field) => !outcomeEvidenceMissingFields.includes(field),
+  );
+  const outcomeCurrentValues =
+    dto.toolName === "questions_write" && outcomeObj?.action === "update"
+      ? outcomeSnapshotText(outcomeObj.latestSnapshot, gt("agent.writeDiffEmpty"))
+      : null;
+  const outcomeQuestionItems =
+    dto.toolName === "questions_write" && outcomeObj?.action === "create" && Array.isArray(outcomeObj.items)
+      ? outcomeObj.items.flatMap((value) => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+          const item = value as Record<string, unknown>;
+          return typeof item.index === "number" && typeof item.question === "string" &&
+            (item.status === "created" || item.status === "duplicate" || item.status === "failed")
+            ? [{
+                index: item.index,
+                question: item.question,
+                status: item.status,
+                questionId: typeof item.questionId === "string" ? item.questionId : undefined,
+                existingQuestionId: typeof item.existingQuestionId === "string" ? item.existingQuestionId : undefined,
+                detail: typeof item.detail === "string" ? item.detail : undefined,
+              }]
+            : [];
+        })
+      : [];
+  const outcomeQuestionId =
+    dto.toolName === "questions_write" && outcomeObj
+      ? outcomeObj.action === "update" && typeof outcomeObj.questionId === "string"
+        ? outcomeObj.questionId
+        : outcomeObj.action === "create" && Array.isArray(outcomeObj.items) && outcomeObj.items.length === 1
+          ? (() => {
+              const item = outcomeObj.items[0] as Record<string, unknown> | undefined;
+              return typeof item?.questionId === "string"
+                ? item.questionId
+                : typeof item?.existingQuestionId === "string"
+                  ? item.existingQuestionId
+                  : null;
+            })()
+          : null
       : null;
   const settled = !WATCH.has(dto.derived);
   const renderedInput = renderInput ? renderInput(dto) : null;
@@ -329,6 +419,63 @@ export function AgentProposalStatus({
 
       {outcomeReceiptLine ? (
         <p className="mt-1 text-foreground">{outcomeReceiptLine}</p>
+      ) : null}
+      {outcomeQuestionItems.length > 0 ? (
+        <ul className="mt-1 space-y-1" data-testid="agent-proposal-question-items">
+          {outcomeQuestionItems.map((item) => {
+            const itemQuestionId = item.questionId ?? item.existingQuestionId;
+            return (
+              <li key={item.index} className="break-words">
+                <span className="text-muted-foreground">
+                  {item.status === "created"
+                    ? gt("agent.questionItemCreated")
+                    : item.status === "duplicate"
+                      ? gt("agent.questionItemDuplicate")
+                      : gt("agent.questionItemFailed")}
+                </span>{" "}
+                <span className="text-foreground">{item.question}</span>
+                {itemQuestionId ? (
+                  <>
+                    {" "}
+                    <Link
+                      className="underline"
+                      href={`/dashboard/questions?question=${encodeURIComponent(itemQuestionId)}`}
+                    >
+                      {gt("agent.openTheQuestion")}
+                    </Link>
+                  </>
+                ) : null}
+                {item.status === "failed" && item.detail ? (
+                  <span className="block text-destructive">{item.detail}</span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {outcomeQuestionId && outcomeQuestionItems.length === 0 ? (
+        <Link
+          className="mt-1 inline-block text-xs underline"
+          href={`/dashboard/questions?question=${encodeURIComponent(outcomeQuestionId)}`}
+        >
+          {gt("agent.openTheQuestion")}
+        </Link>
+      ) : null}
+
+      {outcomeEvidenceMissingFields.length > 0 ? (
+        <p className="mt-1 text-muted-foreground">
+          {gt("agent.evidenceMissingKeys", { keys: outcomeEvidenceMissingFields.join(", ") })}
+        </p>
+      ) : null}
+      {outcomeDriftConflictFields.length > 0 ? (
+        <p className="mt-1 text-muted-foreground">
+          {gt("agent.conflictKeys", { keys: outcomeDriftConflictFields.join(", ") })}
+        </p>
+      ) : null}
+      {outcomeCurrentValues ? (
+        <p className="mt-1 break-words text-muted-foreground">
+          {gt("agent.questionCurrentValues", { values: outcomeCurrentValues })}
+        </p>
       ) : null}
 
       {outcomeDetail && dto.derived !== "pending" && dto.derived !== "queued" ? (

@@ -2557,6 +2557,12 @@
     "questionNoAnswer": "无参考答案",
     "questionsWriteFailed": "无法保存面试题 — {error}",
     "questionUpdated": "已更新这道面试题。",
+    "questionNoChanges": "该面试题已与批准内容一致，无需写入变更。",
+    "questionUpdateConflict": "该题在审批后发生变化，未写入任何内容。",
+    "questionEvidenceMissing": "缺少审批时的原始值证据，无法安全排除覆盖风险，未写入任何内容。",
+    "questionCurrentValues": "当前值：{values}",
+    "conflictKeys": "冲突字段：{keys}",
+    "evidenceMissingKeys": "缺证据字段：{keys}",
     "questionUpdateFailed": "未能更新这道面试题 — {error}",
     "questionsCreateSummary": "已创建 {created} 道，跳过重复 {duplicate} 道，失败 {failed} 道。",
     "questionItemCreated": "已创建",
@@ -2591,6 +2597,7 @@
     "addedJob": "已添加 {title}。",
     "addedJobAt": "已添加 {title}（{company}）。",
     "openTheJob": "打开该职位",
+    "openTheQuestion": "打开该题",
     "newEntities": "新建：{list}",
     "fallbackJob": "职位",
     "couldntRead": "无法读取 {title} — {reason}",
@@ -3067,7 +3074,10 @@
     },
     "vocaName": "Voca",
     "emptyVocaTagline": "一个全能助手，陪你准备、推进和复盘。",
-    "writeDiffUserConfirmed": "将覆盖你此前确认的值"
+    "writeDiffUserConfirmed": "将覆盖你此前确认的值",
+    "writeDiffShowMore": "展开全部",
+    "writeDiffShowLess": "收起",
+    "questionDuplicateBadge": "已存在"
   },
   "errors": {
     "generic": "操作遇到问题，请重试",

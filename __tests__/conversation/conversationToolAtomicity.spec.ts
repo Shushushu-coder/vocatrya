@@ -4,6 +4,7 @@ import { PrismaClient, type Prisma } from "@prisma/client";
 import { admitConversationRequest, checkpointConversationTool, cancelConversationRequest, type ConversationRequest } from "@/lib/agent/conversationRequest";
 import { createJobFromNames, renderJobDescription } from "@/lib/jobs/createJobFromNames";
 import { saveMatchInTransaction, saveCoverLetterInTransaction, renderCoverLetterContent } from "@/lib/jobs/generatedResults";
+import { executeQuestionsWrite } from "@/lib/agent/questionWrite";
 import { makeAbTestDbUrl, preparePrismaProject, migrateDeploy } from "../helpers/abSchemaTestDb";
 import { seedAccount, resetDisposableDb } from "../helpers/backupTestDb";
 
@@ -43,6 +44,32 @@ it("legacy add_job commits company, tags, job and terminal receipt together", as
   expect((await load()).messages).toContain(output.jobId);
   expect((await load()).messages).toContain('"state":"output-available"');
 });
+it("questions_write rolls back scalar and tag writes when the conversation receipt fails", async () => {
+  const question = await a.question.create({
+    data: {
+      createdBy: userId,
+      question: "Which receipt atomicity regression test owns this question?",
+      answer: "<p>atomic baseline answer</p>",
+      isActive: true,
+    },
+  });
+  await failReceipt();
+  try {
+    await expect(write("questions_write", tx => executeQuestionsWrite({
+      userId,
+      rawInput: {
+        action: "update",
+        questionId: question.id,
+        answer: "atomic replacement answer",
+        tags: ["AtomicReceiptTag"],
+      },
+      db: tx,
+    }))).rejects.toMatchObject({ code: "CONVERSATION_PERSISTENCE_FAILED" });
+    expect((await b.question.findUniqueOrThrow({ where: { id: question.id } })).answer).toBe("<p>atomic baseline answer</p>");
+    expect(await b.tag.count({ where: { createdBy: userId, label: "AtomicReceiptTag" } })).toBe(0);
+  } finally { await a.$executeRawUnsafe("DROP TRIGGER fail_receipt"); }
+});
+
 it("approval admission records the structured editedInput diff on the pending part", async () => {
   const pending = {
     id: "assistant-pending",
@@ -76,6 +103,76 @@ it("approval admission records the structured editedInput diff on the pending pa
   });
   const persisted = JSON.parse((await a.chatConversation.findUniqueOrThrow({ where: { id: row.id } })).messages) as any[];
   expect(persisted[0].parts[0].userEditedFields).toEqual(part.userEditedFields);
+});
+
+it("questions_write approval edits may tune content but cannot retarget the pending write", async () => {
+  await a.question.create({
+    data: {
+      id: "question-1",
+      createdBy: userId,
+      question: "What is the approval-edit target question?",
+      answer: "<p>stored answer</p>",
+      isActive: true,
+    },
+  });
+  const originalVersions = {
+    question: { hash: "question-hash", length: 20 },
+    answer: { hash: "answer-hash", length: 20 },
+    tags: null,
+  };
+  const pending = {
+    id: "assistant-question-pending",
+    role: "assistant",
+    parts: [{
+      type: "tool-questions_write",
+      toolCallId: "question-edit-call",
+      state: "approval-requested",
+      approval: { id: "question-approval-edit" },
+      input: {
+        action: "update",
+        questionId: "question-1",
+        question: "What is the approval-edit target question?",
+        answer: "proposed answer",
+      },
+      toolMetadata: { vocatrya: { originalVersions } },
+    }],
+  };
+  const row = await a.chatConversation.create({
+    data: { userId, messages: JSON.stringify([pending]) },
+  });
+  const base = {
+    userId,
+    conversationId: row.id,
+    requestId: "question-approval-request",
+    expectedRevision: row.revision,
+    operation: "approval" as const,
+    approvalId: "question-approval-edit",
+    decision: true,
+  };
+  await expect(admitConversationRequest({
+    ...base,
+    editedInput: { action: "update", questionId: "question-2", answer: "proposed answer" },
+  }, a)).rejects.toMatchObject({ code: "CONVERSATION_TURN_CONFLICT" });
+
+  const admitted = await admitConversationRequest({
+    ...base,
+    editedInput: {
+      action: "update",
+      questionId: "question-1",
+      question: "What is the approval-edit target question?",
+      answer: "user corrected answer",
+    },
+  }, a);
+  const part = admitted.messages.flatMap((message) => message.parts)[0] as any;
+  // The unchanged question text is stripped from the committed write even
+  // though it remains valid user input; only the real correction executes.
+  expect(part.input).toEqual({ action: "update", questionId: "question-1", answer: "user corrected answer" });
+  expect(part.userEditedFields).toEqual({
+    answer: { proposed: "proposed answer", committed: "user corrected answer" },
+  });
+  expect(part.toolMetadata.vocatrya.originalVersions).toEqual(originalVersions);
+  expect(JSON.stringify(part.toolMetadata.vocatrya.fieldDiffs)).toContain("user corrected answer");
+  expect(JSON.stringify(part.toolMetadata.vocatrya.fieldDiffs)).not.toContain("proposed answer");
 });
 
 it("terminal tool_result carries the approval userEditedFields correction receipt", async () => {

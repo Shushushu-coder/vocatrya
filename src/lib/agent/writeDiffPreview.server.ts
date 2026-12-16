@@ -18,6 +18,14 @@ import {
   sanitizeApplicationMaterialDetail,
   type DetailFieldKind,
 } from "@/lib/career/careerMaterialInput";
+import {
+  diffQuestionUpdateInput,
+  normalizeQuestionKey,
+  questionAnswerRendersEmpty,
+  questionWriteOriginalVersions,
+  QUESTION_ANSWER_EMPTY_RENDER_ERROR,
+  QUESTION_WRITE_TARGET_UNAVAILABLE_ERROR,
+} from "@/lib/questions/questionWriteSemantics";
 import type { AgentWriteDiffPreview, AgentWriteFieldDiff } from "./writeDiffs";
 import { applyObservedEntityCas } from "./beforeWriteVerify";
 import type { AgentConversationContextV1 } from "./conversationContext";
@@ -68,6 +76,10 @@ export function rememberWriteDiffPreview(toolCallId: string, input: unknown, pre
 export function peekWriteDiffPreview(toolCallId: string, input?: unknown): AgentWriteDiffPreview | undefined {
   const row = previewCache.get(toolCallId);
   if (!row) return undefined;
+  if (Date.now() - row.at > PREVIEW_TTL_MS) {
+    previewCache.delete(toolCallId);
+    return undefined;
+  }
   if (input !== undefined && row.inputKey !== stableInputKey(input)) return undefined;
   return row.preview;
 }
@@ -78,8 +90,16 @@ export function consumeWriteDiffPreview(toolCallId: string, input?: unknown): Ag
   return row;
 }
 
+/**
+ * Approval diffs must show complete before/after values (AWR-S1): clipping at
+ * a display-sized length would silently hide exactly the part of an answer the
+ * user is asked to approve. The cap stays only as a pathological-payload
+ * bound; model outputs in a single tool call cannot realistically reach it.
+ */
+const DIFF_VALUE_CLIP = 32_000;
+
 function clip(value: unknown): unknown {
-  if (typeof value === "string" && value.length > 500) return `${value.slice(0, 497)}…`;
+  if (typeof value === "string" && value.length > DIFF_VALUE_CLIP) return `${value.slice(0, DIFF_VALUE_CLIP - 3)}...`;
   return value;
 }
 
@@ -748,4 +768,111 @@ export async function previewUpdateApplicationProfileWrite(args: {
     } catch { /* invalid detail remains for execute-time validation */ }
   }
   return applyObservedEntityCas({ entityKey: `material:${raw.materialId}`, preview: finishMutable(input, diffs, PROFILE_MATERIAL_MUTABLE_KEYS), observedEntityState: args.observedEntityState });
+}
+
+// ---------------------------------------------------------------------------
+// AWR-S1: question-bank write preview.
+//
+// Unlike the CAS-guarded writes above, question protection is versioned by the
+// proposal-frozen originalVersions: the session watermark has no question
+// read capture boundary today, so applyObservedEntityCas would misclassify
+// every first write as unobserved. The freeze-time hash comparison covers the
+// waiting-period overwrite deterministically instead.
+// ---------------------------------------------------------------------------
+
+export type QuestionsWritePreview = AgentWriteDiffPreview & {
+  /** Per-item duplicate pre-screening for action='create'. */
+  createItems?: { index: number; question: string; duplicate: boolean; existingQuestionId?: string }[];
+};
+
+export async function previewQuestionsWrite(args: {
+  userId: string;
+  rawInput: Raw;
+  db?: Db;
+}): Promise<QuestionsWritePreview> {
+  const db = args.db ?? prisma;
+  const raw = args.rawInput;
+
+  if (raw.action === "create") {
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    const existingRows = await db.question.findMany({
+      where: { createdBy: args.userId, deletedAt: null, isActive: true },
+      select: { id: true, question: true },
+    });
+    const existingByKey = new Map<string, string>();
+    for (const row of existingRows) {
+      const key = normalizeQuestionKey(row.question);
+      if (!existingByKey.has(key)) existingByKey.set(key, row.id);
+    }
+    const batchKeys = new Set<string>();
+    const createItems = items.flatMap((item, index) => {
+      if (!item || typeof item !== "object") return [];
+      const question = typeof (item as Raw).question === "string" ? String((item as Raw).question) : "";
+      if (!question.trim()) return [];
+      const key = normalizeQuestionKey(question);
+      const existingQuestionId = existingByKey.get(key);
+      const duplicate = existingQuestionId !== undefined || batchKeys.has(key);
+      batchKeys.add(key);
+      return [{
+        index,
+        question: question.trim(),
+        duplicate,
+        ...(existingQuestionId ? { existingQuestionId } : {}),
+      }];
+    });
+    const input: Raw = { ...raw };
+    return {
+      input,
+      changedFields: [],
+      fieldDiffs: [],
+      // An all-duplicate batch performs zero writes; skipping the approval
+      // card and executing directly gives the model the duplicate breakdown
+      // as immediate feedback instead of a waste confirmation.
+      noChanges: createItems.length > 0 && createItems.every((item) => item.duplicate),
+      createItems,
+    };
+  }
+
+  if (raw.action !== "update" || typeof raw.questionId !== "string" || !raw.questionId.trim()) {
+    return blank(raw);
+  }
+  const questionId = raw.questionId.trim();
+  const row = await db.question.findFirst({
+    where: { id: questionId, createdBy: args.userId, deletedAt: null, isActive: true },
+    select: {
+      id: true,
+      question: true,
+      answer: true,
+      folder: { select: { name: true } },
+      tags: { select: { id: true, value: true, label: true } },
+    },
+  });
+  if (!row) {
+    // A stale/hallucinated target can only fail after approval. Send the
+    // corrective target error back immediately instead of freezing a waste
+    // confirmation card with no stem, folder, diff, or CAS evidence.
+    return { ...blank(raw), inputError: QUESTION_WRITE_TARGET_UNAVAILABLE_ERROR };
+  }
+
+  const inputError =
+    typeof raw.answer === "string" && questionAnswerRendersEmpty(raw.answer)
+      ? QUESTION_ANSWER_EMPTY_RENDER_ERROR
+      : undefined;
+
+  const semantic = diffQuestionUpdateInput(row, {
+    ...(typeof raw.question === "string" ? { question: raw.question } : {}),
+    ...(typeof raw.answer === "string" ? { answer: raw.answer } : {}),
+    ...(Array.isArray(raw.tags) ? { tags: raw.tags.filter((tag): tag is string => typeof tag === "string") } : {}),
+  });
+
+  const input: Raw = { action: "update", questionId, ...semantic.changedInput };
+  const result = finish(input, semantic.diffs) as QuestionsWritePreview;
+  if (inputError) result.inputError = inputError;
+  result.originalVersions = questionWriteOriginalVersions(row);
+  result.target = {
+    questionId: row.id,
+    question: row.question,
+    folder: row.folder?.name ?? null,
+  };
+  return result;
 }

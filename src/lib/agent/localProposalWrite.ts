@@ -135,6 +135,9 @@ export type LocalProposalMaterial = {
   connectionId?: string | null;
   model?: string | null;
   provider?: string | null;
+  /** AWR-S1: proposal-frozen original-value version basis for writes that
+   * verify waiting-period drift at execution time (questions_write today). */
+  awgOriginalVersions?: Record<string, { hash: string; length: number } | null>;
 };
 
 export function validateLocalProposalInput(
@@ -678,11 +681,15 @@ export async function executeQuestionsWriteOperation(input: {
   userId: string;
   rawInput: unknown;
   db?: PrismaClient;
+  /** Proposal-frozen original-value versions from the durable material, when
+   * the freeze captured them. */
+  expectedOriginals?: Record<string, { hash: string; length: number } | null> | null;
 }): Promise<AgentQuestionsWriteResult> {
   return executeQuestionsWrite({
     userId: input.userId,
     rawInput: input.rawInput,
     ...(input.db ? { db: input.db } : {}),
+    expectedOriginals: input.expectedOriginals ?? null,
   });
 }
 

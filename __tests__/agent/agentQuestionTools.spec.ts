@@ -8,6 +8,7 @@ import {
 } from "@/lib/agent/questionWrite";
 import { buildListQuestionsTool } from "@/lib/agent/tools/listQuestions";
 import { buildQuestionsWriteTool } from "@/lib/agent/tools/questionsWrite";
+import { questionWriteOriginalVersions } from "@/lib/questions/questionWriteSemantics";
 
 const ctx = await vi.hoisted(async () => {
   const h = await import("../helpers/backupTestDb");
@@ -393,11 +394,242 @@ describe("questions_write validation and execution", () => {
     }
   });
 
-  it("the write tool keeps an unconditional approval gate", () => {
+  it("the write tool gates approval on real changes, skipping waste cards for no-ops and invalid input", async () => {
     const tool = buildQuestionsWriteTool(userId) as never as {
-      needsApproval?: unknown;
+      needsApproval?: (
+        input: unknown,
+        approval?: { toolCallId: string; messages?: unknown[] },
+      ) => Promise<boolean>;
     };
     expect(typeof tool.needsApproval).toBe("function");
-    expect((tool.needsApproval as () => boolean)()).toBe(true);
+    const { renderQuestionAnswerMarkdown } = await import("@/lib/questions/createQuestionFromNames");
+    const row = await createQuestion({
+      text: "A question with enough text to be valid",
+      answer: renderQuestionAnswerMarkdown("stored answer body"),
+    });
+    // A real change keeps the unconditional approval gate in every mode.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: row.id, answer: "A genuinely different answer body." },
+        { toolCallId: "tc-real-change" },
+      ),
+    ).toBe(true);
+    // Regression: direct/probe callers may omit the SDK options object. The
+    // gate must still validate the write instead of dereferencing toolCallId.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: row.id, answer: "Another genuinely different answer body." },
+      ),
+    ).toBe(true);
+    // An already approved resume must execute even when the final input has
+    // become a semantic no-op; returning false here would make the SDK settle
+    // the approved call as a denial instead of an honest no-change receipt.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: row.id, answer: "stored answer body" },
+        {
+          toolCallId: "tc-approved-noop",
+          messages: [
+            { role: "assistant", content: [{ type: "tool-approval-request", toolCallId: "tc-approved-noop", approvalId: "ap-approved-noop" }] },
+            { role: "tool", content: [{ type: "tool-approval-response", approvalId: "ap-approved-noop", approved: true }] },
+          ],
+        },
+      ),
+    ).toBe(true);
+    // A semantic no-op renders as "content unchanged" feedback instead of a waste card.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: row.id, answer: "stored answer body" },
+        { toolCallId: "tc-noop" },
+      ),
+    ).toBe(false);
+    // Input the executor must refuse (renders to empty visible content) goes
+    // back as a corrective error rather than freezing into an approval card.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: row.id, answer: "***" },
+        { toolCallId: "tc-empty-render" },
+      ),
+    ).toBe(false);
+    // A target that is already unavailable likewise goes back as a corrective
+    // list_questions prompt rather than a confirmation card with no evidence.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: "missing-question-id", answer: "A genuinely different answer body." },
+        { toolCallId: "tc-missing-target" },
+      ),
+    ).toBe(false);
+    // Schema-invalid input executes directly into its corrective validation
+    // error instead of consuming a confirmation first.
+    expect(
+      await tool.needsApproval!(
+        { action: "update", questionId: row.id, question: "     " },
+        { toolCallId: "tc-schema-invalid" },
+      ),
+    ).toBe(false);
+  });
+
+  function approvedQuestionResume(toolCallId: string, approvalId: string) {
+    return [
+      { role: "assistant", content: [{ type: "tool-approval-request", toolCallId, approvalId }] },
+      { role: "tool", content: [{ type: "tool-approval-response", approvalId, approved: true }] },
+    ];
+  }
+
+  function approvalMessageWithOriginals(input: Record<string, unknown>, toolCallId: string, originals: unknown) {
+    return {
+      id: `assistant-${toolCallId}`,
+      role: "assistant",
+      parts: [{
+        type: "tool-questions_write",
+        toolCallId,
+        state: "approval-responded",
+        input,
+        approval: { id: `approval-${toolCallId}`, approved: true },
+        toolMetadata: {
+          vocatrya: { originalVersions: originals },
+        },
+      }],
+    } as never;
+  }
+
+  it("uses restart-durable approval metadata as the frozen original basis when the preview cache is gone", async () => {
+    const row = await createQuestion({
+      text: "Restart durable original evidence question",
+      answer: "<p>freeze-time answer</p>",
+    });
+    const toolCallId = "tc-question-restart-success";
+    const input = {
+      action: "update",
+      questionId: row.id,
+      answer: "restart-approved answer body",
+    };
+    const originals = questionWriteOriginalVersions({ question: row.question, answer: row.answer, tags: [] });
+    const tool = buildQuestionsWriteTool(userId, {
+      messages: [approvalMessageWithOriginals(input, toolCallId, originals)],
+    }) as never as {
+      execute(input: unknown, opts: unknown): Promise<{ status?: string; saved?: boolean; validationError?: string }>;
+    };
+
+    // Deliberately no needsApproval call here: the in-memory preview cache is
+    // empty, simulating approval after an app restart. The persisted approval
+    // part must still carry enough evidence for execution.
+    const result = await tool.execute(input, {
+      toolCallId,
+      messages: approvedQuestionResume(toolCallId, `approval-${toolCallId}`),
+    });
+    expect(result.validationError).toBeUndefined();
+    expect(result).toMatchObject({ status: "ok", saved: true });
+    expect((await db.question.findUniqueOrThrow({ where: { id: row.id } })).answer).toContain("restart-approved answer body");
+  });
+
+  it("fails closed with current values when restart evidence is unavailable", async () => {
+    const row = await createQuestion({
+      text: "Restart missing evidence question",
+      answer: "<p>still-current answer</p>",
+    });
+    const toolCallId = "tc-question-restart-missing-evidence";
+    const input = {
+      action: "update",
+      questionId: row.id,
+      answer: "must not overwrite without frozen evidence",
+    };
+    const tool = buildQuestionsWriteTool(userId) as never as {
+      execute(input: unknown, opts: unknown): Promise<{
+        status?: string;
+        saved?: boolean;
+        conflictFields?: string[];
+        evidenceMissingFields?: string[];
+        latestSnapshot?: Record<string, { value: unknown }>;
+      }>;
+    };
+
+    const result = await tool.execute(input, {
+      toolCallId,
+      messages: approvedQuestionResume(toolCallId, `approval-${toolCallId}`),
+    });
+    expect(result).toMatchObject({
+      status: "failed",
+      saved: false,
+      conflictFields: ["answer"],
+      evidenceMissingFields: ["answer"],
+    });
+    expect(result.latestSnapshot?.answer?.value).toBe("<p>still-current answer</p>");
+    expect((await db.question.findUniqueOrThrow({ where: { id: row.id } })).answer).toBe("<p>still-current answer</p>");
+  });
+
+  it("uses the same-process freeze cache as CAS evidence when admission canonicalized the input", async () => {
+    const row = await createQuestion({
+      text: "Cache fallback canonicalization question",
+      answer: "<p>cache freeze answer</p>",
+    });
+    const toolCallId = "tc-question-cache-canonical-input";
+    const tool = buildQuestionsWriteTool(userId) as never as {
+      needsApproval?: (input: unknown, approval?: { toolCallId: string; messages?: unknown[] }) => Promise<boolean>;
+      execute(input: unknown, opts: unknown): Promise<{
+        status?: string;
+        saved?: boolean;
+        conflictFields?: string[];
+        evidenceMissingFields?: string[];
+        validationError?: string;
+      }>;
+    };
+    const proposedRaw = {
+      action: "update",
+      questionId: row.id,
+      question: "Cache fallback canonicalization question",
+      answer: "cache replacement answer",
+    };
+    await expect(tool.needsApproval!(proposedRaw, { toolCallId })).resolves.toBe(true);
+
+    await db.question.update({
+      where: { id: row.id },
+      data: { answer: "<p>waiting manual cache answer</p>" },
+    });
+    // Approval admission strips the unchanged question stem, so this resumed
+    // input no longer matches the original preview cache key. The cache still
+    // proves the pre-wait answer version and must produce a drift conflict,
+    // not an evidence-missing failure or a silent overwrite.
+    const result = await tool.execute(
+      { action: "update", questionId: row.id, answer: "cache replacement answer" },
+      {
+        toolCallId,
+        messages: approvedQuestionResume(toolCallId, `approval-${toolCallId}`),
+      },
+    );
+    expect(result).toMatchObject({ status: "failed", saved: false, conflictFields: ["answer"] });
+    expect(result.evidenceMissingFields).toBeUndefined();
+    expect(result.validationError).toMatch(/changed after the proposal/);
+    expect((await db.question.findUniqueOrThrow({ where: { id: row.id } })).answer).toBe("<p>waiting manual cache answer</p>");
+  });
+
+  it("restart-durable originals still block a waiting-period user edit", async () => {
+    const row = await createQuestion({
+      text: "Restart durable conflict evidence question",
+      answer: "<p>freeze-time answer</p>",
+    });
+    const toolCallId = "tc-question-restart-conflict";
+    const input = {
+      action: "update",
+      questionId: row.id,
+      answer: "restart-approved replacement answer",
+    };
+    const originals = questionWriteOriginalVersions({ question: row.question, answer: row.answer, tags: [] });
+    const tool = buildQuestionsWriteTool(userId, {
+      messages: [approvalMessageWithOriginals(input, toolCallId, originals)],
+    }) as never as {
+      execute(input: unknown, opts: unknown): Promise<{ status?: string; saved?: boolean; conflictFields?: string[] }>;
+    };
+    await db.question.update({
+      where: { id: row.id },
+      data: { answer: "<p>manual waiting-period answer</p>" },
+    });
+
+    const result = await tool.execute(input, {
+      toolCallId,
+      messages: approvedQuestionResume(toolCallId, `approval-${toolCallId}`),
+    });
+    expect(result).toMatchObject({ status: "failed", saved: false, conflictFields: ["answer"] });
+    expect((await db.question.findUniqueOrThrow({ where: { id: row.id } })).answer).toBe("<p>manual waiting-period answer</p>");
   });
 });

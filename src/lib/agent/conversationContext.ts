@@ -486,6 +486,8 @@ export function observedEntityCapturesFromToolOutput(
     entityKey = `interview:${String(output.stepId ?? inputObject.stepId).trim()}`;
   } else if (toolName === "task_write" && typeof (output.taskId ?? inputObject.taskId) === "string") {
     entityKey = `task:${String(output.taskId ?? inputObject.taskId).trim()}`;
+  } else if (toolName === "questions_write" && typeof (output.questionId ?? inputObject.questionId) === "string") {
+    entityKey = `question:${String(output.questionId ?? inputObject.questionId).trim()}`;
   } else if (toolName === "update_application_profile" && typeof inputObject.section === "string" && inputObject.section !== "material") {
     entityKey = `profile:${inputObject.section}`;
   } else if (toolName === "update_application_profile" && typeof (output.materialId ?? inputObject.materialId) === "string") {
