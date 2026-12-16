@@ -25,7 +25,7 @@ export type ExtractionResult =
 
 const CONTROL_CHARS_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufeff\u200b-\u200d]/g;
 const STANDALONE_PAGE_NUMBER_PATTERN =
-  /^(?:[-—–\s]*\d+\s*(?:\/\s*\d+)?[-—–\s]*|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$/i;
+  /^(?:[-—–\s]+\d{1,4}\s*(?:\/\s*\d{1,4})?[-—–\s]+|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$/i;
 const MAX_XML_ENTRY_BYTES = 20 * 1024 * 1024;
 
 export function sniffFileType(buf: Buffer): "pdf" | "docx" | null {
@@ -213,6 +213,247 @@ function readZipEntryText(buf: Buffer, targetName: string): string | null {
   return null;
 }
 
+type DocxTextboxPosition = {
+  horizontalRelativeFrom: string | null;
+  verticalRelativeFrom: string | null;
+  horizontalOffset: number | null;
+  verticalOffset: number | null;
+  usesAlign: boolean;
+};
+
+type DocxTextbox = {
+  id: number;
+  xmlIndex: number;
+  contentXml: string;
+  position: DocxTextboxPosition | null;
+};
+
+type AlternateContentSpan = {
+  start: number;
+  end: number;
+  choice: { start: number; end: number } | null;
+  fallback: { start: number; end: number } | null;
+};
+
+function alternateContentSpans(xml: string): AlternateContentSpan[] {
+  const spans: AlternateContentSpan[] = [];
+  const alternateRegex = /<mc:AlternateContent\b[^>]*>[\s\S]*?<\/mc:AlternateContent>/gi;
+  const branchRange = (block: string, blockStart: number, tag: string) => {
+    const open = new RegExp(`<${tag}\\b[^>]*>`, "i").exec(block);
+    if (!open) return null;
+    const close = block.indexOf(`</${tag}>`, open.index + open[0].length);
+    if (close < 0) return null;
+    return {
+      start: blockStart + open.index + open[0].length,
+      end: blockStart + close,
+    };
+  };
+  for (const match of xml.matchAll(alternateRegex)) {
+    if (match.index === undefined) continue;
+    spans.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      choice: branchRange(match[0], match.index, "mc:Choice"),
+      fallback: branchRange(match[0], match.index, "mc:Fallback"),
+    });
+  }
+  return spans;
+}
+
+function parsePositionAxis(fragment: string, axis: "H" | "V") {
+  const axisMatch = new RegExp(`<wp:position${axis}\\b([^>]*)>([\\s\\S]*?)<\\/wp:position${axis}>`, "i").exec(fragment);
+  if (!axisMatch) return null;
+  const relativeFrom = /\brelativeFrom\s*=\s*["']([^"']+)["']/i.exec(axisMatch[1])?.[1] ?? null;
+  const body = axisMatch[2];
+  const offsetMatch = /<wp:posOffset\b[^>]*>\s*([+-]?\d+)\s*<\/wp:posOffset>/i.exec(body);
+  return {
+    relativeFrom,
+    usesAlign: /<wp:align\b/i.test(body),
+    offset: offsetMatch ? Number.parseInt(offsetMatch[1], 10) : null,
+  };
+}
+
+type DocxAnchor = {
+  start: number;
+  end: number;
+  position: DocxTextboxPosition;
+};
+
+/** Parse drawing anchors once so many textboxes cannot make scanning quadratic. */
+function extractDocxAnchors(xml: string): DocxAnchor[] {
+  const anchors: DocxAnchor[] = [];
+  const anchorRegex = /<wp:anchor\b[^>]*>[\s\S]*?<\/wp:anchor>/gi;
+  for (const match of xml.matchAll(anchorRegex)) {
+    if (match.index === undefined) continue;
+    const horizontal = parsePositionAxis(match[0], "H");
+    const vertical = parsePositionAxis(match[0], "V");
+    anchors.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      position: {
+        horizontalRelativeFrom: horizontal?.relativeFrom ?? null,
+        verticalRelativeFrom: vertical?.relativeFrom ?? null,
+        horizontalOffset: horizontal?.offset ?? null,
+        verticalOffset: vertical?.offset ?? null,
+        usesAlign: Boolean(horizontal?.usesAlign || vertical?.usesAlign),
+      },
+    });
+  }
+  return anchors;
+}
+
+function enclosingAnchor(anchors: DocxAnchor[], xmlIndex: number): DocxAnchor | null {
+  let low = 0;
+  let high = anchors.length - 1;
+  let nearestBefore: DocxAnchor | null = null;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const anchor = anchors[middle];
+    if (anchor.start <= xmlIndex) {
+      nearestBefore = anchor;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return nearestBefore && xmlIndex < nearestBefore.end ? nearestBefore : null;
+}
+
+/**
+ * Collect logical floating textboxes. `mc:AlternateContent` commonly stores a
+ * modern WPS `<mc:Choice>` and a legacy VML `<mc:Fallback>` copy of the SAME
+ * box; consuming both duplicates the header. Pair them by order and prefer
+ * Choice, while independent boxes at different positions remain independent.
+ */
+function collectLogicalDocxTextboxes(xml: string): DocxTextbox[] {
+  const spans = alternateContentSpans(xml);
+  const anchors = extractDocxAnchors(xml);
+  type RawBox = {
+    id: number;
+    xmlIndex: number;
+    contentXml: string;
+    alternateIndex: number;
+    branch: "choice" | "fallback" | "direct";
+  };
+  const rawBoxes: RawBox[] = [];
+  const boxRegex = /<([A-Za-z][\w.-]*):txbxContent\b[^>]*>([\s\S]*?)<\/\1:txbxContent>/gi;
+  let id = 0;
+  for (const match of xml.matchAll(boxRegex)) {
+    if (match.index === undefined) continue;
+    let alternateIndex = -1;
+    let branch: RawBox["branch"] = "direct";
+    for (const [index, span] of spans.entries()) {
+      if (match.index < span.start || match.index >= span.end) continue;
+      alternateIndex = index;
+      if (span.choice && match.index >= span.choice.start && match.index < span.choice.end) branch = "choice";
+      else if (span.fallback && match.index >= span.fallback.start && match.index < span.fallback.end) branch = "fallback";
+      break;
+    }
+    rawBoxes.push({
+      id: id++,
+      xmlIndex: match.index,
+      contentXml: match[2],
+      alternateIndex,
+      branch,
+    });
+  }
+
+  const logical: RawBox[] = [];
+  for (const [alternateIndex] of spans.entries()) {
+    const choices = rawBoxes
+      .filter((box) => box.alternateIndex === alternateIndex && box.branch === "choice")
+      .sort((a, b) => a.xmlIndex - b.xmlIndex);
+    const fallbacks = rawBoxes
+      .filter((box) => box.alternateIndex === alternateIndex && box.branch === "fallback")
+      .sort((a, b) => a.xmlIndex - b.xmlIndex);
+    const count = Math.max(choices.length, fallbacks.length);
+    for (let index = 0; index < count; index++) {
+      const chosen = choices[index] ?? fallbacks[index];
+      if (chosen) logical.push(chosen);
+    }
+  }
+  logical.push(...rawBoxes.filter((box) => box.alternateIndex < 0));
+
+  return logical
+    .sort((a, b) => a.xmlIndex - b.xmlIndex)
+    .map((box) => ({
+      id: box.id,
+      xmlIndex: box.xmlIndex,
+      contentXml: box.contentXml,
+      position: enclosingAnchor(anchors, box.xmlIndex)?.position ?? null,
+    }));
+}
+
+function extractDocxTextboxLines(contentXml: string): string[] {
+  const lines: string[] = [];
+  const paragraphRegex = /<([A-Za-z][\w.-]*):p\b[^>]*>([\s\S]*?)<\/\1:p>/gi;
+  for (const paragraph of contentXml.matchAll(paragraphRegex)) {
+    const runs: string[] = [];
+    const textRegex = /<([A-Za-z][\w.-]*):t\b[^>]*>([\s\S]*?)<\/\1:t>/gi;
+    for (const text of paragraph[2].matchAll(textRegex)) {
+      runs.push(decodeHtmlEntities(text[2]));
+    }
+    const line = cleanResumeText(runs.join(""));
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+const DOCX_SECTION_HEADING_LINE = /^(?:教育(?:经历|背景)?|工作(?:经历|经验)?|实习(?:经历|经验)?|项目(?:经历|经验)?|科研(?:经历)?|论文(?:发表)?|出版(?:物|作品)?|奖项?|荣誉|技能(?:特长)?|专业技能|证书|自我评价|education(?:\s+background)?|work\s+experience|employment|internship(?:\s+experience)?|projects?(?:\s+experience)?|research(?:\s+experience)?|publications?|awards?|skills?|summary)$/i;
+const DOCX_BASIC_INFO_HINT = /@|电话|手机|邮箱|email|phone|mobile|微信|wechat|地址|address|求职意向|姓名|linkedin|github|https?:\/\/|www\.|1[3-9]\d{9}|(?:\+\d[\d\s()+-]{5,}\d)/i;
+const DOCX_PLAIN_BASIC_INFO_LINE = /^(?:[\p{Script=Han}·]{2,4}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}|[\p{Script=Han}A-Za-z\s/+]{2,30}(?:工程师|设计师|经理|实习生|顾问|分析师))$/u;
+
+/**
+ * Sorting is deliberately limited to a coherent header/contact textbox group.
+ * At least one strong contact hint is required, and every other line must
+ * still look like a plausible name/headline/contact line. Body bullets,
+ * module entries, long prose, mixed anchors and align-based positioning all
+ * keep the original XML order rather than inventing layout.
+ */
+function looksLikeBasicInfoTextboxGroup(lines: string[]): boolean {
+  const substantive = lines.map((line) => line.trim()).filter(Boolean);
+  if (substantive.length === 0 || substantive.length > 20) return false;
+  if (substantive.some((line) => DOCX_SECTION_HEADING_LINE.test(line))) return false;
+  if (substantive.some((line) => line.length > 80 || /[。；;]/.test(line) || /^[-•·▪●]/.test(line))) return false;
+  if (!substantive.some((line) => DOCX_BASIC_INFO_HINT.test(line))) return false;
+  return substantive.every((line) =>
+    DOCX_BASIC_INFO_HINT.test(line) || DOCX_PLAIN_BASIC_INFO_LINE.test(line));
+}
+
+function positionComparable(position: DocxTextboxPosition | null): position is DocxTextboxPosition & {
+  horizontalRelativeFrom: string;
+  verticalRelativeFrom: string;
+  horizontalOffset: number;
+  verticalOffset: number;
+} {
+  return Boolean(
+    position &&
+    !position.usesAlign &&
+    position.horizontalRelativeFrom &&
+    position.verticalRelativeFrom &&
+    position.horizontalOffset !== null &&
+    position.verticalOffset !== null,
+  );
+}
+
+function orderDocxTextboxes(boxes: DocxTextbox[], linesByBox: Map<number, string[]>): DocxTextbox[] {
+  if (boxes.length <= 1) return boxes;
+  const allLines = boxes.flatMap((box) => linesByBox.get(box.id) ?? []);
+  if (!looksLikeBasicInfoTextboxGroup(allLines)) return boxes;
+  if (!boxes.every((box) => positionComparable(box.position))) return boxes;
+  const horizontalReference = boxes[0].position!.horizontalRelativeFrom;
+  const verticalReference = boxes[0].position!.verticalRelativeFrom;
+  if (!boxes.every((box) =>
+    box.position!.horizontalRelativeFrom === horizontalReference &&
+    box.position!.verticalRelativeFrom === verticalReference)) {
+    return boxes;
+  }
+  return [...boxes].sort((a, b) =>
+    a.position!.verticalOffset! - b.position!.verticalOffset! ||
+    a.position!.horizontalOffset! - b.position!.horizontalOffset! ||
+    a.xmlIndex - b.xmlIndex);
+}
+
 /**
  * Fallback scanner for Word floating textboxes (`<w:txbxContent>`), which
  * designed Chinese DOCX templates frequently use for headers/sidebars and
@@ -223,29 +464,40 @@ function extractMissingDocxTextboxLines(buf: Buffer, existingText: string): stri
     const xml = readZipEntryText(buf, "word/document.xml");
     if (!xml || !xml.includes("txbxContent")) return [];
 
+    const boxes = collectLogicalDocxTextboxes(xml);
+    const linesByBox = new Map(boxes.map((box) => [box.id, extractDocxTextboxLines(box.contentXml)]));
+    const ordered = orderDocxTextboxes(boxes, linesByBox);
     const normalizeForDedup = (value: string) =>
       value.normalize("NFKC").replace(/\s+/g, "");
     const existingNorm = normalizeForDedup(existingText);
-    const seen = new Set<string>();
+    const countExistingOccurrences = (needle: string) => {
+      if (!needle) return 0;
+      let count = 0;
+      let searchFrom = 0;
+      while (searchFrom <= existingNorm.length - needle.length) {
+        const index = existingNorm.indexOf(needle, searchFrom);
+        if (index < 0) break;
+        count++;
+        searchFrom = index + needle.length;
+      }
+      return count;
+    };
+    const consumedExistingOccurrences = new Map<string, number>();
+    const existingOccurrenceCounts = new Map<string, number>();
     const missing: string[] = [];
 
-    const boxRegex = /<w:txbxContent\b[^>]*>([\s\S]*?)<\/w:txbxContent>/g;
-    let boxMatch: RegExpExecArray | null;
-    while ((boxMatch = boxRegex.exec(xml)) !== null) {
-      const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
-      let pMatch: RegExpExecArray | null;
-      while ((pMatch = pRegex.exec(boxMatch[1])) !== null) {
-        const runs: string[] = [];
-        const tRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
-        let tMatch: RegExpExecArray | null;
-        while ((tMatch = tRegex.exec(pMatch[1])) !== null) {
-          runs.push(decodeHtmlEntities(tMatch[1]));
-        }
-        const line = cleanResumeText(runs.join(""));
-        if (!line) continue;
+    for (const box of ordered) {
+      for (const line of linesByBox.get(box.id) ?? []) {
         const normLine = normalizeForDedup(line);
-        if (!normLine || existingNorm.includes(normLine) || seen.has(normLine)) continue;
-        seen.add(normLine);
+        if (!normLine) continue;
+        if (!existingOccurrenceCounts.has(normLine)) {
+          existingOccurrenceCounts.set(normLine, countExistingOccurrences(normLine));
+        }
+        const consumed = consumedExistingOccurrences.get(normLine) ?? 0;
+        if (consumed < (existingOccurrenceCounts.get(normLine) ?? 0)) {
+          consumedExistingOccurrences.set(normLine, consumed + 1);
+          continue;
+        }
         missing.push(line);
       }
     }

@@ -1,5 +1,7 @@
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { CanonicalResumeImport } from "@/components/career/resume-variant/CanonicalResumeImport";
+import zhCN from "@/i18n/messages/zh-CN.json";
+import en from "@/i18n/messages/en.json";
 import { importFixture, importRawText } from "../helpers/canonicalImportFixture";
 import ResumeVariantsPage from "@/app/dashboard/profile/resumes/page";
 const mocks = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), fetch: vi.fn(), runtime: vi.fn() }));
@@ -19,6 +21,16 @@ const choose = async () => {
   fireEvent.change(screen.getByLabelText("canonicalImport.choose"), { target: { files: [new File(["%PDF"], "Synthetic.pdf", { type: "application/pdf" })] } });
   fireEvent.click(await screen.findByText("canonicalImport.start"));
 };
+
+it("keeps validation retry copy format-specific and bilingual without PDF conversion advice for PDFs", () => {
+  expect(zhCN.canonicalImport.errors.IMPORT_VALIDATION_FAILED_PDF).not.toContain("导出");
+  expect(en.canonicalImport.errors.IMPORT_VALIDATION_FAILED_PDF).not.toMatch(/export/i);
+  expect(zhCN.canonicalImport.errors.IMPORT_VALIDATION_FAILED_DOCX).toContain("导出为 PDF");
+  expect(en.canonicalImport.errors.IMPORT_VALIDATION_FAILED_DOCX).toMatch(/export the Word file as a PDF/i);
+  expect(zhCN.canonicalImport.retryBillingHint).toContain("额度");
+  expect(en.canonicalImport.retryBillingHint).toMatch(/credit/i);
+});
+
 it("ignores the removed toolbar deep link and still opens from its own import button", () => {
   searchParams = new URLSearchParams("import-resume=true");
   mocks.fetch.mockClear();
@@ -89,7 +101,7 @@ it("maps granular parsing error codes and displays retry billing hint", async ()
     ["AI_EXECUTION_TIMEOUT", "AI_EXECUTION_TIMEOUT"],
     ["STRUCTURED_OUTPUT_TRUNCATED", "STRUCTURED_OUTPUT_TRUNCATED"],
     ["STRUCTURED_OUTPUT_PARSE_FAILED", "AI_OUTPUT_INVALID"],
-    ["IMPORT_VALIDATION_FAILED", "IMPORT_VALIDATION_FAILED"],
+    ["IMPORT_VALIDATION_FAILED", "IMPORT_VALIDATION_FAILED_PDF"],
   ] as const) {
     mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ code: serverCode }) });
     render(<CanonicalResumeImport />); await choose();
@@ -100,6 +112,19 @@ it("maps granular parsing error codes and displays retry billing hint", async ()
     cleanup();
   }
 });
+it("uses the DOCX-specific validation retry copy without exposing diagnostics", async () => {
+  mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ code: "IMPORT_VALIDATION_FAILED", diagnostic: "internal-only" }) });
+  render(<CanonicalResumeImport />);
+  fireEvent.click(screen.getByText("canonicalImport.open"));
+  fireEvent.change(screen.getByLabelText("canonicalImport.choose"), {
+    target: { files: [new File(["PK\u0003\u0004docx"], "Synthetic.docx", { type: "" })] },
+  });
+  fireEvent.click(await screen.findByText("canonicalImport.start"));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("canonicalImport.errors.IMPORT_VALIDATION_FAILED_DOCX");
+  expect(alert).not.toHaveTextContent("internal-only");
+});
+
 it("renders uncovered source segments panel in review when present", async () => {
   mocks.fetch.mockResolvedValueOnce({
     ok: true,

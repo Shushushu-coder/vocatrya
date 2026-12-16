@@ -426,13 +426,16 @@ export function CanonicalResumeImport() {
       ? t("canonicalImport.processingDescription")
       : t("canonicalImport.importDescription");
   const limitText = formatFileSize(APP_CONSTANTS.RESUME_IMPORT_MAX_FILE_SIZE_BYTES);
-  const errorMessage = errorKey
-    ? errorKey === "FILE_TOO_LARGE" && error?.actualSize && error?.limitSize
+  const validationErrorKey = errorKey === "IMPORT_VALIDATION_FAILED" && fileKind
+    ? `${errorKey}_${fileKind.toUpperCase()}`
+    : errorKey;
+  const errorMessage = validationErrorKey
+    ? validationErrorKey === "FILE_TOO_LARGE" && error?.actualSize && error?.limitSize
       ? t("canonicalImport.errors.FILE_TOO_LARGE_DETAIL", {
           size: formatFileSize(error.actualSize),
           limit: formatFileSize(error.limitSize),
         })
-      : t(`canonicalImport.errors.${errorKey}`)
+      : t(`canonicalImport.errors.${validationErrorKey}`)
     : null;
 
   return (
