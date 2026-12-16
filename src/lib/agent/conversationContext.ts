@@ -58,6 +58,17 @@ export type AgentConversationContextV1 = {
   observedEntityState?: ObservedEntityStateV1;
 };
 
+export type ObservedEntityStateSource =
+  | ObservedEntityStateV1
+  | undefined
+  | (() => ObservedEntityStateV1 | undefined);
+
+export function resolveObservedEntityState(
+  source: ObservedEntityStateSource,
+): ObservedEntityStateV1 | undefined {
+  return typeof source === "function" ? source() : source;
+}
+
 export const EMPTY_CONVERSATION_CONTEXT: AgentConversationContextV1 = {
   version: 1,
   items: [],

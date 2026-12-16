@@ -23,7 +23,10 @@ import {
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
 import { stripFieldEvidence, writeCasConflictPayload } from "../beforeWriteVerify";
-import type { AgentConversationContextV1 } from "../conversationContext";
+import {
+  resolveObservedEntityState,
+  type ObservedEntityStateSource,
+} from "../conversationContext";
 
 const VALID_ACTIONS = new Set<string>(AGENT_INTERVIEW_WRITE_ACTIONS);
 
@@ -40,7 +43,7 @@ export function buildInterviewWriteTool(
     request?: ConversationRequest;
     db?: PrismaClient;
     env?: NodeJS.ProcessEnv;
-    observedEntityState?: AgentConversationContextV1["observedEntityState"];
+    observedEntityState?: ObservedEntityStateSource;
   },
 ) {
   return tool({
@@ -50,7 +53,7 @@ export function buildInterviewWriteTool(
       if (typeof input?.action !== "string" || !VALID_ACTIONS.has(input.action)) return false;
       const resolved = { ...(input as Record<string, unknown>) };
       if (resolved.jobId === undefined && pageJobId && input.action === "upsert_round") resolved.jobId = pageJobId;
-      const preview = await previewInterviewWrite({ userId, rawInput: resolved, db: options?.db ?? prisma, observedEntityState: options?.observedEntityState });
+      const preview = await previewInterviewWrite({ userId, rawInput: resolved, db: options?.db ?? prisma, observedEntityState: resolveObservedEntityState(options?.observedEntityState) });
       rememberWriteDiffPreview(approval.toolCallId, input ?? {}, preview);
       return !preview.noChanges && !preview.casConflict;
     },
@@ -73,7 +76,7 @@ export function buildInterviewWriteTool(
       }
       const db = options?.db ?? prisma;
       const cachedPreview = consumeWriteDiffPreview(exec.toolCallId, raw ?? {});
-      const writePreview = cachedPreview ?? await previewInterviewWrite({ userId, rawInput: resolved, db, observedEntityState: options?.observedEntityState });
+      const writePreview = cachedPreview ?? await previewInterviewWrite({ userId, rawInput: resolved, db, observedEntityState: resolveObservedEntityState(options?.observedEntityState) });
       if (writePreview.casConflict) {
         return writeCasConflictPayload("interview_write", raw ?? {}, writePreview.casConflict) as AgentInterviewWriteResult;
       }

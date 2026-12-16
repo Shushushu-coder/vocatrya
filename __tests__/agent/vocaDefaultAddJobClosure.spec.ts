@@ -271,6 +271,8 @@ describe("Voca 1.5.0 default execution add_job orchestration & SQLite closure", 
     expect(await appPrisma.jobOpportunity.count()).toBe(0);
 
     // Turn 2: User confirms the approval card -> commits to SQLite and reads back cleanly.
+    const committedInput: Record<string, unknown> = { ...proposedInput };
+    delete committedInput.fieldEvidence;
     const approvedAssistantMsg = {
       id: "a-ask-1",
       role: "assistant",
@@ -279,7 +281,7 @@ describe("Voca 1.5.0 default execution add_job orchestration & SQLite closure", 
           type: "tool-add_job",
           toolCallId: "tc-voca-ask-1",
           state: "approval-responded",
-          input: proposedInput,
+          input: committedInput,
           approval: { id: "ap-voca-1", approved: true },
         },
       ],
