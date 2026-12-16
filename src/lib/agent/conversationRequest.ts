@@ -570,19 +570,41 @@ export function mergeDurableMessages(durable: UIMessage[], incoming: UIMessage[]
   return merged;
 }
 
-function observedCapturesFromMessages(messages: readonly UIMessage[]): ObservedEntityCapture[] {
+function observedCapturesFromMessages(
+  messages: readonly UIMessage[],
+  skipToolCallIds: ReadonlySet<string> = new Set(),
+): ObservedEntityCapture[] {
   const captures: ObservedEntityCapture[] = [];
   for (const message of messages) {
     for (const part of message.parts ?? []) {
       if (!isToolUIPart(part) || part.state !== "output-available") continue;
+      if (skipToolCallIds.has(part.toolCallId)) continue;
       captures.push(...observedEntityCapturesFromToolOutput(getToolName(part), part.input, part.output));
     }
   }
   return captures;
 }
 
-function contextWithObservedMessageReceipts(contextRaw: string | null | undefined, messages: readonly UIMessage[]): string | undefined {
-  const captures = observedCapturesFromMessages(messages);
+function settledToolCallIds(messages: readonly UIMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    for (const part of message.parts ?? []) {
+      if (isToolUIPart(part) && part.state === "output-available") ids.add(part.toolCallId);
+    }
+  }
+  return ids;
+}
+
+// AWG-S3: only receipts settled in *this* turn advance the watermark. The
+// incoming transcript also replays every historical read; re-applying those
+// old OBSERVED values would clobber a newer USER_CONFIRMED watermark that a
+// workspace-truth-delta recorded at the start of the turn.
+function contextWithObservedMessageReceipts(
+  contextRaw: string | null | undefined,
+  messages: readonly UIMessage[],
+  priorMessages: readonly UIMessage[] = [],
+): string | undefined {
+  const captures = observedCapturesFromMessages(messages, settledToolCallIds(priorMessages));
   if (captures.length === 0) return undefined;
   const context = contextWithObservedCaptures(parseConversationContext(contextRaw), captures, "OBSERVED");
   const serialized = serializeConversationContext(context);
@@ -679,7 +701,8 @@ export async function finishConversationRequest(request: ConversationRequest, in
   const messages = await db.$transaction(async tx => {
     const row = await tx.chatConversation.findFirst({ where: ownedWhere(request) });
     if (!row) return fail("CONVERSATION_STALE_WRITE");
-    const finalMessages = mergeDurableMessages(JSON.parse(decodeHistory(row.messages)) as UIMessage[], incoming);
+    const priorMessages = JSON.parse(decodeHistory(row.messages)) as UIMessage[];
+    const finalMessages = mergeDurableMessages(priorMessages, incoming);
     // Persist a durable proposal for every detached-write approval part the
     // finished turn produced — the proposal outlives this HTTP round. Only
     // the response message mints rows; older proposal-less parts are
@@ -700,7 +723,7 @@ export async function finishConversationRequest(request: ConversationRequest, in
       });
     }
     await reconcileConversationProposals(tx, { id: row.id, userId: row.userId }, finalMessages);
-    const nextContext = contextWithObservedMessageReceipts(row.context, incoming);
+    const nextContext = contextWithObservedMessageReceipts(row.context, incoming, priorMessages);
     await tx.nativeConversationBinding.updateMany({
       where: {
         conversationId: request.conversationId,

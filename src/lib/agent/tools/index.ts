@@ -12,8 +12,10 @@ import {
   createWriteGroundingState,
   GROUNDED_WRITE_TOOLS,
   hasDerivedGroundedEvidence,
-  peekBeforeWriteVerification,
+  isApprovedApprovalResume,
+  peekBeforeWriteVerificationIncludingConsumed,
   rememberBeforeWriteVerification,
+  withPriorFieldEvidence,
   writeGroundingValidationPayload,
 } from "../beforeWriteVerify";
 import { buildAddJobTool } from "./addJob";
@@ -449,6 +451,7 @@ export function buildAgentTools(ctx: {
 
   const canonicalJobs = ctx.executionPlan?.canonicalJobs ?? (ctx.canonicalJobs === true || ctx.freshNativeFull === true);
   const groundingState = createWriteGroundingState();
+  const observedEntityState = () => ctx.conversationContext?.observedEntityState;
   const tools: ToolSet = {
     add_job: buildAddJobTool(ctx.userId, ctx.pastedText, {
       canonical: canonicalJobs,
@@ -458,12 +461,12 @@ export function buildAgentTools(ctx: {
     update_job: buildUpdateJobTool(ctx.userId, ctx.pageContext?.jobId, {
       canonical: canonicalJobs,
       request: ctx.request,
-      observedEntityState: ctx.conversationContext?.observedEntityState,
+      observedEntityState,
     }),
     update_application_status: buildUpdateApplicationStatusTool(
       ctx.userId,
       ctx.pageContext?.jobId,
-      { canonical: canonicalJobs, request: ctx.request, observedEntityState: ctx.conversationContext?.observedEntityState },
+      { canonical: canonicalJobs, request: ctx.request, observedEntityState },
     ),
     list_jobs: buildListJobsTool(ctx.userId),
     load_tool_group: buildLoadToolGroupTool(ctx),
@@ -482,7 +485,7 @@ export function buildAgentTools(ctx: {
     list_interviews: buildListInterviewsTool(ctx.userId, ctx.pageContext?.jobId),
     interview_write: buildInterviewWriteTool(ctx.userId, ctx.pageContext?.jobId, {
       request: ctx.request,
-      observedEntityState: ctx.conversationContext?.observedEntityState,
+      observedEntityState,
     }),
     read_webpage: buildReadWebpageTool(ctx.messages ?? []),
     get_resume: buildGetResumeTool(ctx.userId, ctx.pageContext?.resumeId),
@@ -543,7 +546,7 @@ export function buildAgentTools(ctx: {
       userId: ctx.userId,
       pageJobId: ctx.pageContext?.jobId,
       request: ctx.request,
-      observedEntityState: ctx.conversationContext?.observedEntityState,
+      observedEntityState,
     }),
   };
 
@@ -665,6 +668,10 @@ export function buildAgentTools(ctx: {
     }
   }
 
+  const toolCallIdOf = (options: unknown): string =>
+    options && typeof options === "object" && typeof (options as { toolCallId?: unknown }).toolCallId === "string"
+      ? (options as { toolCallId: string }).toolCallId
+      : "";
   // AWG-S2 outermost write gate. Verification runs before any approval preview
   // is minted; invalid evidence therefore becomes a same-turn validation
   // receipt instead of a waste approval card. Successful verification is kept
@@ -690,40 +697,41 @@ export function buildAgentTools(ctx: {
         runtimeState: groundingState,
       });
     definition.needsApproval = (async (input: unknown, options: unknown) => {
-      const verification = await verify(input);
-      const toolCallId =
-        options && typeof options === "object" && typeof (options as { toolCallId?: unknown }).toolCallId === "string"
-          ? (options as { toolCallId: string }).toolCallId
-          : "";
-      if (toolCallId) rememberBeforeWriteVerification(toolCallId, input, verification);
-      if (!verification.ok) return false;
+      const toolCallId = toolCallIdOf(options);
+      // AI SDK re-runs needsApproval for every *approved* approval before it
+      // executes. The persisted/displayed input is the stripped business JSON
+      // (fieldEvidence removed), so reattach the evidence accepted for this
+      // same toolCallId exactly like execute does.
+      const prior = toolCallId ? peekBeforeWriteVerificationIncludingConsumed(toolCallId) : undefined;
+      const verification = await verify(withPriorFieldEvidence(input, prior));
+      const approvedResume = toolCallId ? isApprovedApprovalResume(options, toolCallId) : false;
+      if (toolCallId && (!approvedResume || verification.ok)) {
+        rememberBeforeWriteVerification(toolCallId, input, verification);
+      }
+      if (!verification.ok) return approvedResume;
       const needsApproval =
         typeof originalNeedsApproval === "function"
           ? await originalNeedsApproval(verification.input, options)
           : originalNeedsApproval === true;
+      // The user already approved a card that was only minted after a
+      // successful verification. Returning false here would make the SDK
+      // settle the call as a denial (output-denied + approved:true) and
+      // silently skip the write. The original gate still ran above so its
+      // preview/CAS cache is refreshed against the current watermark; execute
+      // consumes that result and returns no-change, conflict, or validation
+      // receipts instead of writing when the write is no longer legal.
+      if (approvedResume) return true;
       return ctx.permissionMode === "rules" && hasDerivedGroundedEvidence(verification) ? true : needsApproval;
     }) as never;
     definition.execute = (async (input: unknown, options: unknown) => {
-      const toolCallId =
-        options && typeof options === "object" && typeof (options as { toolCallId?: unknown }).toolCallId === "string"
-          ? (options as { toolCallId: string }).toolCallId
-          : "";
+      const toolCallId = toolCallIdOf(options);
       const cached = toolCallId ? consumeBeforeWriteVerification(toolCallId, input) : undefined;
       // Approval editing intentionally hides fieldEvidence from the business
       // JSON. When the committed input differs only because that aid is absent,
       // reattach the evidence accepted for this same toolCallId and verify the
       // edited values again rather than trusting the original result blindly.
-      const prior = !cached && toolCallId ? peekBeforeWriteVerification(toolCallId) : undefined;
-      const inputForVerification =
-        prior?.ok &&
-        input &&
-        typeof input === "object" &&
-        !Array.isArray(input) &&
-        !("fieldEvidence" in (input as Record<string, unknown>)) &&
-        Object.keys(prior.evidence).length > 0
-          ? { ...(input as Record<string, unknown>), fieldEvidence: prior.evidence }
-          : input;
-      const verification = cached ?? (await verify(inputForVerification));
+      const prior = !cached && toolCallId ? peekBeforeWriteVerificationIncludingConsumed(toolCallId) : undefined;
+      const verification = cached ?? (await verify(withPriorFieldEvidence(input, prior)));
       if (!verification.ok) return writeGroundingValidationPayload(name, input, verification.validationError);
       const retryId = verification.addJobRetryId;
       const retries = groundingState.addJobRetries;

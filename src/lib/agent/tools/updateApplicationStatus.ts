@@ -24,7 +24,10 @@ import {
   rememberWriteDiffPreview,
 } from "../writeDiffPreview.server";
 import { writeCasConflictPayload } from "../beforeWriteVerify";
-import type { AgentConversationContextV1 } from "../conversationContext";
+import {
+  resolveObservedEntityState,
+  type ObservedEntityStateSource,
+} from "../conversationContext";
 
 const SAVE_FAILED = "Updating the application progress failed. Try again, or edit it from the Jobs page.";
 const NO_JOB = "No job was specified, and no job is open on the current page. Call list_jobs and pass the id of the job the user means.";
@@ -46,7 +49,7 @@ function failed(
 export function buildUpdateApplicationStatusTool(
   userId: string,
   pageJobId?: string,
-  options?: { canonical?: boolean; request?: ConversationRequest; observedEntityState?: AgentConversationContextV1["observedEntityState"] },
+  options?: { canonical?: boolean; request?: ConversationRequest; observedEntityState?: ObservedEntityStateSource },
 ) {
   const canonical = options?.canonical === true;
   return tool({
@@ -60,7 +63,7 @@ export function buildUpdateApplicationStatusTool(
         pageJobId,
         rawInput: (raw ?? {}) as Record<string, unknown>,
         canonicalJobs: canonical,
-        observedEntityState: options?.observedEntityState,
+        observedEntityState: resolveObservedEntityState(options?.observedEntityState),
       });
       rememberWriteDiffPreview(approval.toolCallId, raw ?? {}, preview);
       return !preview.noChanges && !preview.casConflict;
@@ -72,7 +75,7 @@ export function buildUpdateApplicationStatusTool(
         pageJobId,
         rawInput: (raw ?? {}) as Record<string, unknown>,
         canonicalJobs: canonical,
-        observedEntityState: options?.observedEntityState,
+        observedEntityState: resolveObservedEntityState(options?.observedEntityState),
       });
       const rawJobId = typeof (raw as { jobId?: unknown } | undefined)?.jobId === "string" ? (raw as { jobId: string }).jobId.trim() : "";
       if (writePreview.casConflict) {

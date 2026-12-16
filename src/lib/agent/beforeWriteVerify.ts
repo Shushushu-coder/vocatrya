@@ -122,18 +122,18 @@ function readBeforeWriteVerification(
   return row.result;
 }
 
-export function peekBeforeWriteVerification(
+export function peekBeforeWriteVerificationIncludingConsumed(
   toolCallId: string,
   input?: unknown,
 ): BeforeWriteVerifyResult | undefined {
-  return readBeforeWriteVerification(toolCallId, input, false);
+  return readBeforeWriteVerification(toolCallId, input, true);
 }
 
 export function peekBeforeWriteVerificationForDisplay(
   toolCallId: string,
   input?: unknown,
 ): BeforeWriteVerifyResult | undefined {
-  return readBeforeWriteVerification(toolCallId, input, true);
+  return peekBeforeWriteVerificationIncludingConsumed(toolCallId, input);
 }
 
 export function consumeBeforeWriteVerification(
@@ -146,6 +146,35 @@ export function consumeBeforeWriteVerification(
   if (input !== undefined && row.inputKey !== stableInputKey(input)) return undefined;
   row.consumed = true;
   return row.result;
+}
+
+/** Reattach the evidence accepted for the same toolCallId when the committed
+ * (displayed/edited) business input no longer carries fieldEvidence. */
+export function withPriorFieldEvidence(
+  input: unknown,
+  prior: BeforeWriteVerifyResult | undefined,
+): unknown {
+  if (!prior?.ok || !isRecord(input) || "fieldEvidence" in input) return input;
+  if (Object.keys(prior.evidence).length === 0) return input;
+  return { ...input, fieldEvidence: prior.evidence };
+}
+
+/** True when needsApproval is being re-evaluated by the AI SDK for a tool call
+ * whose approval request the user has already approved (approval resume). */
+export function isApprovedApprovalResume(options: unknown, toolCallId: string): boolean {
+  if (!isRecord(options) || !Array.isArray(options.messages)) return false;
+  const approvalIds = new Set<string>();
+  const approvedIds = new Set<string>();
+  for (const message of options.messages) {
+    if (!isRecord(message) || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (!isRecord(part) || typeof part.approvalId !== "string") continue;
+      if (part.type === "tool-approval-request" && part.toolCallId === toolCallId) approvalIds.add(part.approvalId);
+      if (part.type === "tool-approval-response" && part.approved === true) approvedIds.add(part.approvalId);
+    }
+  }
+  for (const id of approvalIds) if (approvedIds.has(id)) return true;
+  return false;
 }
 
 export function stripFieldEvidence<T>(input: T): T {

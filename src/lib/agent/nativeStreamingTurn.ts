@@ -303,6 +303,18 @@ export async function runNativeStreamingTurn(
     : input.executionPlan?.unlockedToolGroups ?? input.conversationContext?.unlockedToolGroups;
   const toolGroupUnlocks = createToolGroupUnlockState(initialUnlockGroups);
 
+  const workspaceTruthDelta = conversationId && input.conversationContext
+    ? await prepareWorkspaceTruthDelta({
+        userId,
+        conversationId,
+        conversationContext: input.conversationContext,
+        path: "api",
+      })
+    : {};
+  if (workspaceTruthDelta.context && input.conversationContext) {
+    input.conversationContext.observedEntityState = workspaceTruthDelta.context.observedEntityState;
+  }
+
   const rawTools: ToolSet = toolsEnabled
     ? wrapToolsForConcurrentIsolation(
         sortToolsDeterministically(
@@ -380,18 +392,6 @@ export async function runNativeStreamingTurn(
       : conversationId
         ? lastPagePointerByConversation.get(conversationId) ?? null
         : null;
-
-  const workspaceTruthDelta = conversationId && input.conversationContext
-    ? await prepareWorkspaceTruthDelta({
-        userId,
-        conversationId,
-        conversationContext: input.conversationContext,
-        path: "api",
-      })
-    : {};
-  if (workspaceTruthDelta.context && input.conversationContext) {
-    input.conversationContext.observedEntityState = workspaceTruthDelta.context.observedEntityState;
-  }
 
   const built = await buildNativeModelMessages({
     systemPrompt: system,
