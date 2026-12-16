@@ -16,6 +16,7 @@ import {
 } from "@/lib/agent/conversationContext";
 import { admitConversationRequest, finishConversationRequest, type ConversationRequest } from "@/lib/agent/conversationRequest";
 import { buildAgentTools } from "@/lib/agent/tools";
+import { renderQuestionAnswerMarkdown } from "@/lib/questions/createQuestionFromNames";
 import { resetDisposableDb, seedAccount } from "../helpers/backupTestDb";
 
 const ctx = await vi.hoisted(async () => {
@@ -296,6 +297,124 @@ describe("AWG approval resume and CAS watermark closure", () => {
       (part) => part.type === "tool-update_job" && part.toolCallId === "tc-update-job-approved",
     );
     expect(receipt).toMatchObject({ state: "output-available", output: { updated: true } });
+  });
+
+  it("executes an edited approved questions_write exactly once against only the target row", async () => {
+    const questionRow = await appPrisma.question.create({
+      data: {
+        createdBy: userId,
+        question: "Tell me about a production incident you handled",
+        answer: null,
+        isActive: true,
+      },
+    });
+    const userMsg = userMessage("帮我把这道 incident 题的答案补完整。", "u-question-approval");
+    const conversation = await appPrisma.chatConversation.create({
+      data: {
+        userId,
+        executionPath: "API_STREAM",
+        context: serializeConversationContext({
+          version: 1,
+          items: [],
+          permissionMode: "ask",
+          unlockedToolGroups: ["questions"],
+        }),
+        messages: "[]",
+      },
+    });
+    const sendRequest = await admitConversationRequest({
+      userId,
+      conversationId: conversation.id,
+      requestId: crypto.randomUUID(),
+      expectedRevision: conversation.revision,
+      operation: "send",
+      newMessage: userMsg,
+    }, appPrisma);
+    sendRequest.responseMessageId = "a-question-write-proposal";
+    const proposedInput = {
+      action: "update",
+      questionId: questionRow.id,
+      answer: "The model proposed this complete incident answer.",
+    };
+
+    const first = await runTurn({
+      messages: sendRequest.messages,
+      permissionMode: "ask",
+      languageModel: toolCallLanguageModel("tc-question-write-approved", "questions_write", proposedInput),
+      request: sendRequest,
+      conversationId: conversation.id,
+      conversationContext: parseConversationContext(conversation.context),
+    });
+    expect(first.result.paused).toBe(true);
+    expect(first.chunks.some((chunk) => chunk.type === "tool-approval-request")).toBe(true);
+    expect((await appPrisma.question.findUniqueOrThrow({ where: { id: questionRow.id } })).answer).toBeNull();
+    const proposalInputChunk = first.chunks.find(
+      (chunk) => chunk.type === "tool-input-available" && chunk.toolCallId === "tc-question-write-approved",
+    ) as { toolMetadata?: { vocatrya?: { originalVersions?: Record<string, unknown> } } } | undefined;
+    expect(proposalInputChunk?.toolMetadata?.vocatrya?.originalVersions?.question).toMatchObject({
+      hash: expect.any(String),
+      length: expect.any(Number),
+    });
+    expect(proposalInputChunk?.toolMetadata?.vocatrya?.originalVersions?.answer).toBeNull();
+
+    const pendingAssistant = {
+      id: sendRequest.responseMessageId,
+      role: "assistant",
+      parts: [{
+        type: "tool-questions_write",
+        toolCallId: "tc-question-write-approved",
+        state: "approval-requested",
+        input: proposedInput,
+        approval: { id: "ap-question-write-approved" },
+        toolMetadata: proposalInputChunk?.toolMetadata,
+      }],
+    } as unknown as UIMessage;
+    await finishConversationRequest(sendRequest, [...sendRequest.messages, pendingAssistant], appPrisma);
+
+    const correctedAnswer = "The user corrected this exact incident answer before approval.";
+    const pendingRow = await appPrisma.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    const approvalRequest = await admitConversationRequest({
+      userId,
+      conversationId: conversation.id,
+      requestId: crypto.randomUUID(),
+      expectedRevision: pendingRow.revision,
+      operation: "approval",
+      approvalId: "ap-question-write-approved",
+      decision: true,
+      editedInput: { action: "update", questionId: questionRow.id, answer: correctedAnswer },
+    }, appPrisma);
+    approvalRequest.responseMessageId = approvalRequest.messages.at(-1)?.role === "assistant"
+      ? approvalRequest.messages.at(-1)!.id
+      : "a-question-write-approval";
+
+    const second = await runTurn({
+      messages: approvalRequest.messages,
+      permissionMode: "ask",
+      languageModel: textOnlyModel("已写入这条题库答案。"),
+      request: approvalRequest,
+      conversationId: conversation.id,
+      conversationContext: parseConversationContext(pendingRow.context),
+    });
+    expect(second.chunks.some((chunk) => chunk.type === "tool-output-denied")).toBe(false);
+    const outputChunk = second.chunks.find((chunk) => chunk.type === "tool-output-available") as
+      | { output?: { action?: string; saved?: boolean; noChanges?: boolean; changedFields?: string[]; validationError?: string } }
+      | undefined;
+    expect(outputChunk?.output).toMatchObject({
+      action: "update",
+      saved: true,
+      noChanges: false,
+    });
+    expect(outputChunk?.output?.validationError).toBeUndefined();
+    expect(outputChunk?.output?.changedFields).toEqual(["answer"]);
+
+    const independent = new (await import("@prisma/client")).PrismaClient({ datasources: { db: { url: ctx.url } } });
+    try {
+      const after = await independent.question.findUniqueOrThrow({ where: { id: questionRow.id } });
+      expect(after.answer).toBe(renderQuestionAnswerMarkdown(correctedAnswer));
+      expect(after.question).toBe("Tell me about a production incident you handled");
+    } finally {
+      await independent.$disconnect();
+    }
   });
 
   it("keeps evidence available for an idempotent replay after the first execution consumed verification", async () => {

@@ -327,4 +327,150 @@ describe("AgentApprovalCard", () => {
     );
     expect(container).toBeEmptyDOMElement();
   });
+
+  describe("questions_write approvals (AWR-S1)", () => {
+    const questionPart = (overrides: Record<string, unknown> = {}) =>
+      ({
+        type: "tool-questions_write",
+        toolCallId: "q1",
+        state: "approval-requested",
+        approval: { id: "ap1" },
+        input: { action: "update", questionId: "q-uuid-1", answer: "new answer body" },
+        ...overrides,
+      }) as any;
+
+    it("positions an update by stem and folder, demoting the UUID to technical detail", () => {
+      render(
+        <AgentApprovalCard
+          part={questionPart({
+            toolMetadata: {
+              vocatrya: {
+                writeTarget: {
+                  questionId: "q-uuid-1",
+                  question: "How do you handle conflict in a team?",
+                  folder: "Behavioral",
+                },
+              },
+            },
+          })}
+          onRespond={vi.fn()}
+        />,
+      );
+      expect(screen.getByText("How do you handle conflict in a team?")).toBeInTheDocument();
+      expect(screen.getByText("Behavioral")).toBeInTheDocument();
+      expect(screen.getByTestId("question-write-target-id")).toBeInTheDocument();
+    });
+
+    it("shows a null folder target as explicitly unfiled rather than omitting positioning", () => {
+      render(
+        <AgentApprovalCard
+          part={questionPart({
+            toolMetadata: {
+              vocatrya: {
+                writeTarget: {
+                  questionId: "q-uuid-1",
+                  question: "How do you handle conflict in a team?",
+                  folder: null,
+                },
+              },
+            },
+          })}
+          onRespond={vi.fn()}
+        />,
+      );
+      expect(screen.getByText("Unfiled")).toBeInTheDocument();
+    });
+
+    it("renders stored-HTML answer diffs as visible text, never markup", () => {
+      const { container } = render(
+        <AgentApprovalCard
+          part={questionPart({
+            toolMetadata: {
+              vocatrya: {
+                fieldDiffs: [
+                  {
+                    field: "answer",
+                    before: "<p>old <strong>visible</strong> answer</p>",
+                    after: "<p>new visible answer</p>",
+                  },
+                ],
+              },
+            },
+          })}
+          onRespond={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("agent-write-field-diffs")).toBeInTheDocument();
+      expect(screen.getByText(/old\s+visible\s+answer/)).toBeInTheDocument();
+      expect(screen.getByText(/new visible answer/)).toBeInTheDocument();
+      expect(container.querySelector("strong")).toBeNull();
+    });
+
+    it("collapses long diff values behind an expand toggle that reveals the full text", async () => {
+      const longAnswer = `<p>${"detailed answer segment ".repeat(20)}</p>`;
+      render(
+        <AgentApprovalCard
+          part={questionPart({
+            toolMetadata: {
+              vocatrya: {
+                fieldDiffs: [{ field: "answer", before: "<p>short</p>", after: longAnswer }],
+              },
+            },
+          })}
+          onRespond={vi.fn()}
+        />,
+      );
+      const fullText = "detailed answer segment ".repeat(20).trim();
+      expect(screen.queryByText(fullText)).not.toBeInTheDocument();
+      await userEvent.click(screen.getAllByRole("button", { name: "Show all" })[0]!);
+      expect(screen.getByText(new RegExp(fullText.slice(0, 60)))).toBeInTheDocument();
+    });
+
+    it("marks an explicit empty answer as cleared rather than absent", () => {
+      render(
+        <AgentApprovalCard
+          part={questionPart({
+            input: { action: "update", questionId: "q-uuid-1", answer: "" },
+            toolMetadata: {
+              vocatrya: {
+                fieldDiffs: [
+                  { field: "answer", before: "<p>prior answer</p>", after: null, cleared: true },
+                ],
+              },
+            },
+          })}
+          onRespond={vi.fn()}
+        />,
+      );
+      expect(screen.getAllByText(/cleared/i).length).toBeGreaterThan(0);
+    });
+
+    it("marks pre-screened duplicate items on batch create approvals", () => {
+      render(
+        <AgentApprovalCard
+          part={questionPart({
+            input: {
+              action: "create",
+              items: [
+                { question: "What is a closure?", answer: "a".repeat(12) },
+                { question: "Explain event delegation", answer: "b".repeat(12) },
+              ],
+            },
+            toolMetadata: {
+              vocatrya: {
+                createItems: [
+                  { index: 0, question: "What is a closure?", duplicate: true },
+                  { index: 1, question: "Explain event delegation", duplicate: false },
+                ],
+              },
+            },
+          })}
+          onRespond={vi.fn()}
+        />,
+      );
+      expect(screen.getByText("What is a closure?")).toBeInTheDocument();
+      expect(screen.getByTestId("question-duplicate-badge")).toBeInTheDocument();
+      expect(screen.getAllByTestId("question-duplicate-badge")).toHaveLength(1);
+    });
+  });
 });

@@ -477,6 +477,7 @@ export function buildAgentTools(ctx: {
     query_workspace_sql: buildQueryWorkspaceSqlTool(ctx.userId),
     questions_write: buildQuestionsWriteTool(ctx.userId, {
       request: ctx.request,
+      messages: ctx.messages,
     }),
     get_job: buildGetJobTool(ctx.userId, ctx.pageContext?.jobId),
     // P0-3 interview records: read is role-scoped by the allowlist; the write

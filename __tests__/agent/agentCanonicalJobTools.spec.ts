@@ -14,6 +14,23 @@ vi.mock("@/lib/agent/canonicalJobRead", () => ({
   getJobsForAgent: vi.fn(),
 }));
 
+// The approval-gate probes in this file assert mode mediation only. The
+// question-write preview performs SQLite reads in production; here it is
+// stubbed to a never-a-no-op result so the gate decision reflects the wiring
+// under test rather than a database this suite intentionally does not own.
+vi.mock("@/lib/agent/writeDiffPreview.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agent/writeDiffPreview.server")>();
+  return {
+    ...actual,
+    previewQuestionsWrite: vi.fn().mockResolvedValue({
+      input: {},
+      changedFields: [],
+      fieldDiffs: [],
+      noChanges: false,
+    }),
+  };
+});
+
 const list = listJobsForAgent as unknown as ReturnType<typeof vi.fn>;
 const get = getJobForAgent as unknown as ReturnType<typeof vi.fn>;
 const getMany = getJobsForAgent as unknown as ReturnType<typeof vi.fn>;
@@ -91,11 +108,27 @@ describe("list_jobs and get_job", () => {
       expect(pilotTools.questions_write.needsApproval).toBeTypeOf("function");
       const gate = pilotTools.questions_write.needsApproval as (
         input?: Record<string, unknown>,
+        approval?: { toolCallId: string },
       ) => boolean | Promise<boolean>;
-      // Editing existing questions always requires approval in every mode;
-      // low-risk local create only lifts in rules mode (MHNL-S3).
-      expect(await gate({ action: "update" })).toBe(true);
-      expect(await gate({ action: "create" })).toBe(permissionMode !== "rules");
+      // Editing existing questions keeps its approval gate in every mode;
+      // low-risk local create only lifts in rules mode (MHNL-S3). These are
+      // schema-valid probes, and the preview mock above marks them as real
+      // changes, so the gate decision exercises the mode-mediation layer
+      // rather than validation, corrective-input, or no-change filtering.
+      const updateProbe = {
+        action: "update",
+        questionId: "probe-question",
+        answer: "Probe replacement answer.",
+      };
+      const createProbe = {
+        action: "create",
+        items: [{ question: "Probe question?", answer: "Probe reference answer." }],
+      };
+      expect(await gate(updateProbe, { toolCallId: "tc-probe" })).toBe(true);
+      // Regression: mediation/probe paths may omit the SDK options object;
+      // the gate must validate input instead of dereferencing toolCallId.
+      expect(await gate(updateProbe)).toBe(true);
+      expect(await gate(createProbe, { toolCallId: "tc-probe" })).toBe(permissionMode !== "rules");
 
       const reflectTools = buildAgentTools({
         ...toolCtx,

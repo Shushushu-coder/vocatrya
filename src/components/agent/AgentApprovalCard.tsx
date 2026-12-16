@@ -25,7 +25,10 @@ import {
 } from "@/lib/extensions/feishu/constants";
 import { feishuCopy, type FeishuCopyKey } from "@/lib/extensions/feishu/copy";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
+import { AgentWriteFieldDiffList } from "@/components/agent/AgentWriteFieldDiffs";
 import { readAgentWriteFieldDiffs, type AgentWriteFieldDiff } from "@/lib/agent/writeDiffs";
+
+export { AgentWriteFieldDiffList };
 
 type Respond = (r: {
   id: string;
@@ -48,44 +51,6 @@ function Row({ label, value }: { label: string; value?: string }) {
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
-}
-
-function diffValueText(value: unknown, emptyLabel: string): string {
-  if (value === null || value === undefined || value === "") return emptyLabel;
-  const raw = typeof value === "string" ? value : JSON.stringify(value);
-  return raw.length > 160 ? `${raw.slice(0, 157)}…` : raw;
-}
-
-export function AgentWriteFieldDiffList({ diffs }: { diffs: AgentWriteFieldDiff[] }) {
-  const { t } = useI18n();
-  if (diffs.length === 0) return null;
-  const emptyLabel = t("agent.writeDiffEmpty");
-  return (
-    <div className="mt-2 rounded-sm border bg-muted/20 p-2" data-testid="agent-write-field-diffs">
-      <p className="text-xs font-medium text-muted-foreground">{t("agent.writeDiffTitle")}</p>
-      <div className="mt-1 space-y-1">
-        {diffs.map((row) => (
-          <div key={row.field} className="grid grid-cols-[7rem_1fr] gap-2 text-xs">
-            <span className="break-words font-medium">{row.field}</span>
-            <span className="min-w-0 break-words">
-              {row.wasUserConfirmed ? (
-                <Badge variant="destructive" className="mr-1 align-middle text-[10px]" data-testid="agent-user-confirmed-conflict">
-                  {t("agent.writeDiffUserConfirmed")}
-                </Badge>
-              ) : null}
-              <span className="text-red-600 line-through decoration-red-600/60 dark:text-red-400">
-                {diffValueText(row.before, emptyLabel)}
-              </span>
-              <span className="mx-1 text-muted-foreground">→</span>
-              <span className="text-emerald-700 dark:text-emerald-400">
-                {row.cleared ? t("agent.writeDiffCleared") : diffValueText(row.after, emptyLabel)}
-              </span>
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 export function AgentDerivedEvidenceList({ evidence }: { evidence: Record<string, string> }) {
@@ -119,6 +84,28 @@ function vocatryaToolMetadata(part: ToolUIPart): Record<string, unknown> | null 
 
 export function toolPartWriteFieldDiffs(part: ToolUIPart): AgentWriteFieldDiff[] {
   return readAgentWriteFieldDiffs(vocatryaToolMetadata(part)?.fieldDiffs);
+}
+
+export function toolPartWriteTarget(part: ToolUIPart): Record<string, string | null> | undefined {
+  const raw = vocatryaToolMetadata(part)?.writeTarget;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).filter(
+      (entry): entry is [string, string | null] => typeof entry[1] === "string" || entry[1] === null,
+    ),
+  );
+}
+
+export function toolPartCreateItems(part: ToolUIPart): { index: number; question: string; duplicate: boolean }[] {
+  const raw = vocatryaToolMetadata(part)?.createItems;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((row) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return [];
+    const item = row as Record<string, unknown>;
+    return typeof item.index === "number" && typeof item.question === "string"
+      ? [{ index: item.index, question: item.question, duplicate: item.duplicate === true }]
+      : [];
+  });
 }
 
 export function toolPartDerivedEvidence(part: ToolUIPart): Record<string, string> {
@@ -309,7 +296,15 @@ function InterviewWriteBody({ input }: { input: Record<string, unknown> }) {
   );
 }
 
-function QuestionsWriteBody({ input }: { input: Record<string, unknown> }) {
+function QuestionsWriteBody({
+  input,
+  writeTarget,
+  createItems,
+}: {
+  input: Record<string, unknown>;
+  writeTarget?: Record<string, string | null>;
+  createItems?: { index: number; question: string; duplicate: boolean }[];
+}) {
   const { t } = useI18n();
   const tagsOf = (value: unknown) =>
     Array.isArray(value)
@@ -322,10 +317,20 @@ function QuestionsWriteBody({ input }: { input: Record<string, unknown> }) {
     // clear-answer operation and must stay visible on the approval card.
     const answer = typeof input.answer === "string" ? input.answer : undefined;
     const tags = tagsOf(input.tags);
+    // The stem positions the write for the user; the UUID is a technical
+    // detail, demoted out of the primary target row (AWR-S1).
+    const stem = writeTarget?.question ?? question ?? undefined;
+    const folder = writeTarget && Object.prototype.hasOwnProperty.call(writeTarget, "folder")
+      ? writeTarget.folder ?? t("questions.unfiled")
+      : undefined;
     return (
       <div className="mt-1">
-        <Row label={t("agent.questionWriteTarget")} value={text(input.questionId)} />
-        {question !== undefined ? (
+        <Row
+          label={t("agent.questionWriteTarget")}
+          value={stem ?? text(input.questionId) ?? "—"}
+        />
+        {folder ? <Row label={t("questions.folder")} value={folder} /> : null}
+        {question !== undefined && stem !== undefined && question !== stem ? (
           <Row label={t("agent.questionWriteQuestion")} value={question} />
         ) : null}
         {answer !== undefined ? (
@@ -339,6 +344,11 @@ function QuestionsWriteBody({ input }: { input: Record<string, unknown> }) {
           </div>
         ) : null}
         {tags !== undefined ? <Row label={t("common.tags")} value={tags || "—"} /> : null}
+        {text(input.questionId) ? (
+          <p className="mt-1 font-mono text-[10px] text-muted-foreground/70" data-testid="question-write-target-id">
+            ID: {text(input.questionId)}
+          </p>
+        ) : null}
         <p className="mt-1 text-xs text-muted-foreground">
           {t("agent.questionUpdateApprovalHint")}
         </p>
@@ -362,9 +372,17 @@ function QuestionsWriteBody({ input }: { input: Record<string, unknown> }) {
           {items.map((item, index) => {
             const answer = text(item.answer);
             const tags = tagsOf(item.tags);
+            const duplicate = createItems?.find((row) => row.index === index)?.duplicate === true;
             return (
               <li key={index} className="rounded-sm border bg-muted/20 p-2">
-                <p className="break-words text-sm">{text(item.question) ?? "—"}</p>
+                <p className="break-words text-sm">
+                  {text(item.question) ?? "—"}
+                  {duplicate ? (
+                    <Badge variant="secondary" className="ml-2 align-middle text-[10px]" data-testid="question-duplicate-badge">
+                      {t("agent.questionDuplicateBadge")}
+                    </Badge>
+                  ) : null}
+                </p>
                 {tags ? (
                   <p className="mt-1 text-xs text-muted-foreground">
                     {t("common.tags")}: {tags}
@@ -582,11 +600,15 @@ export function AgentProposalInputBody({
   input,
   pastedText,
   priorMessages,
+  writeTarget,
+  createItems,
 }: {
   toolName: string;
   input: Record<string, unknown>;
   pastedText?: string;
   priorMessages?: readonly UIMessage[];
+  writeTarget?: Record<string, string | null>;
+  createItems?: { index: number; question: string; duplicate: boolean }[];
 }) {
   switch (toolName) {
     case "add_job":
@@ -600,7 +622,7 @@ export function AgentProposalInputBody({
     case "interview_write":
       return <InterviewWriteBody input={input} />;
     case "questions_write":
-      return <QuestionsWriteBody input={input} />;
+      return <QuestionsWriteBody input={input} writeTarget={writeTarget} createItems={createItems} />;
     case "match_job":
       return <MatchJobBody input={input} />;
     case "update_job":
@@ -697,6 +719,8 @@ export function AgentApprovalCard({
         input={input}
         pastedText={pastedText}
         priorMessages={priorMessages}
+        writeTarget={toolPartWriteTarget(part)}
+        createItems={toolPartCreateItems(part)}
       />
       <AgentWriteFieldDiffList diffs={toolPartWriteFieldDiffs(part)} />
       <AgentDerivedEvidenceList evidence={toolPartDerivedEvidence(part)} />

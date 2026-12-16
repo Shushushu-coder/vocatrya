@@ -43,6 +43,7 @@ import {
 } from "@/components/agent/AgentToolTimelineGroup";
 import { AgentToolRunningCard } from "@/components/agent/AgentToolRunningCard";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
+import { useQuestionWriteBroadcast } from "@/components/agent/useQuestionWriteBroadcast";
 import { assistantAnswerCopyText } from "@/lib/agent/answerCopyText";
 import { regenerateTailHasWriteReceipt } from "@/lib/agent/writeReceipt";
 import { resolvePastedText } from "@/lib/agent/paste";
@@ -280,6 +281,9 @@ export function AgentChatMessages() {
     failedStep,
   } = useAgentChat();
   const [dismissed, setDismissed] = useState(false);
+  // AWR-S1.5: propagate settled streaming question writes to same-window
+  // question views so they resync affected rows without a manual reload.
+  useQuestionWriteBroadcast(messages);
 
   const pastedText = resolvePastedText(messages);
   const showContinue =

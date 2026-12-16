@@ -10,6 +10,7 @@ import {
   restoreProposalSourceAction,
   withdrawOperationProposalAction,
 } from "@/actions/operationProposal.actions";
+import { QUESTIONS_CHANGED_EVENT } from "@/lib/questions/questionsChangedEvent";
 
 vi.mock("@/actions/operationProposal.actions", () => ({
   decideOperationProposalAction: vi.fn(),
@@ -104,6 +105,111 @@ describe("AgentProposalStatus", () => {
     expect(await screen.findByText("Written to Notion")).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 50));
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("republishes a succeeded durable question write into the same-window questions-changed event", async () => {
+    get.mockResolvedValue({
+      success: true,
+      data: dto({
+        toolName: "questions_write",
+        derived: "succeeded",
+        outcomeStatus: "SUCCEEDED",
+        outcome: {
+          action: "update",
+          status: "ok",
+          saved: true,
+          questionId: "q-durable-1",
+          question: "Durable question",
+          noChanges: false,
+          changedFields: ["answer"],
+        },
+      }),
+    } as never);
+    const events: CustomEvent[] = [];
+    const listener = (event: Event) => events.push(event as CustomEvent);
+    window.addEventListener(QUESTIONS_CHANGED_EVENT, listener);
+    try {
+      render(<AgentProposalStatus proposalId="p1" />);
+      expect(await screen.findByText(/Durable question/)).toBeInTheDocument();
+      await waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]?.detail).toEqual({
+        updatedQuestionIds: ["q-durable-1"],
+        createdQuestionIds: [],
+      });
+    } finally {
+      window.removeEventListener(QUESTIONS_CHANGED_EVENT, listener);
+    }
+  });
+
+  it("renders durable question conflicts with keys, current visible values, and a target link", async () => {
+    get.mockResolvedValue({
+      success: true,
+      data: dto({
+        toolName: "questions_write",
+        derived: "failed",
+        outcomeStatus: "FAILED",
+        outcome: {
+          action: "update",
+          status: "failed",
+          saved: false,
+          questionId: "q-conflict-1",
+          validationError: "The answer of this question changed after the proposal was made, so nothing was written.",
+          conflictFields: ["answer"],
+          latestSnapshot: {
+            answer: { value: "<p>current <strong>visible</strong> answer</p>" },
+          },
+        },
+      }),
+    } as never);
+    render(<AgentProposalStatus proposalId="p1" />);
+    expect(await screen.findByText("Conflict keys: answer")).toBeInTheDocument();
+    expect(screen.getByText(/Current values: answer: current visible answer/)).toBeInTheDocument();
+    expect(screen.queryByText(/<strong>/)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the question" })).toHaveAttribute(
+      "href",
+      "/dashboard/questions?question=q-conflict-1",
+    );
+  });
+
+  it("renders durable create batch rows, duplicate links, and partial-failure details", async () => {
+    get.mockResolvedValue({
+      success: true,
+      data: dto({
+        toolName: "questions_write",
+        derived: "failed",
+        outcomeStatus: "FAILED",
+        outcome: {
+          action: "create",
+          status: "partial",
+          saved: true,
+          createdCount: 1,
+          duplicateCount: 1,
+          failedCount: 1,
+          items: [
+            { index: 0, question: "Created durable question", status: "created", questionId: "q-created" },
+            { index: 1, question: "Duplicate durable question", status: "duplicate", existingQuestionId: "q-existing" },
+            { index: 2, question: "Failed durable question", status: "failed", detail: "database rejected row" },
+          ],
+        },
+      }),
+    } as never);
+    const events: CustomEvent[] = [];
+    const listener = (event: Event) => events.push(event as CustomEvent);
+    window.addEventListener(QUESTIONS_CHANGED_EVENT, listener);
+    try {
+      render(<AgentProposalStatus proposalId="p1" />);
+      expect(await screen.findByText("Created durable question")).toBeInTheDocument();
+      expect(screen.getByText("Duplicate durable question")).toBeInTheDocument();
+      expect(screen.getByText("Failed durable question")).toBeInTheDocument();
+      expect(screen.getByText("database rejected row")).toBeInTheDocument();
+      expect(screen.getAllByRole("link", { name: "Open the question" })).toHaveLength(2);
+      // Even though the batch-level proposal is failed, its created row is a
+      // real persisted write and must reach same-window question views.
+      expect(events).toHaveLength(1);
+      expect(events[0]?.detail).toEqual({ updatedQuestionIds: [], createdQuestionIds: ["q-created"] });
+    } finally {
+      window.removeEventListener(QUESTIONS_CHANGED_EVENT, listener);
+    }
   });
 
   it("shows the action's failure message instead of silently refreshing", async () => {

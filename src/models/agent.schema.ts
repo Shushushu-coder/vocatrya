@@ -813,6 +813,7 @@ const questionTagsField = z
 export const AgentQuestionsWriteItemSchema = z.object({
   question: z
     .string()
+    .trim()
     .min(APP_CONSTANTS.MIN_QUESTION_LENGTH)
     .max(APP_CONSTANTS.MAX_QUESTION_LENGTH)
     .describe("The interview question text, in the user's wording."),
@@ -845,6 +846,7 @@ export const AgentQuestionsWriteSchema = z.object({
     .describe("Required for action='update': the id of the question to change, as returned by list_questions. Never invent an id."),
   question: z
     .string()
+    .trim()
     .min(APP_CONSTANTS.MIN_QUESTION_LENGTH)
     .max(APP_CONSTANTS.MAX_QUESTION_LENGTH)
     .optional()

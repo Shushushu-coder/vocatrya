@@ -60,6 +60,7 @@ import {
   type LocalProposalWriteToolName,
 } from "@/lib/agent/localProposalWrite";
 import { effectiveAgentToolNames } from "@/lib/agent/toolPermissions";
+import { readAgentWriteOriginalVersions } from "@/lib/agent/writeDiffs";
 import { resolveProposalApprovalSurface } from "@/lib/agent/operationProposal";
 import {
   mergeUserEditedFields,
@@ -853,6 +854,9 @@ async function executeLocalAgentWriteTask(
         userId: task.userId,
         rawInput: validated.data,
         db,
+        expectedOriginals: readAgentWriteOriginalVersions(
+          (material as { awgOriginalVersions?: unknown }).awgOriginalVersions,
+        ) ?? null,
       });
       if (result.status === "ok") {
         // Duplicates are a settled correct outcome, not an execution failure:
@@ -867,9 +871,13 @@ async function executeLocalAgentWriteTask(
         const code =
           result.status === "partial"
             ? "PARTIAL_QUESTION_WRITE"
-            : result.validationError
-              ? "VALIDATION_FAILED"
-              : "QUESTION_WRITE_FAILED";
+            : result.action === "update" && result.evidenceMissingFields?.length
+              ? "QUESTION_WRITE_EVIDENCE_MISSING"
+              : result.action === "update" && result.conflictFields?.length
+                ? "QUESTION_WRITE_CONFLICT"
+                : result.validationError
+                  ? "VALIDATION_FAILED"
+                  : "QUESTION_WRITE_FAILED";
         await settle({
           outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
           outcome: { ...result, tool: "questions_write", code },

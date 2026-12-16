@@ -487,3 +487,103 @@ describe("AgentResultCard", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });
+
+describe("AgentResultCard questions_write receipts (AWR-S1)", () => {
+  it("reports a semantic no-op instead of claiming the question was updated", () => {
+    render(
+      <AgentResultCard
+        part={outputPart("questions_write", {
+          action: "update",
+          status: "ok",
+          saved: true,
+          questionId: "q-noop",
+          question: "How do you handle conflict?",
+          noChanges: true,
+          changedFields: [],
+          fieldDiffs: [],
+        })}
+      />,
+    );
+    expect(screen.getByText(/already matches the approved content/i)).toBeInTheDocument();
+    expect(screen.queryByText("Updated this interview question.")).not.toBeInTheDocument();
+    expect(screen.getByText("How do you handle conflict?")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the question" })).toHaveAttribute(
+      "href",
+      "/dashboard/questions?question=q-noop",
+    );
+  });
+
+  it("reports waiting-period conflicts with field names and current visible values", () => {
+    const { container } = render(
+      <AgentResultCard
+        part={outputPart("questions_write", {
+          action: "update",
+          status: "failed",
+          saved: false,
+          questionId: "q-conflict",
+          conflictFields: ["answer"],
+          latestSnapshot: {
+            answer: { value: "<p>manual <strong>current</strong> answer</p>" },
+          },
+          validationError: "The answer changed after approval.",
+        })}
+      />,
+    );
+    expect(screen.getByText(/changed after approval; nothing was written/i)).toBeInTheDocument();
+    expect(screen.getByText(/Conflict keys: answer/i)).toBeInTheDocument();
+    expect(screen.getByText(/manual current answer/i)).toBeInTheDocument();
+    expect(container.querySelector("strong")).toBeNull();
+    expect(screen.getByRole("link", { name: "Open the question" })).toHaveAttribute(
+      "href",
+      "/dashboard/questions?question=q-conflict",
+    );
+  });
+
+  it("marks missing original-value evidence separately from waiting-period drift", () => {
+    render(
+      <AgentResultCard
+        part={outputPart("questions_write", {
+          action: "update",
+          status: "failed",
+          saved: false,
+          questionId: "q-missing-evidence",
+          conflictFields: ["answer"],
+          evidenceMissingFields: ["answer"],
+          latestSnapshot: {
+            answer: { value: "<p>current answer</p>" },
+          },
+          validationError: "Cannot safely verify this write because the original values captured during approval are missing for: answer.",
+        })}
+      />,
+    );
+    expect(screen.getByText(/original values captured for approval are missing/i)).toBeInTheDocument();
+    expect(screen.getByText(/Evidence-missing keys: answer/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Conflict keys: answer/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/changed after approval; nothing was written/i)).not.toBeInTheDocument();
+  });
+
+  it("links created and duplicate batch rows without hiding partial failures", () => {
+    render(
+      <AgentResultCard
+        part={outputPart("questions_write", {
+          action: "create",
+          status: "partial",
+          saved: true,
+          createdCount: 1,
+          duplicateCount: 1,
+          failedCount: 1,
+          items: [
+            { index: 0, question: "Created question", status: "created", questionId: "q-created" },
+            { index: 1, question: "Duplicate question", status: "duplicate", existingQuestionId: "q-existing" },
+            { index: 2, question: "Failed question", status: "failed", detail: "invalid" },
+          ],
+          newTags: [],
+        })}
+      />,
+    );
+    expect(screen.getByText(/Created 1, skipped 1 duplicates, failed 1/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Open the question" })).toHaveLength(2);
+    expect(screen.getByText("Failed question")).toBeInTheDocument();
+    expect(screen.getByText("invalid")).toBeInTheDocument();
+  });
+});

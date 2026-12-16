@@ -70,6 +70,14 @@ export type AgentOperationProposalDTO = {
   fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean; wasUserConfirmed?: boolean }[];
   /** Display-only original evidence for fields whose values required semantic conversion. */
   derivedEvidence?: Record<string, string>;
+  /** Entity-positioning evidence captured at freeze time (AWR-S1): for
+   * question writes the stem and folder, so cards never lean on the bare
+   * UUID for user-facing positioning. */
+  writeTarget?: Record<string, string | null>;
+  /** Freeze-time duplicate pre-screening for `questions_write` batch creates
+   * (AWR-S1): the approval card marks items that already exist so the user
+   * approves the real net-new count. */
+  createItems?: { index: number; question: string; duplicate: boolean }[];
   target?: string;
   contentSummary?: string;
   conversationId: string | null;

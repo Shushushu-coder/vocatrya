@@ -1560,6 +1560,666 @@ describe('Slice 2 write paths — direct execution & non-blocking proposal lifec
     });
   });
 
+  it('AWR-S1: questions_write update freezes diff evidence, originals and positioning into the durable material', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Tell me about a time you disagreed with a teammate',
+        answer: '<p>original stored answer</p>',
+        isActive: true,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-freeze',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'A rewritten answer with enough length to pass validation.',
+      },
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt.status).toBe('approval_required');
+    const row = await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } });
+    const material = JSON.parse(row.materialJson ?? '{}') as Record<string, unknown>;
+    // The approval card evidence and the waiting-period CAS basis both freeze
+    // into durable storage, so a restart between proposal and approval loses
+    // neither the diff display nor overwrite protection.
+    expect(material.awgFieldDiffs).toEqual([
+      expect.objectContaining({ field: 'answer', before: '<p>original stored answer</p>' }),
+    ]);
+    expect(material.awgOriginalVersions).toMatchObject({
+      answer: { hash: expect.any(String), length: expect.any(Number) },
+    });
+    expect(material.awgWriteTarget).toMatchObject({
+      questionId: seeded.id,
+      question: 'Tell me about a time you disagreed with a teammate',
+    });
+    const proposal = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(proposal?.writeTarget).toMatchObject({
+      questionId: seeded.id,
+      question: 'Tell me about a time you disagreed with a teammate',
+      folder: null,
+    });
+  });
+
+  it('AWR-S1: a waiting-period edit turns the approved execution into a conflict instead of an overwrite', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'How do you prioritize under pressure?',
+        answer: '<p>freeze time answer</p>',
+        isActive: true,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-conflict',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'The agent proposed this replacement answer.',
+      },
+      db,
+    });
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt.status).toBe('approval_required');
+
+    // The user edits the question directly while the proposal waits.
+    await db.question.update({
+      where: { id: seeded.id },
+      data: { answer: '<p>waiting period manual edit</p>' },
+    });
+
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+
+    // The manual edit survives untouched; the write is refused as a conflict.
+    const stored = await db.question.findUniqueOrThrow({ where: { id: seeded.id } });
+    expect(stored.answer).toBe('<p>waiting period manual edit</p>');
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'failed',
+      saved: false,
+      conflictFields: ['answer'],
+      code: 'QUESTION_WRITE_CONFLICT',
+    });
+    expect((settled?.outcome as Record<string, unknown> | null)?.latestSnapshot).toMatchObject({
+      answer: { value: '<p>waiting period manual edit</p>' },
+    });
+  });
+
+  it('AWR-S1: durable update fails closed when frozen original evidence is missing', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Describe a time you handled missing evidence carefully',
+        answer: '<p>evidence baseline answer</p>',
+        isActive: true,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-missing-evidence',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'replacement that must not overwrite without evidence',
+      },
+      db,
+    });
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt.status).toBe('approval_required');
+    const frozen = await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } });
+    const material = JSON.parse(frozen.materialJson ?? '{}') as Record<string, unknown>;
+    delete material.awgOriginalVersions;
+    await db.agentOperationProposal.update({
+      where: { id: frozen.id },
+      data: { materialJson: JSON.stringify(material) },
+    });
+
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+
+    expect((await db.question.findUniqueOrThrow({ where: { id: seeded.id } })).answer).toBe(
+      '<p>evidence baseline answer</p>',
+    );
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('failed');
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'failed',
+      saved: false,
+      code: 'QUESTION_WRITE_EVIDENCE_MISSING',
+      conflictFields: ['answer'],
+      evidenceMissingFields: ['answer'],
+    });
+    expect((settled?.outcome as Record<string, unknown> | null)?.latestSnapshot).toMatchObject({
+      answer: { value: '<p>evidence baseline answer</p>' },
+    });
+  });
+
+  it('AWR-S1: approval edits revalidate question diffs without retargeting or re-freezing CAS originals', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Describe a time you had to learn something quickly',
+        answer: '<p>freeze time answer</p>',
+        isActive: true,
+      },
+    });
+    const other = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Another existing interview question',
+        answer: '<p>other answer</p>',
+        isActive: true,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-edit',
+    });
+    const proposedAnswer = 'The agent proposed this replacement answer.';
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: proposedAnswer,
+      },
+      db,
+    });
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt.status).toBe('approval_required');
+    const frozenMaterial = JSON.parse(
+      (await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } })).materialJson ?? '{}',
+    ) as Record<string, unknown>;
+
+    // Retargeting an approval is a different write, not an edit of this one.
+    await expect(decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+      editedInput: {
+        action: 'update',
+        questionId: other.id,
+        answer: proposedAnswer,
+      },
+    })).rejects.toMatchObject({ code: 'PROPOSAL_INPUT_INVALID' });
+
+    const editedAnswer = 'The user edited this final answer before approval.';
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+      editedInput: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: editedAnswer,
+      },
+    });
+    expect(decision.state).toBe('approved');
+
+    const editedRow = await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } });
+    const editedInput = JSON.parse(editedRow.inputJson) as Record<string, unknown>;
+    const editedMaterial = JSON.parse(editedRow.materialJson ?? '{}') as Record<string, unknown>;
+    expect(editedInput).toMatchObject({ questionId: seeded.id, answer: editedAnswer });
+    expect(editedMaterial.awgFieldDiffs).toEqual([
+      expect.objectContaining({ field: 'answer', before: '<p>freeze time answer</p>' }),
+    ]);
+    expect(JSON.stringify(editedMaterial.awgFieldDiffs)).toContain('The user edited this final answer');
+    expect(JSON.stringify(editedMaterial.awgFieldDiffs)).not.toContain('The agent proposed this replacement');
+    expect(editedMaterial.awgOriginalVersions).toEqual(frozenMaterial.awgOriginalVersions);
+
+    await harnessRunnerTick(db);
+    const { renderQuestionAnswerMarkdown } = await import('@/lib/questions/createQuestionFromNames');
+    const stored = await db.question.findUniqueOrThrow({ where: { id: seeded.id } });
+    expect(stored.answer).toBe(renderQuestionAnswerMarkdown(editedAnswer));
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('succeeded');
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'ok',
+      saved: true,
+      changedFields: ['answer'],
+      userEditedFields: {
+        answer: { proposed: proposedAnswer, committed: editedAnswer },
+      },
+    });
+  });
+
+  it('AWR-S1: an approval-edit field introduced for the first time still uses the frozen full-field baseline', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const originalTag = await db.tag.create({
+      data: { createdBy: userId, label: 'Original Team Tag', value: 'original team tag' },
+    });
+    const manualTag = await db.tag.create({
+      data: { createdBy: userId, label: 'Manual Waiting Tag', value: 'manual waiting tag' },
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Tell me about a time you coordinated across teams',
+        answer: '<p>freeze time cross-team answer</p>',
+        isActive: true,
+        tags: { connect: [{ id: originalTag.id }] },
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-edit-new-field',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'agent proposed cross-team replacement answer',
+      },
+      db,
+    });
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt.status).toBe('approval_required');
+    const frozenMaterial = JSON.parse(
+      (await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } })).materialJson ?? '{}',
+    ) as Record<string, unknown>;
+    // The freeze captures every writable question field, even fields the model
+    // did not propose to change. That is what makes a later edit-introduced
+    // field safe without minting a new post-wait baseline.
+    expect(frozenMaterial.awgOriginalVersions).toMatchObject({
+      answer: { hash: expect.any(String), length: expect.any(Number) },
+      tags: { hash: expect.any(String), length: expect.any(Number) },
+    });
+
+    // The user changes tags directly while the answer-only proposal waits.
+    await db.question.update({
+      where: { id: seeded.id },
+      data: { tags: { set: [{ id: manualTag.id }] } },
+    });
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+      editedInput: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'user confirmed cross-team answer with a tag addition',
+        tags: ['Original Team Tag', 'Cross Team Evidence'],
+      },
+    });
+    expect(decision.state).toBe('approved');
+    const editedMaterial = JSON.parse(
+      (await db.agentOperationProposal.findUniqueOrThrow({ where: { id: receipt.proposalId } })).materialJson ?? '{}',
+    ) as Record<string, unknown>;
+    expect(editedMaterial.awgOriginalVersions).toEqual(frozenMaterial.awgOriginalVersions);
+
+    await harnessRunnerTick(db);
+    const stored = await db.question.findUniqueOrThrow({
+      where: { id: seeded.id },
+      include: { tags: true },
+    });
+    // The edit introduced tags for the first time, but their freeze-time
+    // original-tag basis is still authoritative: the waiting-period manual tag
+    // survives and the whole write (including the otherwise valid answer) is refused.
+    expect(stored.answer).toBe('<p>freeze time cross-team answer</p>');
+    expect(stored.tags.map((tag) => tag.label)).toEqual(['Manual Waiting Tag']);
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('failed');
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'failed',
+      saved: false,
+      conflictFields: ['tags'],
+    });
+  });
+
+  it('AWR-S1: editing an approval does not re-freeze over a waiting-period user edit', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const { renderQuestionAnswerMarkdown } = await import('@/lib/questions/createQuestionFromNames');
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Tell me about a time you resolved a production incident',
+        answer: renderQuestionAnswerMarkdown('freeze-time incident answer'),
+        isActive: true,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-edit-cas',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'agent proposed replacement incident answer',
+      },
+      db,
+    });
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt.status).toBe('approval_required');
+
+    // The user edits the same answer in the page while the proposal waits.
+    await db.question.update({
+      where: { id: seeded.id },
+      data: { answer: renderQuestionAnswerMarkdown('manual waiting-period incident answer') },
+    });
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+      editedInput: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'user-adjusted approved incident answer',
+      },
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+
+    const stored = await db.question.findUniqueOrThrow({ where: { id: seeded.id } });
+    expect(stored.answer).toBe(renderQuestionAnswerMarkdown('manual waiting-period incident answer'));
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('failed');
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'failed',
+      saved: false,
+      conflictFields: ['answer'],
+    });
+  });
+
+  it('AWR-S1: approval-editing an update back to stored content settles as an honest no-op', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const { renderQuestionAnswerMarkdown } = await import('@/lib/questions/createQuestionFromNames');
+    const storedMarkdown = 'The already stored answer body.';
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'What is your preferred way to receive feedback?',
+        answer: renderQuestionAnswerMarkdown(storedMarkdown),
+        isActive: true,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-edit-noop',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: 'A different proposed answer body.',
+      },
+      db,
+    });
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+      editedInput: {
+        action: 'update',
+        questionId: seeded.id,
+        answer: storedMarkdown,
+      },
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+
+    const stored = await db.question.findUniqueOrThrow({ where: { id: seeded.id } });
+    expect(stored.answer).toBe(renderQuestionAnswerMarkdown(storedMarkdown));
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('succeeded');
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'ok',
+      saved: true,
+      noChanges: true,
+      changedFields: [],
+    });
+  });
+
+  it('AWR-S1: a semantically unchanged update short-circuits without freezing a proposal', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const { renderQuestionAnswerMarkdown } = await import('@/lib/questions/createQuestionFromNames');
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'What are your greatest strengths?',
+        answer: renderQuestionAnswerMarkdown('I am strongest at systematic decomposition.'),
+        isActive: true,
+      },
+    });
+    const before = await db.agentOperationProposal.count({ where: { userId } });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-noop',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'update',
+        questionId: seeded.id,
+        // Whitespace/formatting differs, the rendered stored HTML is identical.
+        answer: 'I am strongest at systematic decomposition.\n',
+      },
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt).toMatchObject({
+      noChanges: true,
+      changedFields: [],
+      questionId: seeded.id,
+    });
+    expect(await db.agentOperationProposal.count({ where: { userId } })).toBe(before);
+  });
+
+  it('AWR-S1: an answer rendering to empty visible content is refused before any proposal', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'Describe your debugging process',
+        answer: '<p>existing answer</p>',
+        isActive: true,
+      },
+    });
+    const before = await db.agentOperationProposal.count({ where: { userId } });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-update-empty-render',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: { action: 'update', questionId: seeded.id, answer: '***' },
+      db,
+    });
+    expect(res.ok).toBe(false);
+    expect(await db.agentOperationProposal.count({ where: { userId } })).toBe(before);
+    const stored = await db.question.findUniqueOrThrow({ where: { id: seeded.id } });
+    expect(stored.answer).toBe('<p>existing answer</p>');
+  });
+
+  it('AWR-S1: an all-duplicate create batch short-circuits with the duplicate breakdown and no proposal', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const seeded = await db.question.create({
+      data: {
+        createdBy: userId,
+        question: 'How do you handle conflict in a team?',
+        isActive: true,
+      },
+    });
+    const before = await db.agentOperationProposal.count({ where: { userId } });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['questions_write'],
+      unlockableTools: ['questions_write'],
+      unlockedToolGroups: ['questions'],
+      permissionMode: 'full',
+      turnKey: 'turn-q-create-dupe',
+    });
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'questions_write',
+      args: {
+        action: 'create',
+        items: [
+          // Case/whitespace variant of the stored stem: same semantic key.
+          { question: '  how do you handle conflict in a team?  ', answer: 'A sufficiently long duplicate answer.' },
+        ],
+      },
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt).toMatchObject({
+      noChanges: true,
+      saved: false,
+      createdCount: 0,
+      duplicateCount: 1,
+    });
+    expect(receipt.items).toEqual([
+      expect.objectContaining({ index: 0, status: 'duplicate', existingQuestionId: seeded.id }),
+    ]);
+    expect(await db.agentOperationProposal.count({ where: { userId } })).toBe(before);
+  });
+
   it('Path 2: Notion & Feishu writes fail-closed when disconnected, propose in ask/rules, and keep full-mode honesty', async () => {
     const { conversation, requestId } = await createOwnedConversation({
       agentRole: 'pilot',

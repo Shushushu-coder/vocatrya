@@ -41,6 +41,7 @@ import {
 } from "./localProposalWrite";
 import { diffEditedInput, readUserEditedFields } from "./approvalEdits";
 import { readAgentWriteFieldDiffs } from "./writeDiffs";
+import { previewQuestionsWrite } from "./writeDiffPreview.server";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -582,13 +583,74 @@ export async function decideOperationProposalInTx(
     const material = parseJsonObject(row.materialJson);
     const validated = validateLocalProposalInput(row.toolName, input.editedInput, material);
     if (!validated.ok) return fail("PROPOSAL_INPUT_INVALID", validated.error);
+
+    // Question-write edits may tune the approved content, but they may not
+    // retarget the write or change its action: that is a different proposal,
+    // and reusing the old frozen originals would make the edit an overwrite
+    // vector. The surviving edit is re-previewed at decision time so durable
+    // material, input hash, diffs, and duplicate badges describe exactly the
+    // input being approved; the original-value CAS basis itself stays frozen.
+    let committedInput = validated.data;
+    let questionPreview: Awaited<ReturnType<typeof previewQuestionsWrite>> | null = null;
+    if (row.toolName === "questions_write") {
+      if (proposedInput.action !== validated.data.action) {
+        return fail(
+          "PROPOSAL_INPUT_INVALID",
+          "Changing the question write action requires a new proposal.",
+        );
+      }
+      if (
+        validated.data.action === "update" &&
+        proposedInput.questionId !== validated.data.questionId
+      ) {
+        return fail(
+          "PROPOSAL_INPUT_INVALID",
+          "Changing the target question requires a new proposal.",
+        );
+      }
+      questionPreview = await previewQuestionsWrite({
+        userId: input.userId,
+        rawInput: validated.data,
+        db: tx,
+      });
+      if (questionPreview.inputError) {
+        return fail("PROPOSAL_INPUT_INVALID", questionPreview.inputError);
+      }
+      // Normally the stripped preview input is the exact approved write. The
+      // all-no-op edge is different: stripping every content key would leave
+      // only action+questionId, which the write schema itself rejects. Keep
+      // the user's valid edited input there; the executor re-diffs it and
+      // settles as an honest noChanges result.
+      committedInput = questionPreview.noChanges ? validated.data : questionPreview.input;
+    }
+
     const userEditedFields = diffEditedInput(proposedInput, validated.data);
     if (userEditedFields) {
-      const nextInputJson = JSON.stringify(validated.data);
-      const nextMaterial = {
+      const nextInputJson = JSON.stringify(committedInput);
+      const nextMaterial: Record<string, unknown> = {
         ...material,
         awgUserEdit: { proposedInput, userEditedFields },
       };
+      if (questionPreview) {
+        delete nextMaterial.awgFieldDiffs;
+        delete nextMaterial.awgWriteTarget;
+        delete nextMaterial.awgQuestionCreateItems;
+        if (questionPreview.fieldDiffs.length > 0) {
+          nextMaterial.awgFieldDiffs = questionPreview.fieldDiffs;
+        }
+        // awgOriginalVersions deliberately survives unchanged: it is the
+        // proposal-freeze CAS basis. Re-freezing it at decision time would
+        // legitimize a waiting-period user edit merely because the approval
+        // payload itself was edited. The freeze captured every writable
+        // question field, so even an edit-introduced field has a baseline.
+        if (questionPreview.target) {
+          nextMaterial.awgWriteTarget = questionPreview.target;
+        }
+        if (questionPreview.createItems?.length) {
+          nextMaterial.awgQuestionCreateItems = questionPreview.createItems;
+        }
+      }
+      const inputHash = localProposalInputHash(committedInput);
       const updated = await tx.agentOperationProposal.updateMany({
         where: {
           id: row.id,
@@ -597,14 +659,14 @@ export async function decideOperationProposalInTx(
         },
         data: {
           inputJson: nextInputJson,
-          inputHash: localProposalInputHash(validated.data),
+          inputHash,
           materialJson: JSON.stringify(nextMaterial),
           revision: { increment: 1 },
         },
       });
       if (updated.count !== 1) return fail("PROPOSAL_ALREADY_DECIDED");
       row.inputJson = nextInputJson;
-      row.inputHash = localProposalInputHash(validated.data);
+      row.inputHash = inputHash;
       row.materialJson = JSON.stringify(nextMaterial);
       row.revision += 1;
     }
@@ -1103,12 +1165,29 @@ export async function toProposalDTO(
   const material = parseJsonObject(row.materialJson);
   const userEdit = userEditOfMaterial(material);
   const fieldDiffs = readAgentWriteFieldDiffs(material.awgFieldDiffs);
+  const writeTarget =
+    material.awgWriteTarget && typeof material.awgWriteTarget === "object" && !Array.isArray(material.awgWriteTarget)
+      ? Object.fromEntries(
+          Object.entries(material.awgWriteTarget as Record<string, unknown>)
+            .filter((entry): entry is [string, string | null] => typeof entry[1] === "string" || entry[1] === null)
+            .slice(0, 10),
+        )
+      : undefined;
   const derivedEvidence = material.awgDerivedEvidence && typeof material.awgDerivedEvidence === "object" && !Array.isArray(material.awgDerivedEvidence)
     ? Object.fromEntries(
         Object.entries(material.awgDerivedEvidence as Record<string, unknown>)
           .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim().length > 0)
           .slice(0, 20),
       )
+    : undefined;
+  const createItems = Array.isArray(material.awgQuestionCreateItems)
+    ? (material.awgQuestionCreateItems as unknown[]).flatMap((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+        const row = item as Record<string, unknown>;
+        return typeof row.index === "number" && typeof row.question === "string"
+          ? [{ index: row.index, question: row.question, duplicate: row.duplicate === true }]
+          : [];
+      }).slice(0, 200)
     : undefined;
   return {
     id: row.id,
@@ -1120,6 +1199,8 @@ export async function toProposalDTO(
     ...(userEdit.userEditedFields ? { userEditedFields: userEdit.userEditedFields } : {}),
     ...(fieldDiffs.length ? { fieldDiffs } : {}),
     ...(derivedEvidence && Object.keys(derivedEvidence).length ? { derivedEvidence } : {}),
+    ...(writeTarget && Object.keys(writeTarget).length ? { writeTarget } : {}),
+    ...(createItems && createItems.length ? { createItems } : {}),
     target: summary.target,
     contentSummary: summary.content,
     conversationId: row.conversationId,

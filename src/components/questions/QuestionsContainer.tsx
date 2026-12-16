@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQueryDialog } from "@/hooks/useQueryDialog";
 import {
   Card,
@@ -43,6 +44,7 @@ import { QuestionOrderDndProvider } from "./QuestionOrderDnd";
 import { TagFilterStrip } from "../TagFilterStrip";
 import { useI18n } from "@/i18n";
 import { insertQuestionAfter } from "@/lib/questions/questionOrder";
+import { subscribeQuestionsChanged } from "@/lib/questions/questionsChangedEvent";
 import {
   scopeFolderId,
   type QuestionFolderOverview,
@@ -133,17 +135,55 @@ function QuestionsContainer({
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const [focusSequence, setFocusSequence] = useState<Question[]>([]);
   const [focusReturnId, setFocusReturnId] = useState<string | null>(null);
+  const [focusStandalone, setFocusStandalone] = useState(false);
   const [orderMutationPending, setOrderMutationPending] = useState(false);
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
   useQueryDialog("add-question", () => {
     setEditQuestion(null);
     setDialogOpen(true);
   });
 
+  // Receipt deep links open one question in practice focus without touching
+  // the loaded list window, filters, pagination, scroll anchor, or edit draft.
+  // The query token is single-use and removed immediately so refresh/back do
+  // not repeatedly reopen the dialog.
+  const questionLinkHandledRef = useRef<string | null>(null);
+  useEffect(() => {
+    const questionId = searchParams.get("question");
+    if (!questionId) {
+      questionLinkHandledRef.current = null;
+      return;
+    }
+    if (questionLinkHandledRef.current === questionId) return;
+    questionLinkHandledRef.current = questionId;
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("question");
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    void getQuestionById(questionId).then((result) => {
+      if (!result?.success || !result.data) {
+        toastError(result?.message || t("questions.questionNotFound"));
+        return;
+      }
+      const question = result.data as Question;
+      setFocusSequence([question]);
+      setFocusReturnId(question.id);
+      setFocusStandalone(true);
+      setFocusIndex(0);
+    });
+  }, [pathname, router, searchParams, t]);
+
   const countsRequest = useRef(0);
   const questionsRequest = useRef(0);
   const appliedSearchRef = useRef("");
   const orderWriteRef = useRef(false);
+  // Bumped when an order/move write starts and when it settles: any focus
+  // revalidation overlapping that write must discard its possibly pre-order
+  // snapshot instead of overwriting the user's ordering.
+  const orderWriteVersionRef = useRef(0);
   const focusNextInFlightRef = useRef(false);
   const searchDebounceVersionRef = useRef(0);
   const listGenerationRef = useRef(0);
@@ -230,6 +270,153 @@ function QuestionsContainer({
     ]);
     onQuestionsChanged?.();
   }, [loadQuestions, refreshTagCounts, loadFolderOverview, onQuestionsChanged]);
+
+  // ---------------------------------------------------------------------
+  // AWR-S1.5: agent-write page linkage. Writes arrive as the same-window
+  // event (streaming results and durable proposal outcomes observed by this
+  // window) or are caught up on focus regain when the write happened outside
+  // this window until S2's notification backbone lands. Both paths resync
+  // strictly by id and never reset filters, pagination, scroll position, or
+  // the open edit draft —
+  // the draft lives in editQuestion state, which no sync path ever touches.
+  // ---------------------------------------------------------------------
+
+  const questionsRef = useRef(questions);
+  const focusSequenceRef = useRef(focusSequence);
+  const pageRef = useRef(page);
+  useLayoutEffect(() => {
+    questionsRef.current = questions;
+    focusSequenceRef.current = focusSequence;
+    pageRef.current = page;
+  }, [questions, focusSequence, page]);
+
+  const patchQuestionRows = useCallback((fresh: Question) => {
+    setQuestions((prev) => prev.map((row) => (row.id === fresh.id ? fresh : row)));
+    setFocusSequence((prev) => prev.map((row) => (row.id === fresh.id ? fresh : row)));
+  }, []);
+
+  const refreshQuestionStats = useCallback(async () => {
+    const current = listParamsRef.current;
+    const search = current.searchQuery || undefined;
+    const generation = listGenerationRef.current;
+    const [, , totalProbe] = await Promise.all([
+      refreshTagCounts(search, current.effectiveScopeFolderId),
+      loadFolderOverview(),
+      // Probe the exact list criteria with a one-row page solely for the
+      // filtered total. This updates the visible count/pagination metadata
+      // without replacing the loaded rows or moving the user's scroll window.
+      getQuestionsList(
+        1,
+        1,
+        current.filterKey,
+        search,
+        current.effectiveScopeFolderId,
+      ),
+    ]);
+    if (totalProbe?.success && generation === listGenerationRef.current) {
+      setTotalQuestions(totalProbe.total);
+    }
+  }, [refreshTagCounts, loadFolderOverview]);
+
+  // Refetch each changed id that is currently visible (list or focus
+  // snapshot) and patch it in place. Ids outside the visible window need no
+  // fetch: they carry no stale rendering.
+  const resyncQuestionsById = useCallback(
+    async (ids: string[]) => {
+      const visible = new Set([
+        ...questionsRef.current.map((row) => row.id),
+        ...focusSequenceRef.current.map((row) => row.id),
+      ]);
+      const targets = [...new Set(ids)].filter((id) => visible.has(id));
+      await Promise.all(
+        targets.map(async (id) => {
+          const result = await getQuestionById(id);
+          if (result?.success && result.data) patchQuestionRows(result.data as Question);
+        }),
+      );
+    },
+    [patchQuestionRows],
+  );
+
+  useEffect(() => {
+    return subscribeQuestionsChanged((detail) => {
+      void resyncQuestionsById(detail.updatedQuestionIds);
+      // Creates never insert into the visible window (they would shift the
+      // scroll anchor), but counts and folder stats must reflect them.
+      void refreshQuestionStats();
+    });
+  }, [resyncQuestionsById, refreshQuestionStats]);
+
+  // Focus-regain catch-up: silently revalidate the accumulated page window
+  // with the current criteria. This covers writes this window never observes
+  // (native-proposal executions, other surfaces) and self-heals filter
+  // membership drift, while the in-place array replacement preserves scroll.
+  useEffect(() => {
+    const revalidate = async () => {
+      if (document.visibilityState !== "visible") return;
+      if (orderWriteRef.current) return;
+      const pages = pageRef.current;
+      if (pages < 1 || questionsRef.current.length === 0) return;
+      const generation = listGenerationRef.current;
+      const orderWriteVersion = orderWriteVersionRef.current;
+      const current = listParamsRef.current;
+      const search = current.searchQuery || undefined;
+      const results = await Promise.all(
+        Array.from({ length: pages }, (_, index) =>
+          getQuestionsList(
+            index + 1,
+            APP_CONSTANTS.RECORDS_PER_PAGE,
+            current.filterKey,
+            search,
+            current.effectiveScopeFolderId,
+          ),
+        ),
+      );
+      if (generation !== listGenerationRef.current) return;
+      if (orderWriteRef.current || orderWriteVersion !== orderWriteVersionRef.current) return;
+      // The user paginated further while the revalidation was in flight:
+      // applying the narrower window would drop freshly loaded rows.
+      if (pageRef.current !== pages) return;
+      const merged: Question[] = [];
+      const seen = new Set<string>();
+      let total: number | null = null;
+      for (const result of results) {
+        if (!result?.success || !Array.isArray(result.data)) return;
+        if (typeof result.total === "number") total = result.total;
+        for (const row of result.data as Question[]) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          merged.push(row);
+        }
+      }
+      const byId = new Map(merged.map((row) => [row.id, row]));
+      // The revalidated window is the current truth for exactly the pages the
+      // user has loaded; rows that shifted out of it (new inserts, membership
+      // drift, external deletes) must not linger as stale renderings.
+      setQuestions(merged);
+      setFocusSequence((prev) => prev.map((row) => byId.get(row.id) ?? row));
+      if (total !== null) setTotalQuestions(total);
+      // The currently practiced question may sit beyond the loaded window;
+      // resync it individually so the user never reads a stale answer.
+      const focusRow = focusIndex != null ? focusSequenceRef.current[focusIndex] : null;
+      if (focusRow && !byId.has(focusRow.id)) {
+        void getQuestionById(focusRow.id).then((result) => {
+          if (result?.success && result.data) patchQuestionRows(result.data as Question);
+        });
+      }
+      void refreshQuestionStats();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void revalidate();
+    };
+    const onFocus = () => void revalidate();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [patchQuestionRows, refreshQuestionStats, focusIndex]);
 
   const selectScope = useCallback((nextScope: QuestionScope) => {
     setScope(nextScope);
@@ -384,6 +571,7 @@ function QuestionsContainer({
   const saveReorder = useCallback(async (questionId: string, afterQuestionId: string | null) => {
     if (!canManualOrder || orderWriteRef.current || loading) return;
     orderWriteRef.current = true;
+    orderWriteVersionRef.current += 1;
     setOrderMutationPending(true);
     const snapshot = questions;
     const generation = listGenerationRef.current;
@@ -399,6 +587,7 @@ function QuestionsContainer({
       toastError(error instanceof Error ? error.message : t("questions.reorderFailed"));
     } finally {
       orderWriteRef.current = false;
+      orderWriteVersionRef.current += 1;
       setOrderMutationPending(false);
     }
   }, [baseScopeFolderId, canManualOrder, loading, questions, t]);
@@ -422,6 +611,7 @@ function QuestionsContainer({
     const question = questions.find((row) => row.id === questionId);
     if (!question || (question.folderId ?? null) === targetFolderId || orderWriteRef.current) return;
     orderWriteRef.current = true;
+    orderWriteVersionRef.current += 1;
     setOrderMutationPending(true);
     try {
       const result = await moveQuestionsToFolder([questionId], targetFolderId);
@@ -433,6 +623,7 @@ function QuestionsContainer({
       await reloadQuestions();
     } finally {
       orderWriteRef.current = false;
+      orderWriteVersionRef.current += 1;
       setOrderMutationPending(false);
     }
   }, [questions, reloadQuestions, t]);
@@ -451,6 +642,7 @@ function QuestionsContainer({
     if (index >= 0) {
       setFocusSequence(questions);
       setFocusReturnId(question.id);
+      setFocusStandalone(false);
       setFocusIndex(index);
     }
   }, [questions]);
@@ -460,6 +652,7 @@ function QuestionsContainer({
     setFocusIndex(null);
     setFocusSequence([]);
     setFocusReturnId(null);
+    setFocusStandalone(false);
     if (returnId) {
       window.setTimeout(() => {
         const trigger = document.querySelector<HTMLButtonElement>(
@@ -473,7 +666,7 @@ function QuestionsContainer({
 
   const focusQuestion = focusIndex == null ? null : focusSequence[focusIndex] ?? null;
   const focusNext = useCallback(async () => {
-    if (focusIndex == null || loading || focusNextInFlightRef.current) return;
+    if (focusIndex == null || focusStandalone || loading || focusNextInFlightRef.current) return;
     focusNextInFlightRef.current = true;
     try {
       let loadedCount = focusSequence.length;
@@ -493,7 +686,7 @@ function QuestionsContainer({
     } finally {
       focusNextInFlightRef.current = false;
     }
-  }, [effectiveScopeFolderId, filterKey, focusIndex, focusSequence, loadQuestions, loading, page, searchQuery, totalQuestions]);
+  }, [effectiveScopeFolderId, filterKey, focusIndex, focusSequence, focusStandalone, loadQuestions, loading, page, searchQuery, totalQuestions]);
 
   const focusPrevious = useCallback(() => {
     if (focusIndex != null && focusIndex > 0) setFocusIndex(focusIndex - 1);
@@ -727,9 +920,9 @@ function QuestionsContainer({
           if (!open) closeFocus();
         }}
         position={focusIndex ?? 0}
-        total={totalQuestions}
+        total={focusStandalone ? 1 : totalQuestions}
         canPrevious={(focusIndex ?? 0) > 0}
-        canNext={!loading && focusIndex != null && (focusIndex < focusSequence.length - 1 || focusSequence.length < totalQuestions)}
+        canNext={!focusStandalone && !loading && focusIndex != null && (focusIndex < focusSequence.length - 1 || focusSequence.length < totalQuestions)}
         onPrevious={focusPrevious}
         onNext={() => void focusNext()}
       />

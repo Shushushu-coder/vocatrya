@@ -71,6 +71,7 @@ const PRE_APPROVAL_DIFF_TOOLS = new Set([
   "task_write",
   "reminder_write",
   "update_application_profile",
+  "questions_write",
 ]);
 
 const lastPagePointerByConversation = new Map<string, string>();
@@ -662,6 +663,11 @@ export async function runNativeStreamingTurn(
     return withToolTiming(displayChunk, {
       inputAvailableAtMs,
       ...(writePreview?.fieldDiffs.length ? { fieldDiffs: writePreview.fieldDiffs } : {}),
+      ...(writePreview?.originalVersions ? { originalVersions: writePreview.originalVersions } : {}),
+      ...(writePreview?.target ? { writeTarget: writePreview.target } : {}),
+      ...((writePreview as unknown as { createItems?: unknown } | undefined)?.createItems
+        ? { createItems: (writePreview as unknown as { createItems: unknown }).createItems }
+        : {}),
       ...(derivedEvidence ? { derivedEvidence } : {}),
     });
   };

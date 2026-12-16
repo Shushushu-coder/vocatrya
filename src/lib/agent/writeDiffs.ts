@@ -14,6 +14,14 @@ export type AgentWriteCasConflict = {
   validationError: string;
 };
 
+/**
+ * Proposal-frozen original-value version basis (AWR-S1). Keyed by field name;
+ * the hash is the whole evidence so long text never inlines into proposal
+ * material. A null entry means the field was empty at freeze time; a missing
+ * key means no trusted original exists for that field.
+ */
+export type AgentWriteOriginalVersions = Record<string, { hash: string; length: number } | null>;
+
 export type AgentWriteDiffPreview = {
   input: Record<string, unknown>;
   changedFields: string[];
@@ -21,6 +29,9 @@ export type AgentWriteDiffPreview = {
   noChanges: boolean;
   target?: Record<string, string | null | undefined>;
   casConflict?: AgentWriteCasConflict;
+  originalVersions?: AgentWriteOriginalVersions | null;
+  /** Input the freeze/approval layer must reject before showing a card. */
+  inputError?: string;
 };
 
 export function applyExactTextPatch(input: {
@@ -58,4 +69,25 @@ export function readAgentWriteFieldDiffs(value: unknown): AgentWriteFieldDiff[] 
         }]
       : [];
   });
+}
+
+/** Lenient parse of the frozen original-value version basis from proposal
+ * material: malformed entries are dropped rather than trusted. */
+export function readAgentWriteOriginalVersions(value: unknown): AgentWriteOriginalVersions | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: AgentWriteOriginalVersions = {};
+  let found = false;
+  for (const [field, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === null) {
+      out[field] = null;
+      found = true;
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    if (typeof row.hash !== "string" || typeof row.length !== "number") continue;
+    out[field] = { hash: row.hash, length: row.length };
+    found = true;
+  }
+  return found ? out : null;
 }

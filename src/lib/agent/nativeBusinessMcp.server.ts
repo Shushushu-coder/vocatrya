@@ -132,6 +132,7 @@ import { log } from "@/lib/telemetry";
 import { agentTurnCorrelationFields } from "@/lib/agent/errors";
 import {
   previewInterviewWrite,
+  previewQuestionsWrite,
   previewTaskWrite,
   previewUpdateApplicationProfileWrite,
   previewUpdateApplicationStatusWrite,
@@ -860,7 +861,7 @@ async function previewNativeWriteDiff(input: {
   pageJobId?: string | null;
   db: PrismaClient;
   observedEntityState?: AgentConversationContextV1["observedEntityState"];
-}): Promise<AgentWriteDiffPreview | null> {
+}): Promise<(AgentWriteDiffPreview & { createItems?: { index: number; question: string; duplicate: boolean; existingQuestionId?: string }[] }) | null> {
   if (input.toolName === "update_job") {
     return previewUpdateJobWrite({
       userId: input.userId,
@@ -890,11 +891,18 @@ async function previewNativeWriteDiff(input: {
   if (input.toolName === "update_application_profile") {
     return previewUpdateApplicationProfileWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db, observedEntityState: input.observedEntityState });
   }
+  if (input.toolName === "questions_write") {
+    return previewQuestionsWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+  }
   return null;
 }
 
-function noChangesPayload(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
-  return {
+function noChangesPayload(
+  toolName: string,
+  input: Record<string, unknown>,
+  writePreview?: AgentWriteDiffPreview | null,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
     status: "ok",
     tool: toolName,
     action: input.action,
@@ -905,6 +913,29 @@ function noChangesPayload(toolName: string, input: Record<string, unknown>): Rec
     changedFields: [],
     fieldDiffs: [],
   };
+  // AWR-S1: question receipts stay honest about what a no-op means. For an
+  // update the desired state already holds (saved, nothing written); for an
+  // all-duplicate create nothing new was saved, and the per-item breakdown
+  // names which existing questions matched.
+  if (toolName === "questions_write") {
+    if (input.action === "update") {
+      base.questionId = writePreview?.target?.questionId ?? input.questionId;
+      if (writePreview?.target?.question) base.question = writePreview.target.question;
+    } else {
+      const previewItems = (writePreview as { createItems?: { index: number; question: string; duplicate: boolean; existingQuestionId?: string }[] } | null)?.createItems ?? [];
+      base.saved = false;
+      base.createdCount = 0;
+      base.duplicateCount = previewItems.filter((item) => item.duplicate).length;
+      base.failedCount = 0;
+      base.items = previewItems.map((item) => ({
+        index: item.index,
+        question: item.question,
+        status: "duplicate",
+        ...(item.existingQuestionId ? { existingQuestionId: item.existingQuestionId } : {}),
+      }));
+    }
+  }
+  return base;
 }
 
 function loadToolGroupResultPayload(input: {
@@ -1408,7 +1439,11 @@ export async function executeNativeBusinessToolCall(input: {
       observedEntityState: conversationContext.observedEntityState,
     });
     if (writePreview?.casConflict) return okJson(writeCasConflictPayload(name, validated.data, writePreview.casConflict));
-    if (writePreview?.noChanges) return okJson(noChangesPayload(name, validated.data));
+    // Input the executor is guaranteed to refuse (e.g. an answer that renders
+    // to empty visible content) must never freeze into a waste approval card:
+    // the corrective error reaches the model directly instead.
+    if (writePreview?.inputError) return { ok: false, error: writePreview.inputError };
+    if (writePreview?.noChanges) return okJson(noChangesPayload(name, validated.data, writePreview));
     const proposalInput = writePreview?.input ?? validated.data;
     try {
       const proposal = await createNativeOperationProposal(db, {
@@ -1422,6 +1457,8 @@ export async function executeNativeBusinessToolCall(input: {
           pageJobId: record.pageJobId,
           ...writeDerivedMaterial,
           ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
+          ...(writePreview?.originalVersions ? { awgOriginalVersions: writePreview.originalVersions } : {}),
+          ...(writePreview?.target ? { awgWriteTarget: writePreview.target } : {}),
         },
         agentRole: record.agentRole,
       });
@@ -1469,9 +1506,12 @@ export async function executeNativeBusinessToolCall(input: {
     }
   }
 
-  // 2. questions_write (local write, always approval-gated in every mode).
-  // The bridge freezes a durable proposal and performs zero writes; only the
-  // harness may execute it after the user approves that exact proposal.
+  // 2. questions_write (local write). The streaming AI-SDK surface lets the
+  // rules-mode precise low-risk create whitelist execute optimistically with
+  // an undo-bearing tool-part receipt. Native MCP results are projected as
+  // bridge cards rather than those tool parts, so this bridge has no reliable
+  // one-click-undo carrier yet and conservatively keeps even creates on the
+  // durable approval path; it freezes a proposal and performs zero writes.
   if (name === "questions_write") {
     const validated = validateLocalProposalInput("questions_write", args ?? {});
     if (!validated.ok) {
@@ -1482,15 +1522,37 @@ export async function executeNativeBusinessToolCall(input: {
       // tool has no direct native execution path.
       return { ok: false, error: "write approval policy unavailable" };
     }
+    const writePreview = await previewNativeWriteDiff({
+      toolName: "questions_write",
+      userId: record.userId,
+      rawInput: validated.data,
+      canonicalJobs: record.canonicalJobs,
+      pageJobId: record.pageJobId,
+      db,
+      observedEntityState: conversationContext.observedEntityState,
+    });
+    // Input the executor is guaranteed to refuse (e.g. an answer that renders
+    // to empty visible content) must never freeze into a waste approval card:
+    // the corrective error reaches the model directly instead.
+    if (writePreview?.inputError) return { ok: false, error: writePreview.inputError };
+    if (writePreview?.noChanges) return okJson(noChangesPayload("questions_write", validated.data, writePreview));
+    const proposalInput = writePreview?.input ?? validated.data;
     try {
       const proposal = await createNativeOperationProposal(db, {
         userId: record.userId,
         conversationId: record.conversationId,
         turnKey: record.turnKey,
         toolName: "questions_write",
-        validatedInput: validated.data,
-        inputHash: localProposalInputHash(validated.data),
-        material: {},
+        validatedInput: proposalInput,
+        inputHash: localProposalInputHash(proposalInput),
+        material: {
+          ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
+          ...(writePreview?.originalVersions ? { awgOriginalVersions: writePreview.originalVersions } : {}),
+          ...(writePreview?.target ? { awgWriteTarget: writePreview.target } : {}),
+          ...(writePreview?.createItems?.length
+            ? { awgQuestionCreateItems: writePreview.createItems }
+            : {}),
+        },
         agentRole: record.agentRole,
       });
       record.mintedProposalIds.add(proposal.id);

@@ -35,6 +35,8 @@ import {
   userEditedFieldsFromPart,
 } from "./approvalEdits";
 import { hasWriteReceipt, regenerateTailHasWriteReceipt } from "./writeReceipt";
+import { validateQuestionsWriteInput } from "./questionWrite";
+import { previewQuestionsWrite } from "./writeDiffPreview.server";
 import {
   createProposalsForResponseMessage,
   decideOperationProposalInTx,
@@ -483,11 +485,79 @@ export async function admitConversationRequest(input: ConversationOperation & {
             ) {
               return { error: "CONVERSATION_TURN_CONFLICT" as const };
             }
-            const userEditedFields = diffEditedInput(proposal.part.input, item.editedInput);
+            let committedEditedInput = item.editedInput as Record<string, unknown>;
+            let correctionInput = committedEditedInput;
+            let questionEditPreview: Awaited<ReturnType<typeof previewQuestionsWrite>> | null = null;
+            if (getToolName(proposal.part) === "questions_write") {
+              // Admission revalidates the exact edited write rather than
+              // freezing malformed JSON into a card that can only fail after
+              // approval. The execution schema remains the final authority.
+              const validatedEdit = validateQuestionsWriteInput(item.editedInput);
+              if (!validatedEdit.ok) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              const proposed = proposal.part.input && typeof proposal.part.input === "object" && !Array.isArray(proposal.part.input)
+                ? proposal.part.input as Record<string, unknown>
+                : {};
+              const edited = validatedEdit.data as Record<string, unknown>;
+              correctionInput = edited;
+              // Editing may tune the approved content, but a new action or a
+              // new target is a different write and must be proposed again.
+              if (proposed.action !== edited.action) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              if (proposed.action === "update" && proposed.questionId !== edited.questionId) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              questionEditPreview = await previewQuestionsWrite({
+                userId: input.userId,
+                rawInput: edited,
+                db: tx,
+              });
+              if (questionEditPreview.inputError) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              // Strip semantic no-op fields from the committed write exactly
+              // like a fresh proposal. The all-no-op edge keeps the valid
+              // edited input because action+questionId alone is schema-invalid;
+              // execution then settles as an honest noChanges receipt.
+              committedEditedInput = (questionEditPreview.noChanges
+                ? edited
+                : questionEditPreview.input) as Record<string, unknown>;
+            }
+            const userEditedFields = diffEditedInput(proposal.part.input, correctionInput);
             Object.assign(proposal.part, {
-              input: item.editedInput,
+              input: committedEditedInput,
               ...(userEditedFields ? { userEditedFields } : {}),
             });
+            if (questionEditPreview) {
+              const priorMetadata = proposal.part.toolMetadata && typeof proposal.part.toolMetadata === "object" && !Array.isArray(proposal.part.toolMetadata)
+                ? proposal.part.toolMetadata as Record<string, unknown>
+                : {};
+              const priorVocatrya = priorMetadata.vocatrya && typeof priorMetadata.vocatrya === "object" && !Array.isArray(priorMetadata.vocatrya)
+                ? priorMetadata.vocatrya as Record<string, unknown>
+                : {};
+              const nextVocatrya: Record<string, unknown> = { ...priorVocatrya };
+              delete nextVocatrya.fieldDiffs;
+              delete nextVocatrya.writeTarget;
+              delete nextVocatrya.createItems;
+              if (questionEditPreview.fieldDiffs.length > 0) {
+                nextVocatrya.fieldDiffs = questionEditPreview.fieldDiffs;
+              }
+              // originalVersions deliberately survives unchanged: it is the
+              // proposal-freeze CAS basis, not a decision-time re-freeze. The
+              // freeze captured every writable question field, so even a field
+              // first introduced by this edit already has a trusted baseline.
+              if (questionEditPreview.target) {
+                nextVocatrya.writeTarget = questionEditPreview.target;
+              }
+              if (questionEditPreview.createItems?.length) {
+                nextVocatrya.createItems = questionEditPreview.createItems;
+              }
+              Object.assign(proposal.part, {
+                toolMetadata: { ...priorMetadata, vocatrya: nextVocatrya },
+              });
+            }
           }
 
           // Detached writes: the proposal row takes the decision in the same
