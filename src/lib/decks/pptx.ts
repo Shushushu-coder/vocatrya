@@ -92,9 +92,33 @@ function addSceneText(slide: PptxGenJS.Slide, text: LayoutScene["texts"][number]
   });
 }
 
-function patchConnectorXml(xml: string): string {
-  return xml.replace(/<p:sp>[\s\S]*?<a:prstGeom prst="line">[\s\S]*?<\/p:sp>/g, (block) => {
-    return block
+function removeFirstElement(xml: string, openTag: string, closeTag: string): string {
+  const start = xml.indexOf(openTag);
+  if (start < 0) return xml;
+  const close = xml.indexOf(closeTag, start + openTag.length);
+  if (close < 0) return xml;
+  return xml.slice(0, start) + xml.slice(close + closeTag.length);
+}
+
+function mapShapeElements(xml: string, transform: (block: string) => string): string {
+  let out = "";
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const start = xml.indexOf("<p:sp>", cursor);
+    if (start < 0) break;
+    const close = xml.indexOf("</p:sp>", start + "<p:sp>".length);
+    if (close < 0) break;
+    const end = close + "</p:sp>".length;
+    out += xml.slice(cursor, start) + transform(xml.slice(start, end));
+    cursor = end;
+  }
+  return out + xml.slice(cursor);
+}
+
+export function patchConnectorXml(xml: string): string {
+  return mapShapeElements(xml, (block) => {
+    if (!block.includes('<a:prstGeom prst="line">')) return block;
+    return removeFirstElement(block, "<p:txBody>", "</p:txBody>")
       .replace(/^<p:sp>/, "<p:cxnSp>")
       .replace(/<\/p:sp>$/, "</p:cxnSp>")
       .replace("<p:nvSpPr>", "<p:nvCxnSpPr>")
@@ -104,10 +128,12 @@ function patchConnectorXml(xml: string): string {
   });
 }
 
-function patchFontXml(xml: string): string {
-  return xml.replace(/<a:latin typeface="Segoe UI"([^>]*)\/>/g, (match) => {
-    return `${match}<a:ea typeface="${EAST_ASIAN_FONT}"/><a:cs typeface="${EAST_ASIAN_FONT}"/>`;
-  });
+export function patchFontXml(xml: string): string {
+  return xml.replace(
+    /(<a:latin typeface="Segoe UI"[^>]*\/>)(?:<a:ea\b[^>]*\/>)?(?:<a:cs\b[^>]*\/>)?/g,
+    (_match, latin: string) =>
+      `${latin}<a:ea typeface="${EAST_ASIAN_FONT}"/><a:cs typeface="${EAST_ASIAN_FONT}"/>`,
+  );
 }
 
 async function patchPptxPackage(buffer: Buffer): Promise<Buffer> {
