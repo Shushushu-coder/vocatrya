@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.6.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.0...v1.6.1) (2026-12-16)
+
+
+### Features
+
+* improve validation diagnostics and draft display dedupe
+* add Deck Studio S2 AI draft wizard and cross-surface shortcuts
+* add Deck Studio S1 structured presentation builder
+
+### Bug Fixes
+
+* preserve approval resume grounding and live CAS watermarks
+* isolate connector xml patching and make font patching idempotent
+* preserve job details across add_job retries (AWG-S4)
+* share the account checklist across chats and preserve item origins
+* align job CAS watermarks, optional field clears, and legacy role preflight
+
+### Other Changes
+
+* refresh non-task prompt golden for today-plan and AWG-S4 prompt updates
+* add 1.6.1 bilingual release notes
+* document nested worktree browser regression constraints
+
+
 ## [1.6.0](https://github.com/Shushushu-coder/vocatrya/compare/v1.5.2...v1.6.0) (2026-12-15)
 
 
