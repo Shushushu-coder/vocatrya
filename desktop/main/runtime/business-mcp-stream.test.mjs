@@ -73,6 +73,24 @@ describe("business-mcp-stream shared single-turn contract", () => {
     ).toBeNull();
     expect(sanitizeBusinessMcpDescriptor(clean)).toEqual(clean);
 
+    // DECK-STUDIO-S3 raised the ceiling 48 → 50: exactly 50 passes, 51 is null.
+    const fifty = Array.from({ length: 50 }, (_, i) => `tool_${i}`);
+    expect(
+      sanitizeBusinessMcpDescriptor({
+        ...VALID_DESCRIPTOR,
+        allowedTools: fifty,
+        unlockableTools: fifty,
+      }),
+    ).not.toBeNull();
+    const fiftyOne = Array.from({ length: 51 }, (_, i) => `tool_${i}`);
+    expect(
+      sanitizeBusinessMcpDescriptor({
+        ...VALID_DESCRIPTOR,
+        allowedTools: fiftyOne,
+        unlockableTools: fiftyOne,
+      }),
+    ).toBeNull();
+
     expect(
       sanitizeBusinessTurnContext({
         conversationId: "conv-1",

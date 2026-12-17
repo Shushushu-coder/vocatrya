@@ -228,6 +228,8 @@ describe("add_job agent tool", () => {
       "today_plan",
       "search_past_conversations",
       "user_memory",
+      "list_decks",
+      "get_deck",
       "list_tasks",
       "list_job_notes",
       "list_reminders",

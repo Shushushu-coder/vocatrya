@@ -33,7 +33,9 @@ import {
   AddJobToolSchema,
   AgentAutomationWriteSchema,
   AgentCanonicalMatchJobSchema,
+  AgentDeckWriteSchema,
   AgentGetApplicationProfileSchema,
+  AgentGetDeckSchema,
   AgentGetJobSchema,
   AgentGetJobSearchMetricsSchema,
   AgentGetResumeSchema,
@@ -41,6 +43,7 @@ import {
   AgentJobNoteWriteSchema,
   AgentListAutomationsSchema,
   AgentListContactsSchema,
+  AgentListDecksSchema,
   AgentListInterviewsSchema,
   AgentListJobNotesSchema,
   AgentListJobsSchema,
@@ -131,6 +134,7 @@ import {
 import { log } from "@/lib/telemetry";
 import { agentTurnCorrelationFields } from "@/lib/agent/errors";
 import {
+  previewDeckWrite,
   previewInterviewWrite,
   previewQuestionsWrite,
   previewTaskWrite,
@@ -138,6 +142,10 @@ import {
   previewUpdateApplicationStatusWrite,
   previewUpdateJobWrite,
 } from "@/lib/agent/writeDiffPreview.server";
+import {
+  getDeckForAgent,
+  listDecksForAgent,
+} from "@/lib/agent/deckWrite";
 import type { AgentWriteDiffPreview } from "@/lib/agent/writeDiffs";
 import {
   beforeWriteVerify,
@@ -203,6 +211,9 @@ export const NATIVE_BUSINESS_CORE_TOOLS = [
   "list_resume_variants",
   "get_job_search_metrics",
   "list_automations",
+  // DECK-STUDIO-S3: archive-isolated presentation-deck reads.
+  "list_decks",
+  "get_deck",
   // Explicit-URL-only read: the tool itself re-checks that the URL came
   // from this conversation's own user messages (no link following, nonce
   // framing) — the bridge only re-adds the role/lease/allowlist gates.
@@ -226,6 +237,9 @@ export const NATIVE_BUSINESS_CORE_WRITE_TOOLS = [
   "update_application_profile",
   "resume_variant_write",
   "automation_write",
+  // DECK-STUDIO-S3: durable approval-gated deck write — the MCP call itself
+  // performs zero writes exactly like questions_write.
+  "deck_write",
 ] as const;
 
 const NATIVE_BUSINESS_READ_TOOLS = new Set<string>([
@@ -255,8 +269,9 @@ const P1P2_AGGREGATE_WRITE_TOOLS = new Set([
   "automation_write",
 ]);
 
-/** Caps the allowlist a ticket may carry — must match the desktop-side bound. */
-export const NATIVE_BUSINESS_TOOLS_MAX = 48;
+/** Caps the allowlist a ticket may carry — must match the desktop-side bound.
+ * DECK-STUDIO-S3 raised 48 → 50 for the three-tool decks group. */
+export const NATIVE_BUSINESS_TOOLS_MAX = 50;
 /** Static bridge surface size before role/integration intersection or slicing. */
 export const NATIVE_BUSINESS_TOOL_COUNT = NATIVE_BUSINESS_TOOLS.size;
 /** Backward-compatible alias for Slice 1 callers. */
@@ -286,6 +301,8 @@ const CORE_READ_SCHEMAS: Record<string, ZodTypeAny> = {
   list_resume_variants: AgentListResumeVariantsSchema,
   get_job_search_metrics: AgentGetJobSearchMetricsSchema,
   list_automations: AgentListAutomationsSchema,
+  list_decks: AgentListDecksSchema,
+  get_deck: AgentGetDeckSchema,
 };
 
 // read_webpage derives its URL scope from the conversation's persisted
@@ -596,6 +613,18 @@ function findReadToolExecutor(
       return { execute: async raw => getJobSearchMetricsForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
     case "list_automations":
       return { execute: async raw => listAutomationsForAgent(record.userId, raw as Record<string, unknown>, db ?? prisma) };
+    case "list_decks":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.list_decks,
+        inputSchema: AgentListDecksSchema,
+        execute: async raw => listDecksForAgent(record.userId, raw ?? {}, db ?? prisma),
+      };
+    case "get_deck":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.get_deck,
+        inputSchema: AgentGetDeckSchema,
+        execute: async raw => getDeckForAgent(record.userId, raw ?? {}, db ?? prisma),
+      };
     default: {
       const ctx = toolContext(record, db);
       if ((NOTION_READ_TOOL_NAMES as readonly string[]).includes(name)) {
@@ -716,6 +745,12 @@ export function findNativeBusinessTool(
       return {
         description: AGENT_TOOL_DESCRIPTIONS.questions_write,
         inputSchema: AgentQuestionsWriteSchema,
+        annotations,
+      };
+    case "deck_write":
+      return {
+        description: AGENT_TOOL_DESCRIPTIONS.deck_write,
+        inputSchema: AgentDeckWriteSchema,
         annotations,
       };
     case "update_job":
@@ -893,6 +928,9 @@ async function previewNativeWriteDiff(input: {
   }
   if (input.toolName === "questions_write") {
     return previewQuestionsWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db });
+  }
+  if (input.toolName === "deck_write") {
+    return previewDeckWrite({ userId: input.userId, rawInput: input.rawInput, db: input.db, observedEntityState: input.observedEntityState });
   }
   return null;
 }
@@ -1567,6 +1605,73 @@ export async function executeNativeBusinessToolCall(input: {
       );
     } catch (error) {
       log.error("[native-mcp] questions_write proposal failed", nativeMcpLogFields(record, name, error));
+      return { ok: false, error: "failed to create approval proposal" };
+    }
+  }
+
+  // 2a-deck. deck_write (local write, DECK-STUDIO-S3). Mirrors the
+  // questions_write bridge contract exactly: always approval-gated in every
+  // permission mode, the MCP call performs zero writes, and the freeze-time
+  // originalVersions ride inside the durable proposal material so a canvas
+  // edit during the approval wait settles as a stale-write conflict instead
+  // of a silent overwrite.
+  if (name === "deck_write") {
+    const validated = validateLocalProposalInput("deck_write", writeArgs ?? {});
+    if (!validated.ok) {
+      return { ok: false, error: `invalid input: ${validated.error}` };
+    }
+    if (approvalPolicy !== "always") {
+      // Fail closed if the shared permission contract is ever weakened: this
+      // tool has no direct native execution path.
+      return { ok: false, error: "write approval policy unavailable" };
+    }
+    const writePreview = await previewNativeWriteDiff({
+      toolName: "deck_write",
+      userId: record.userId,
+      rawInput: validated.data,
+      canonicalJobs: record.canonicalJobs,
+      pageJobId: record.pageJobId,
+      db,
+      observedEntityState: conversationContext.observedEntityState,
+    });
+    if (writePreview?.casConflict) return okJson(writeCasConflictPayload(name, validated.data, writePreview.casConflict));
+    // Structurally invalid slides and archived/missing targets reach the
+    // model as corrective errors in the same turn — never as waste cards.
+    if (writePreview?.inputError) return { ok: false, error: writePreview.inputError };
+    if (writePreview?.noChanges) {
+      return okJson({
+        ...noChangesPayload("deck_write", validated.data, writePreview),
+        ...(typeof validated.data.deckId === "string" ? { deckId: validated.data.deckId } : {}),
+      });
+    }
+    const proposalInput = writePreview?.input ?? validated.data;
+    try {
+      const proposal = await createNativeOperationProposal(db, {
+        userId: record.userId,
+        conversationId: record.conversationId,
+        turnKey: record.turnKey,
+        toolName: "deck_write",
+        validatedInput: proposalInput,
+        inputHash: localProposalInputHash(proposalInput),
+        material: {
+          ...(writePreview?.fieldDiffs.length ? { awgFieldDiffs: writePreview.fieldDiffs } : {}),
+          ...(writePreview?.originalVersions ? { awgOriginalVersions: writePreview.originalVersions } : {}),
+          ...(writePreview?.target ? { awgWriteTarget: writePreview.target } : {}),
+        },
+        agentRole: record.agentRole,
+      });
+      record.mintedProposalIds.add(proposal.id);
+      return okJson(
+        approvalRequiredPayload({
+          tool: "deck_write",
+          proposalId: proposal.id,
+          approvalId: proposal.approvalId,
+          expiresAt: proposal.expiresAt,
+          summary: localProposalSummaryOf("deck_write", proposalInput),
+        }),
+      );
+    } catch (error) {
+      log.error("[native-mcp] deck_write proposal failed", nativeMcpLogFields(record, name, error));
       return { ok: false, error: "failed to create approval proposal" };
     }
   }

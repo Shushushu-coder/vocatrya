@@ -61,6 +61,8 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   insight: [
     "list_jobs",
     "list_questions",
+    "list_decks",
+    "get_deck",
     "query_workspace_sql",
     "get_job",
     "list_interviews",
@@ -87,8 +89,11 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   pilot: [
     "list_jobs",
     "list_questions",
+    "list_decks",
+    "get_deck",
     "query_workspace_sql",
     "questions_write",
+    "deck_write",
     "get_job",
     "list_interviews",
     "interview_write",
@@ -132,6 +137,8 @@ export const AGENT_ROLE_TOOL_ALLOWLIST: Record<
   reflect: [
     "list_jobs",
     "list_questions",
+    "list_decks",
+    "get_deck",
     "query_workspace_sql",
     "get_job",
     "list_interviews",

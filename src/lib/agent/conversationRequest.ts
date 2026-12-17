@@ -36,7 +36,8 @@ import {
 } from "./approvalEdits";
 import { hasWriteReceipt, regenerateTailHasWriteReceipt } from "./writeReceipt";
 import { validateQuestionsWriteInput } from "./questionWrite";
-import { previewQuestionsWrite } from "./writeDiffPreview.server";
+import { validateDeckWriteInput } from "./deckWrite";
+import { previewDeckWrite, previewQuestionsWrite } from "./writeDiffPreview.server";
 import {
   createProposalsForResponseMessage,
   decideOperationProposalInTx,
@@ -272,6 +273,9 @@ const APPROVAL_BOUND_TOOL_RECEIPTS = new Set([
   // USER_MANUAL memory overwrites/deletes execute only inside their own
   // admitted approval turn; non-manual rules-mode upserts never reach here.
   "user_memory",
+  // DECK-STUDIO-S3: deck writes execute only inside their own admitted
+  // approval turn so the freeze-time CAS basis stays bound to the card.
+  "deck_write",
   // EXT-NOTION writes execute only inside their own admitted approval.
   "notion_create_page",
   "notion_append_content",
@@ -488,6 +492,7 @@ export async function admitConversationRequest(input: ConversationOperation & {
             let committedEditedInput = item.editedInput as Record<string, unknown>;
             let correctionInput = committedEditedInput;
             let questionEditPreview: Awaited<ReturnType<typeof previewQuestionsWrite>> | null = null;
+            let deckEditPreview: Awaited<ReturnType<typeof previewDeckWrite>> | null = null;
             if (getToolName(proposal.part) === "questions_write") {
               // Admission revalidates the exact edited write rather than
               // freezing malformed JSON into a card that can only fail after
@@ -525,12 +530,44 @@ export async function admitConversationRequest(input: ConversationOperation & {
                 ? edited
                 : questionEditPreview.input) as Record<string, unknown>;
             }
+            if (getToolName(proposal.part) === "deck_write") {
+              // DECK-STUDIO-S3: identical edit-admission contract — validate
+              // the exact edited write, forbid retargeting action/deckId,
+              // re-preview for display material only.
+              const validatedEdit = validateDeckWriteInput(item.editedInput);
+              if (!validatedEdit.ok) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              const proposed = proposal.part.input && typeof proposal.part.input === "object" && !Array.isArray(proposal.part.input)
+                ? proposal.part.input as Record<string, unknown>
+                : {};
+              const edited = validatedEdit.data as Record<string, unknown>;
+              correctionInput = edited;
+              if (proposed.action !== edited.action) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              if (proposed.action === "update" && proposed.deckId !== edited.deckId) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              deckEditPreview = await previewDeckWrite({
+                userId: input.userId,
+                rawInput: edited,
+                db: tx,
+              });
+              if (deckEditPreview.inputError) {
+                return { error: "CONVERSATION_TURN_CONFLICT" as const };
+              }
+              committedEditedInput = (deckEditPreview.noChanges
+                ? edited
+                : deckEditPreview.input) as Record<string, unknown>;
+            }
             const userEditedFields = diffEditedInput(proposal.part.input, correctionInput);
             Object.assign(proposal.part, {
               input: committedEditedInput,
               ...(userEditedFields ? { userEditedFields } : {}),
             });
-            if (questionEditPreview) {
+            const editPreview = questionEditPreview ?? deckEditPreview;
+            if (editPreview) {
               const priorMetadata = proposal.part.toolMetadata && typeof proposal.part.toolMetadata === "object" && !Array.isArray(proposal.part.toolMetadata)
                 ? proposal.part.toolMetadata as Record<string, unknown>
                 : {};
@@ -541,17 +578,17 @@ export async function admitConversationRequest(input: ConversationOperation & {
               delete nextVocatrya.fieldDiffs;
               delete nextVocatrya.writeTarget;
               delete nextVocatrya.createItems;
-              if (questionEditPreview.fieldDiffs.length > 0) {
-                nextVocatrya.fieldDiffs = questionEditPreview.fieldDiffs;
+              if (editPreview.fieldDiffs.length > 0) {
+                nextVocatrya.fieldDiffs = editPreview.fieldDiffs;
               }
               // originalVersions deliberately survives unchanged: it is the
               // proposal-freeze CAS basis, not a decision-time re-freeze. The
               // freeze captured every writable question field, so even a field
               // first introduced by this edit already has a trusted baseline.
-              if (questionEditPreview.target) {
-                nextVocatrya.writeTarget = questionEditPreview.target;
+              if (editPreview.target) {
+                nextVocatrya.writeTarget = editPreview.target;
               }
-              if (questionEditPreview.createItems?.length) {
+              if (questionEditPreview?.createItems?.length) {
                 nextVocatrya.createItems = questionEditPreview.createItems;
               }
               Object.assign(proposal.part, {

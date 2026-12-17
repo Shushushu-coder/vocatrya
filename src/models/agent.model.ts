@@ -359,6 +359,95 @@ export type AgentQuestionsWriteResult =
       displayError?: string;
     };
 
+// ─── DECK-STUDIO-S3 presentation decks ─────────────────────────────────────
+// What list_decks / get_deck / deck_write return to the model AND to the
+// result card. slidesHash is the CAS watermark fingerprint of the canonical
+// slide array; archived decks are physically invisible to every variant.
+export type AgentDeckListItem = {
+  id: string;
+  title: string;
+  category: string;
+  themeId: string;
+  updatedAt: string;
+  createdAt: string;
+  pinnedAt: string | null;
+  sourceType: string | null;
+  sourceId: string | null;
+  slidesHash: string;
+  slideCount: number;
+  firstSlideTitle: string;
+  layouts: string[];
+};
+
+export type AgentListDecksResult =
+  | {
+      status: "ok";
+      total: number;
+      offset: number;
+      hasMore: boolean;
+      truncated: boolean;
+      decks: AgentDeckListItem[];
+    }
+  | { status: "unavailable"; reason: string };
+
+export type AgentDeckDetail = {
+  id: string;
+  title: string;
+  category: string;
+  themeId: string;
+  slides: {
+    id: string;
+    layout: string;
+    title: string;
+    takeaway: string;
+    speakerNotes?: string;
+    defenseNotes?: string;
+  }[];
+  slideCount: number;
+  sourceType: string | null;
+  sourceId: string | null;
+  pinnedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  slidesHash: string;
+};
+
+export type AgentGetDeckResult =
+  | { status: "ok"; deck: AgentDeckDetail }
+  | { status: "not_found"; deckId: string; message: string }
+  | { status: "unavailable"; deckId?: string; message?: string; reason?: string }
+  | { status: "failed"; validationError: string };
+
+export type AgentDeckWriteResult = {
+  action: "create" | "update";
+  status: "ok" | "failed";
+  saved: boolean;
+  deckId?: string;
+  title?: string;
+  category?: string;
+  themeId?: string;
+  updatedAt?: string;
+  slidesHash?: string;
+  slideCount?: number;
+  updated?: boolean;
+  /** True when every supplied field already matched — nothing was written. */
+  noChanges?: boolean;
+  changedFields?: string[];
+  fieldDiffs?: { field: string; before: unknown; after: unknown; cleared?: boolean }[];
+  /** Fields whose stored value drifted from the proposal-frozen original
+   * during the approval wait — the write was refused, not applied. */
+  conflictFields?: string[];
+  /** Conflicted fields whose freeze-time original-value evidence itself was
+   * unavailable; the write failed closed rather than re-basing. */
+  evidenceMissingFields?: string[];
+  /** Current stored truth for conflicted fields, so the model can align and
+   * re-propose without guessing. */
+  latestSnapshot?: Record<string, { value: unknown }>;
+  staleWrite?: boolean;
+  entityKey?: string;
+  validationError?: string;
+};
+
 // What suggest_role returns to the result card: which sibling fits the
 // request and the text to prefill in its composer. The card writes nothing
 // — the user reviews the draft and presses send in the target role.
@@ -656,6 +745,10 @@ export const AGENT_CHAT_TERMINAL_TOOLS = [
   // deterministically, and a validation failure must leave the model its
   // retry step.
   "questions_write",
+  // DECK-STUDIO-S3: identical settled-card semantics — approval pause,
+  // saved/noChanges/stale receipts render as cards; only a validationError
+  // keeps the turn alive for same-turn repair.
+  "deck_write",
   ...AGENT_NESTED_TOOLS,
 ] as const;
 
@@ -698,6 +791,13 @@ export function questionsWriteSettled(step: {
   toolResults?: readonly { toolName: string; output?: unknown }[];
 }): boolean {
   return writeCallSettled("questions_write", step);
+}
+
+export function deckWriteSettled(step: {
+  toolCalls?: readonly { toolName: string; invalid?: boolean }[];
+  toolResults?: readonly { toolName: string; output?: unknown }[];
+}): boolean {
+  return writeCallSettled("deck_write", step);
 }
 
 // ─── read_webpage ─────────────────────────────────────────────────────────

@@ -49,6 +49,12 @@ describe("VOCA-S1 tool groups", () => {
       "resume_profile",
       "notion",
       "feishu",
+      "decks",
+    ]);
+    expect(TOOL_GROUP_DEFINITIONS.decks.toolNames).toEqual([
+      "deck_write",
+      "get_deck",
+      "list_decks",
     ]);
     const grouped = Object.values(TOOL_GROUP_DEFINITIONS).flatMap((group) => group.toolNames);
     expect(new Set(grouped).size).toBe(grouped.length);
@@ -70,6 +76,9 @@ describe("VOCA-S1 tool groups", () => {
       "get_application_profile",
       "notion_read",
       "feishu_read_doc",
+      "list_decks",
+      "get_deck",
+      "deck_write",
     ]) {
       expect(visible).not.toContain(deferred);
     }
@@ -129,6 +138,7 @@ describe("VOCA-S1 tool groups", () => {
       "automation_write",
       "notion_create_page",
       "feishu_create_doc",
+      "deck_write",
     ]) {
       for (const mode of ["ask", "rules", "full"] as const) {
         expect(agentToolApproval(name, true, mode)).toBe("always");

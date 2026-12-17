@@ -40,6 +40,7 @@ import { buildListInterviewsTool } from "./listInterviews";
 import { buildInterviewWriteTool } from "./interviewWrite";
 import { buildP1P2AgentTools } from "./p1p2Tools";
 import { buildUserMemoryTool } from "./userMemory";
+import { buildDeckWriteTool, buildGetDeckTool, buildListDecksTool } from "./decks";
 import type { PermissionMode } from "../preferences";
 import type { ManagedTurnContext } from "../managedTurnTypes";
 import type { TurnExecutionPlan } from "../turnExecutionPlan";
@@ -543,6 +544,16 @@ export function buildAgentTools(ctx: {
       permissionMode: ctx.permissionMode,
       request: ctx.request,
     }),
+    // DECK-STUDIO-S3: reads are plain executors; the write keeps its approval
+    // gate in every permission mode and is pruned to pilot/voca by the
+    // effectiveAgentToolNames ceiling like questions_write.
+    list_decks: buildListDecksTool(ctx.userId),
+    get_deck: buildGetDeckTool(ctx.userId),
+    deck_write: buildDeckWriteTool(ctx.userId, {
+      request: ctx.request,
+      messages: ctx.messages,
+      observedEntityState,
+    }),
     ...buildP1P2AgentTools({
       userId: ctx.userId,
       pageJobId: ctx.pageContext?.jobId,
@@ -554,7 +565,7 @@ export function buildAgentTools(ctx: {
   // Same-turn grounding state: a read followed by a write in one model loop is
   // not yet present in the persisted UIMessage history, so capture the small
   // readback surfaces needed by beforeWriteVerify as those reads execute.
-  for (const name of ["get_job", "list_jobs", "list_interviews", "list_tasks", "get_application_profile", "read_webpage"]) {
+  for (const name of ["get_job", "list_jobs", "list_interviews", "list_tasks", "get_application_profile", "read_webpage", "list_decks", "get_deck"]) {
     const definition = tools[name] as unknown as
       | { execute?: (input: unknown, options: unknown) => Promise<unknown> | unknown }
       | undefined;

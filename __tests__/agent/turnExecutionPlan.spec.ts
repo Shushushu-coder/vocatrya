@@ -83,7 +83,7 @@ describe("resolveTurnExecutionPlan", () => {
     expect(plan.executionPath).toBe("NATIVE_CODEX_V1");
     expect(plan.allowedToolNames).not.toContain("questions_write");
     expect(plan.allowedToolNames).toContain("query_workspace_sql");
-    expect(plan.allowedToolNames.length).toBeLessThanOrEqual(48);
+    expect(plan.allowedToolNames.length).toBeLessThanOrEqual(50);
   });
 });
 

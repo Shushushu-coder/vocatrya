@@ -24,7 +24,7 @@
 //   plus the shared STREAM_FAILURE_CODES vocabulary for vendor/parse failures.
 const BUSINESS_MCP_SERVER_NAME = "vocatrya_business";
 const BUSINESS_MCP_TOKEN_ENV = "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN";
-const BUSINESS_MCP_MAX_TOOLS = 48;
+const BUSINESS_MCP_MAX_TOOLS = 50;
 // Per-turn tool-event budget — mirrors the native channel so a looped or
 // hostile stream cannot grow memory or the UI event log without bound.
 const BUSINESS_MAX_TOOL_EVENTS_PER_TURN = 32;

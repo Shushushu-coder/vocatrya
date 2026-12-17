@@ -26,6 +26,13 @@ import {
   QUESTION_ANSWER_EMPTY_RENDER_ERROR,
   QUESTION_WRITE_TARGET_UNAVAILABLE_ERROR,
 } from "@/lib/questions/questionWriteSemantics";
+import {
+  deckSlidesHash,
+  deckWriteOriginalVersions,
+  resolveDeckSlidesUpdate,
+  serializeDeckSlidesOrError,
+  validateDeckWriteInput,
+} from "./deckWrite";
 import type { AgentWriteDiffPreview, AgentWriteFieldDiff } from "./writeDiffs";
 import { applyObservedEntityCas } from "./beforeWriteVerify";
 import type { AgentConversationContextV1 } from "./conversationContext";
@@ -875,4 +882,103 @@ export async function previewQuestionsWrite(args: {
     folder: row.folder?.name ?? null,
   };
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// DECK-STUDIO-S3: presentation-deck write preview. The slidesHash row is the
+// CAS-tracked fingerprint of the whole canonical slide array; human-readable
+// slide detail rides in the approval body, not the diff list. Archived decks
+// surface as inputError (never a waste card) exactly like foreign/missing ids.
+// ---------------------------------------------------------------------------
+
+const DECK_WRITE_MUTABLE_INPUT_KEYS = ["title", "category", "themeId", "slides", "slideId", "slide"] as const;
+
+export async function previewDeckWrite(args: {
+  userId: string;
+  rawInput: Raw;
+  db?: Db;
+  observedEntityState?: AgentConversationContextV1["observedEntityState"];
+}): Promise<AgentWriteDiffPreview> {
+  const db = args.db ?? prisma;
+  const raw = args.rawInput;
+  const validated = validateDeckWriteInput(raw);
+  if (!validated.ok) {
+    return { ...blank(raw), inputError: validated.error };
+  }
+  const data = validated.data;
+
+  if (data.action === "create") {
+    const input: Raw = { ...data };
+    const diffs: AgentWriteFieldDiff[] = [
+      diff("title", null, data.title),
+      diff("category", null, data.category),
+      diff("themeId", null, data.themeId),
+    ];
+    if (data.slides !== undefined) {
+      const serialized = serializeDeckSlidesOrError(data.slides);
+      if (!serialized.ok) return { ...blank(raw), inputError: serialized.error };
+      diffs.push(diff("slidesHash", null, deckSlidesHash(serialized.slidesJson)));
+    }
+    const result = finish(input, diffs);
+    result.noChanges = false;
+    result.target = { title: String(data.title), category: String(data.category) };
+    return result;
+  }
+
+  const deckId = String(data.deckId);
+  const row = await db.presentationDeck.findFirst({
+    where: { id: deckId, userId: args.userId, archivedAt: null },
+    select: { title: true, category: true, themeId: true, slidesJson: true },
+  });
+  if (!row) {
+    return {
+      ...blank(raw),
+      inputError:
+        "No active deck with this id exists. It may have been archived or deleted — use list_decks to see the decks currently available, then retry against an active deck.",
+    };
+  }
+
+  const input: Raw = { ...data };
+  const diffs: AgentWriteFieldDiff[] = [];
+  if (data.title !== undefined) {
+    considerScalar(input, "title", row.title, String(data.title), String(data.title) === row.title, diffs);
+  }
+  if (data.category !== undefined) {
+    considerScalar(input, "category", row.category, String(data.category), String(data.category) === row.category, diffs);
+  }
+  if (data.themeId !== undefined) {
+    considerScalar(input, "themeId", row.themeId, String(data.themeId), String(data.themeId) === row.themeId, diffs);
+  }
+
+  const currentSlidesHash = deckSlidesHash(row.slidesJson);
+  const hasSlideWrite = data.slides !== undefined || data.slideId !== undefined;
+  if (hasSlideWrite) {
+    const resolved = resolveDeckSlidesUpdate({
+      currentSlidesJson: row.slidesJson,
+      ...(data.slides !== undefined ? { slides: data.slides } : {}),
+      ...(data.slideId !== undefined ? { slideId: data.slideId } : {}),
+      ...(data.slide !== undefined ? { slide: data.slide } : {}),
+    });
+    if (!resolved.ok) return { ...blank(raw), inputError: resolved.error };
+    if (resolved.nextSlidesJson !== null && resolved.nextSlidesJson !== row.slidesJson) {
+      diffs.push(diff("slidesHash", currentSlidesHash, deckSlidesHash(resolved.nextSlidesJson)));
+    } else {
+      delete input.slides;
+      delete input.slideId;
+      delete input.slide;
+    }
+  }
+
+  const result = finishMutable(input, diffs, DECK_WRITE_MUTABLE_INPUT_KEYS);
+  result.target = { deckId, title: row.title };
+  // AWR-S1 freeze basis: every writable field is fingerprinted at preview
+  // time, so even a field first introduced by an approval-time edit already
+  // has a trusted baseline at execution. The persisted approval part carries
+  // this through restarts exactly like questions_write originalVersions.
+  result.originalVersions = deckWriteOriginalVersions(row);
+  return applyObservedEntityCas({
+    entityKey: `deck:${deckId}`,
+    preview: result,
+    observedEntityState: args.observedEntityState,
+  });
 }

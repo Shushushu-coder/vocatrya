@@ -8,6 +8,7 @@ import {
   createPresentationDeck,
   deletePresentationDeck,
   duplicatePresentationDeck,
+  getPresentationDeck,
   savePresentationDeckSlides,
   setPresentationDeckArchived,
   setPresentationDeckPinned,
@@ -128,5 +129,21 @@ export async function deleteDeckAction(
     return { success: true, data: { deleted: true } };
   } catch (error) {
     return deckError(error, "Failed to delete presentation deck");
+  }
+}
+
+
+// DECK-STUDIO-S3: read-back for the same-window agent-write refresh. The
+// editor only calls this after the decks-changed broadcast proves a persisted
+// write landed; the dirty-guard lives in the client, never here.
+export async function getDeckSnapshotAction(
+  deckId: string,
+): Promise<ActionResult<Awaited<ReturnType<typeof getPresentationDeck>>>> {
+  try {
+    const user = await requireUser();
+    const data = await getPresentationDeck(user.id, deckId);
+    return { success: true, data };
+  } catch (error) {
+    return deckError(error, "Failed to read presentation deck");
   }
 }

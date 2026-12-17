@@ -2856,7 +2856,10 @@
       "listInterviews": "查看面试",
       "interviewWrite": "记录面试",
       "updateJob": "更新职位",
-      "updateApplicationStatus": "更新投递进度"
+      "updateApplicationStatus": "更新投递进度",
+      "listDecks": "列出演示 Deck",
+      "getDeck": "读取演示 Deck",
+      "deckWrite": "写入演示 Deck"
     },
     "errors": {
       "conversationChanged": "该对话已发生更新，已重新加载保存的记录。请重新操作。",
@@ -3077,7 +3080,34 @@
     "writeDiffUserConfirmed": "将覆盖你此前确认的值",
     "writeDiffShowMore": "展开全部",
     "writeDiffShowLess": "收起",
-    "questionDuplicateBadge": "已存在"
+    "questionDuplicateBadge": "已存在",
+    "listingDecks": "正在列出演示 Deck…",
+    "readingDeck": "正在读取演示 Deck…",
+    "writingDeck": "正在写入演示 Deck…",
+    "decksUnavailable": "暂时无法读取演示 Deck：{reason}",
+    "listedDecks": "共 {count} 个演示 Deck。",
+    "listedDecksTruncated": "共 {count} 个演示 Deck（仅显示部分）。",
+    "deckNotFound": "没有找到这个 Deck，可能已归档或删除。",
+    "deckSlideCount": "{count} 页",
+    "deckUntitledSlide": "（无标题页）",
+    "deckCreated": "已创建演示 Deck「{title}」。",
+    "deckUpdated": "演示 Deck 已更新。",
+    "deckNoChanges": "演示 Deck 没有需要变更的内容。",
+    "deckWriteFailed": "演示 Deck 写入失败：{error}",
+    "deckUpdateConflict": "这个 Deck 在审批期间被修改过，写入已被拦截，未覆盖任何内容。",
+    "deckEvidenceMissing": "缺少这个 Deck 的原始值证据，为防覆盖已拒绝写入。",
+    "deckCurrentValues": "当前真实值：{values}",
+    "openTheDeck": "打开这个 Deck",
+    "deckWriteTarget": "目标 Deck",
+    "deckWriteTitle": "标题",
+    "deckWriteCategory": "分类",
+    "deckWriteTheme": "主题",
+    "deckWriteSlidesHeading": "将创建 {count} 页幻灯片：",
+    "deckWriteReplaceSlides": "将整套替换为 {count} 页幻灯片：",
+    "deckWriteSingleSlide": "将替换单页：{title}",
+    "deckWriteEmptyStart": "将以一页空白幻灯片起步，可在编辑器中继续完善。",
+    "deckCreateApprovalHint": "确认后才会创建；页结构、演讲备注与答辩备注一并写入。",
+    "deckUpdateApprovalHint": "未列出的字段保持不变；若审批期间画布被修改，写入会被拦截而非覆盖。"
   },
   "errors": {
     "generic": "操作遇到问题，请重试",
@@ -3837,6 +3867,11 @@
           "name": "面试教练",
           "description": "围绕真实面试进行准备、逐题练习与复盘，沉淀题库和答案证据。",
           "howToStart": "开始方式：在对话空白状态或输入框 / 菜单选择「面试教练」，或输入 /coach。"
+        },
+        "deckBuilder": {
+          "name": "演示 Deck 搭建",
+          "description": "基于真实经历证据搭建项目汇报、SOP 流程或复盘 Deck，一页一结论并附演讲与答辩备注。",
+          "howToStart": "开始方式：在对话空白状态或输入框 / 菜单选择「演示 Deck 搭建」，或输入 /deck。"
         },
         "resumeEvidence": {
           "name": "简历证据深挖",
@@ -5034,6 +5069,8 @@
       "saveDirty": "有未保存更改",
       "saveError": "保存失败",
       "saveErrorTitle": "无法保存 Deck",
+      "externalUpdateNotice": "Voca 已更新此 Deck",
+      "externalUpdateRefresh": "放弃未保存修改并刷新",
       "confirmDeleteSlide": "删除当前页面？此操作无法撤销。",
       "confirmConvertLayout": "切换版式会保留标题、要点和备注，但会重置该版式专有内容。是否继续？",
       "reorderSlide": "拖拽排序页面",

@@ -40,10 +40,12 @@ describe("declarative inline skill registry", () => {
     expect(DECLARATIVE_SKILLS.map((skill) => skill.id)).toEqual([
       "career-advisor",
       "interview-coach",
+      "deck-builder",
     ]);
     expect(BUILT_IN_SKILLS.map((skill) => skill.id)).toEqual([
       "career-advisor",
       "interview-coach",
+      "deck-builder",
       RESUME_EVIDENCE_SKILL_ID,
     ]);
     for (const skill of DECLARATIVE_SKILLS) {
@@ -53,20 +55,31 @@ describe("declarative inline skill registry", () => {
     expect(declarativeSkillById("action-pilot")).toBeNull();
     expect(declarativeSkillById("career-advisor")?.recommendedToolGroups).toEqual(["resume_profile"]);
     expect(declarativeSkillById("interview-coach")?.recommendedToolGroups).toEqual(["questions"]);
+    expect(declarativeSkillById("deck-builder")?.recommendedToolGroups).toEqual([
+      "decks",
+      "resume_profile",
+      "questions",
+    ]);
+    expect(declarativeSkillById("deck-builder")?.i18nKey).toBe("deckBuilder");
   });
 
   it("resolves slash commands and Chinese fuzzy keywords across inline and enabled built-in skills", () => {
     expect(parseLeadingSkillCommand("/advisor 帮我分析方向")?.skill.id).toBe("career-advisor");
     expect(parseLeadingSkillCommand("/pilot 今天做什么")).toBeNull();
     expect(parseLeadingSkillCommand("/coach 模拟面试")?.skill.id).toBe("interview-coach");
+    expect(parseLeadingSkillCommand("/deck 帮我做项目汇报")?.skill.id).toBe("deck-builder");
+    expect(parseLeadingSkillCommand("/ppt 项目汇报")?.skill.id).toBe("deck-builder");
+    expect(parseLeadingSkillCommand("/sop 流程梳理")?.skill.id).toBe("deck-builder");
     expect(inlineSkillForSlashToken("/职业顾问")?.id).toBe("career-advisor");
     expect(inlineSkillForSlashToken("/执行助手")).toBeNull();
     expect(inlineSkillForSlashToken("/面试教练")?.id).toBe("interview-coach");
+    expect(inlineSkillForSlashToken("/流程图")?.id).toBe("deck-builder");
     expect(inlineSkillForSlashToken("resumeEvidence")).toBeNull();
     expect(parseLeadingBuiltInSkillCommand("/evidence")?.skill.id).toBe(RESUME_EVIDENCE_SKILL_ID);
     expect(parseLeadingBuiltInSkillCommand("/简历证据")?.skill.id).toBe(RESUME_EVIDENCE_SKILL_ID);
     expect(skillMatchesSlashFilter(declarativeSkillById("career-advisor")!, "adv", "Career advisor")).toBe(true);
     expect(skillMatchesSlashFilter(declarativeSkillById("career-advisor")!, "职业", "职业顾问")).toBe(true);
+    expect(skillMatchesSlashFilter(declarativeSkillById("deck-builder")!, "deck", "Deck Builder")).toBe(true);
     expect(parseLeadingSkillCommand("/unknown hello")).toBeNull();
   });
 });
@@ -172,6 +185,19 @@ describe("load_skill API in-memory path", () => {
     );
     expect(again.skillId).toBe("interview-coach");
     expect(unlockState.unlockedToolGroups).toEqual(["questions", "resume_profile"]);
+    const deck = await execute(
+      { skillId: "deck-builder" },
+      { toolCallId: "load-deck", messages: [], abortSignal: undefined },
+    );
+    expect(deck).toMatchObject({
+      status: "loaded",
+      skillId: "deck-builder",
+      mode: "inline",
+      slashCommand: "/deck",
+    });
+    expect(String(deck.instructions)).toContain("[待补充量化指标]");
+    expect(deck.addedGroups).toEqual(["decks"]);
+    expect(unlockState.unlockedToolGroups).toEqual(["questions", "resume_profile", "decks"]);
   });
 });
 

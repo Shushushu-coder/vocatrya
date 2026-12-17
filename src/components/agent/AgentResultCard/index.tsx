@@ -12,6 +12,11 @@ import {
   ListQuestionsResult,
   QuestionsWriteResult,
 } from "./QuestionResult";
+import {
+  DeckWriteResult,
+  GetDeckResult,
+  ListDecksResult,
+} from "./DeckResult";
 import { GetResumeResult } from "./GetResumeResult";
 import { ReviewResumeResult } from "./ReviewResumeResult";
 import { MatchJobResult } from "./MatchJobResult";
@@ -37,9 +42,12 @@ import type {
   AgentUpdateJobResult as AgentUpdateJobResultType,
   AgentCanonicalMatchJobResult,
   AgentCoverLetterResult,
+  AgentDeckWriteResult as AgentDeckWriteResultType,
+  AgentGetDeckResult,
   AgentGetJobResult,
   AgentGetResumeResult,
   AgentInterviewWriteResult as AgentInterviewWriteResultType,
+  AgentListDecksResult,
   AgentListInterviewsResult,
   AgentListJobsResult,
   AgentListQuestionsResult,
@@ -150,6 +158,16 @@ export function AgentResultCard({ part }: { part: ToolUIPart }) {
       isQueuedWriteStub(part.output) ? null : (
         <QuestionsWriteResult
           output={part.output as AgentQuestionsWriteResult}
+        />
+      )
+    ) : toolName === "list_decks" ? (
+      <ListDecksResult output={part.output as AgentListDecksResult} />
+    ) : toolName === "get_deck" ? (
+      <GetDeckResult output={part.output as AgentGetDeckResult} />
+    ) : toolName === "deck_write" ? (
+      isQueuedWriteStub(part.output) ? null : (
+        <DeckWriteResult
+          output={part.output as AgentDeckWriteResultType}
         />
       )
     ) : toolName === "task_write" ||
