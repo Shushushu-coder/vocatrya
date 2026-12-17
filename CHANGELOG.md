@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.6.2](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.1...v1.6.2) (2026-12-17)
+
+
+### Features
+
+* 支持技能标签管理、合并、卡片快捷编辑与未标记筛选
+* 支持批量改名和删除，解除公司关联时保留职业经历
+* add Voca decks tool group, /deck declarative skill, and 50-tool bridge cap (S3)
+* enforce question write storage-semantics diffs, CAS guards, and live sync (AWR-S1)
+
+### Other Changes
+
+* add bilingual release notes for 1.6.2
+
+
 ## [1.6.1](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.0...v1.6.1) (2026-12-16)
 
 
