@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Copy, Download, ExternalLink, FileText, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import {
+  getDeckSnapshotAction,
   saveDeckSlidesAction,
   updateDeckDetailsAction,
 } from "@/actions/decks.actions";
+import { subscribeDecksChanged } from "@/lib/decks/decksChangedEvent";
 import { DeckCanvas } from "@/components/decks/DeckCanvas";
 import { DeckRehearsal } from "@/components/decks/DeckRehearsal";
 import { DeckSlideRail } from "@/components/decks/DeckSlideRail";
@@ -145,6 +147,40 @@ export function DeckEditorClient({
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [saveState]);
+
+  // DECK-STUDIO-S3 live-sync: an approved agent write in this window broadcasts
+  // decks-changed. A clean editor auto-applies the fresh snapshot; an editor
+  // with unsaved inline edits NEVER gets silently overwritten — it surfaces a
+  // refresh prompt the user explicitly confirms instead.
+  const [externalUpdatePending, setExternalUpdatePending] = useState(false);
+  const refreshFromServer = useCallback(async () => {
+    // Wait for any in-flight autosave to settle before reading, so the refresh
+    // never interleaves with a write the serialized chain already accepted.
+    await saveChainRef.current.catch(() => false);
+    const result = await getDeckSnapshotAction(deckMeta.id);
+    if (!result.success || !result.data) return;
+    const fresh = result.data;
+    setDeckMeta(fresh);
+    setTitle(fresh.title);
+    slidesRef.current = fresh.slides;
+    setSlides(fresh.slides);
+    setSaveState("saved");
+    setExternalUpdatePending(false);
+    if (!fresh.slides.some((slide) => slide.id === activeSlideId)) {
+      setActiveSlideId(fresh.slides[0]?.id ?? "");
+    }
+  }, [deckMeta.id, activeSlideId]);
+
+  useEffect(() => {
+    return subscribeDecksChanged((detail) => {
+      if (!detail.updatedDeckIds.includes(deckMeta.id)) return;
+      if (saveState === "saved") {
+        void refreshFromServer();
+      } else {
+        setExternalUpdatePending(true);
+      }
+    });
+  }, [deckMeta.id, saveState, refreshFromServer]);
 
   const layoutLabel = useCallback(
     (layout: DeckLayoutId) => t(`decks.layouts.${layout}`),
@@ -322,6 +358,19 @@ export function DeckEditorClient({
           </Button>
         ) : null}
         <span className="min-w-16 text-xs text-muted-foreground" aria-live="polite">{saveStateText}</span>
+        {externalUpdatePending ? (
+          <span className="flex items-center gap-1 rounded-sm border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs" data-testid="deck-external-update-banner">
+            <span>{t("decks.editor.externalUpdateNotice")}</span>
+            <button
+              type="button"
+              className="underline"
+              data-testid="deck-external-update-refresh"
+              onClick={() => void refreshFromServer()}
+            >
+              {t("decks.editor.externalUpdateRefresh")}
+            </button>
+          </span>
+        ) : null}
         <div className="ml-auto flex items-center gap-1">
           <Button type="button" variant="outline" size="sm" disabled={exportingFormat !== null} onClick={() => void exportDeck("pptx")}>
             {exportingFormat === "pptx" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}

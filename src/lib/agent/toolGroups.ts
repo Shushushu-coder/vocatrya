@@ -35,6 +35,7 @@ export const TOOL_GROUP_IDS = [
   "resume_profile",
   "notion",
   "feishu",
+  "decks",
 ] as const;
 export type ToolGroupId = (typeof TOOL_GROUP_IDS)[number];
 
@@ -76,6 +77,10 @@ export const TOOL_GROUP_DEFINITIONS = {
     summary: "connected Feishu document search, read, and approval-gated write tools",
     toolNames: [...FEISHU_ALL_TOOL_NAMES].sort(),
   },
+  decks: {
+    summary: "presentation deck reading and approval-gated creation/editing",
+    toolNames: ["deck_write", "get_deck", "list_decks"],
+  },
 } as const;
 
 export const TOOL_GROUP_TOOL_SUMMARIES: Readonly<Record<string, string>> = Object.freeze({
@@ -108,11 +113,14 @@ export const TOOL_GROUP_TOOL_SUMMARIES: Readonly<Record<string, string>> = Objec
   feishu_create_doc: "create a Feishu docx document after approval",
   feishu_append_content: "append to a Feishu docx document after approval",
   feishu_update_content: "edit Feishu docx blocks after approval",
+  list_decks: "list the user's active presentation decks",
+  get_deck: "read one active presentation deck with its full slides",
+  deck_write: "create or edit a presentation deck after approval",
 });
 
 /** One static prompt paragraph. It deliberately names groups, not schemas. */
 export const TOOL_GROUP_PROMPT_CATALOG =
-  "Deferred tool groups are available through load_tool_group when the user's task needs them: questions — interview question bank search and curation; workspace_admin — tasks, job notes, reminders, contacts, metrics, and automations; resume_profile — application-profile data and resume variants; notion — connected Notion tools; feishu — connected Feishu document tools. Unlock only the relevant group. Once unlocked it stays available for the rest of this conversation, and every write inside the group still uses its normal approval gate.";
+  "Deferred tool groups are available through load_tool_group when the user's task needs them: questions — interview question bank search and curation; workspace_admin — tasks, job notes, reminders, contacts, metrics, and automations; resume_profile — application-profile data and resume variants; notion — connected Notion tools; feishu — connected Feishu document tools; decks — presentation deck reading and approval-gated creation/editing. Unlock only the relevant group. Once unlocked it stays available for the rest of this conversation, and every write inside the group still uses its normal approval gate.";
 
 const TOOL_GROUP_ID_SET = new Set<string>(TOOL_GROUP_IDS);
 

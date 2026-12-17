@@ -1,6 +1,6 @@
 import { effectiveAgentToolNames, agentToolApproval } from "@/lib/agent/toolPermissions";
 it("intersects role, runtime and extension availability", () => {
-  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "load_tool_group", "load_skill", "query_workspace_sql", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read"]);
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, notionTools: ["notion_read", "notion_create_page"] })).toEqual(["list_jobs", "list_questions", "load_tool_group", "load_skill", "query_workspace_sql", "list_decks", "get_deck", "get_job", "list_interviews", "read_webpage", "get_resume", "today_plan_read", "user_memory", "list_tasks", "list_job_notes", "list_reminders", "list_contacts", "get_application_profile", "list_resume_variants", "get_job_search_metrics", "list_automations", "search_past_conversations", "notion_read"]);
   // Master long-term memory switch off keeps user_memory out of every surface.
   expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
   expect(effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true, longTermMemoryEnabled: false })).not.toContain("user_memory");
@@ -22,11 +22,26 @@ it("intersects role, runtime and extension availability", () => {
   expect(general).toContain("list_questions");
   expect(general).not.toContain("query_workspace_sql");
   expect(general).not.toContain("questions_write");
+  // DECK-STUDIO-S3: deck reads mirror the list_questions precedent on every
+  // ceiling; deck_write mirrors the questions_write pilot/voca-only boundary.
+  expect(general).toContain("list_decks");
+  expect(general).toContain("get_deck");
+  expect(general).not.toContain("deck_write");
   const pilot = effectiveAgentToolNames({ agentRole: "pilot", freshNativeFull: true });
   expect(pilot).toContain("list_questions");
   expect(pilot).toContain("questions_write");
+  expect(pilot).toContain("list_decks");
+  expect(pilot).toContain("get_deck");
+  expect(pilot).toContain("deck_write");
   expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).toContain("list_questions");
   expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).not.toContain("questions_write");
+  expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).toContain("list_decks");
+  expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).toContain("get_deck");
+  expect(effectiveAgentToolNames({ agentRole: "insight", freshNativeFull: true })).not.toContain("deck_write");
+  expect(effectiveAgentToolNames({ agentRole: "reflect", freshNativeFull: true })).not.toContain("deck_write");
+  expect(agentToolApproval("deck_write", true, "full")).toBe("always");
+  expect(agentToolApproval("deck_write", true, "rules")).toBe("always");
+  expect(agentToolApproval("deck_write", true, "ask")).toBe("always");
   for (const write of ["task_write", "job_note_write", "reminder_write", "save_contact", "update_application_profile", "resume_variant_write", "automation_write"]) {
     expect(general).not.toContain(write);
     expect(pilot).toContain(write);
@@ -47,6 +62,7 @@ it("intersects role, runtime and extension availability", () => {
     "task_write", "job_note_write", "reminder_write", "save_contact",
     "update_application_profile", "resume_variant_write", "automation_write",
     "notion_read", "notion_create_page", "query_workspace_sql",
+    "list_decks", "get_deck", "deck_write",
   ]));
   expect(voca).not.toContain("suggest_role");
 });

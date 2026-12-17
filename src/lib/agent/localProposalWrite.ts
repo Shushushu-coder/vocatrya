@@ -33,6 +33,11 @@ import {
   executeQuestionsWrite,
   validateQuestionsWriteInput,
 } from "@/lib/agent/questionWrite";
+import {
+  executeDeckWrite,
+  validateDeckWriteInput,
+  type AgentDeckWriteResult,
+} from "@/lib/agent/deckWrite";
 import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import type { ExecuteAIConnectionTextDeps } from "@/lib/ai/execution";
 import { createAccountRuntimeLanguageModel } from "./accountLanguageModel";
@@ -111,6 +116,7 @@ export const LOCAL_PROPOSAL_WRITE_TOOLS = [
   "update_application_profile",
   "resume_variant_write",
   "automation_write",
+  "deck_write",
 ] as const;
 
 export type LocalProposalWriteToolName =
@@ -227,6 +233,11 @@ export function validateLocalProposalInput(
     }
     case "questions_write": {
       const validated = validateQuestionsWriteInput(raw ?? {});
+      if (!validated.ok) return { ok: false, error: validated.error };
+      return { ok: true, data: validated.data as Record<string, unknown> };
+    }
+    case "deck_write": {
+      const validated = validateDeckWriteInput(raw ?? {});
       if (!validated.ok) return { ok: false, error: validated.error };
       return { ok: true, data: validated.data as Record<string, unknown> };
     }
@@ -423,6 +434,29 @@ export function localProposalSummaryOf(
       return {
         target: `create ${items.length} question${items.length === 1 ? "" : "s"}`,
         content: questions.length > 0 ? questions.join(" / ").slice(0, 200) : undefined,
+      };
+    }
+    case "deck_write": {
+      if (input.action === "create") {
+        const slides = Array.isArray(input.slides) ? input.slides.length : 0;
+        return {
+          target: typeof input.title === "string" && input.title.trim()
+            ? input.title.trim().slice(0, 160)
+            : "create deck",
+          content: [
+            typeof input.category === "string" ? input.category : "",
+            slides > 0 ? `${slides} slide${slides === 1 ? "" : "s"}` : "",
+          ].filter(Boolean).join(" · ") || undefined,
+        };
+      }
+      const fields = ["title", "category", "themeId", "slides", "slide"].filter(
+        (field) => input[field] !== undefined,
+      );
+      return {
+        target: typeof input.deckId === "string" && input.deckId.trim()
+          ? `update deck ${input.deckId}`
+          : "update deck",
+        content: fields.length > 0 ? `fields: ${fields.join(", ")}` : undefined,
       };
     }
     case "update_job": {
@@ -686,6 +720,30 @@ export async function executeQuestionsWriteOperation(input: {
   expectedOriginals?: Record<string, { hash: string; length: number } | null> | null;
 }): Promise<AgentQuestionsWriteResult> {
   return executeQuestionsWrite({
+    userId: input.userId,
+    rawInput: input.rawInput,
+    ...(input.db ? { db: input.db } : {}),
+    expectedOriginals: input.expectedOriginals ?? null,
+  });
+}
+
+/**
+ * Shared approved executor for `deck_write` (DECK-STUDIO-S3). The durable
+ * proposal material carries the freeze-time original-value versions; the
+ * executor re-verifies them against the live row so a canvas edit during the
+ * approval wait settles as a truthful stale-write conflict, never an
+ * overwrite. Archive isolation is physical at the query layer — an archived
+ * deck reads exactly like a missing one.
+ */
+export async function executeDeckWriteOperation(input: {
+  userId: string;
+  rawInput: unknown;
+  db?: PrismaClient;
+  /** Proposal-frozen original-value versions from the durable material, when
+   * the freeze captured them. */
+  expectedOriginals?: Record<string, { hash: string; length: number } | null> | null;
+}): Promise<AgentDeckWriteResult> {
+  return executeDeckWrite({
     userId: input.userId,
     rawInput: input.rawInput,
     ...(input.db ? { db: input.db } : {}),

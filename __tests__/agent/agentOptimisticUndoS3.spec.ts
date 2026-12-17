@@ -61,8 +61,11 @@ describe("MHNL-S3 permission matrix", () => {
     expect(await needs(tools, "job_note_write", { action: "update", content: "x" })).toBe(true);
     expect(await needs(tools, "reminder_write", { action: "create", title: "x" })).toBe(false);
     expect(await needs(tools, "reminder_write", { action: "cancel", reminderId: "r1" })).toBe(true);
+    const existingQuestion = await prisma.question.create({
+      data: { createdBy: userId, question: "Original question?", isActive: true },
+    });
     expect(await needs(tools, "questions_write", { action: "create", items: [{ question: "Why this role?" }] })).toBe(false);
-    expect(await needs(tools, "questions_write", { action: "update", questionId: "q1", question: "changed" })).toBe(true);
+    expect(await needs(tools, "questions_write", { action: "update", questionId: existingQuestion.id, question: "Changed question?" })).toBe(true);
 
     // §4.5: empty/AI slots may write optimistically in rules mode; a manual
     // lock or any delete always takes the visible confirmation path.
@@ -100,9 +103,10 @@ describe("MHNL-S3 permission matrix", () => {
         update_job: { jobId: "job-1", jobTitle: "Updated" },
         update_application_status: { jobId: "job-1", status: "applied" },
         interview_write: { action: "upsert_round", jobId: "job-1", label: "Round 1" },
+        deck_write: { action: "create", title: "Project Deck", category: "PROJECT", themeId: "slate-navy" },
       };
       for (const name of [
-        "update_job", "update_application_status", "interview_write", "resume_variant_write",
+        "update_job", "update_application_status", "interview_write", "deck_write", "resume_variant_write",
         "update_application_profile", "automation_write", "notion_create_page", "notion_append_content",
         "notion_update_record", "notion_update_content", "notion_delete_pages",
         "feishu_create_doc", "feishu_append_content", "feishu_update_content",

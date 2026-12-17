@@ -19,6 +19,9 @@ const RUNNING_LABEL_KEYS: Record<string, string> = {
   review_resume: "agent.reviewingResume",
   match_job: "agent.matchingResume",
   generate_cover_letter: "agent.writingCoverLetter",
+  list_decks: "agent.listingDecks",
+  get_deck: "agent.readingDeck",
+  deck_write: "agent.writingDeck",
 };
 
 // Confirmation renders null for these states, so this is not redundant with

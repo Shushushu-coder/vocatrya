@@ -13,6 +13,10 @@ import {
   dispatchQuestionsChanged,
   readQuestionsChangedOutcome,
 } from "@/lib/questions/questionsChangedEvent";
+import {
+  dispatchDecksChanged,
+  readDecksChangedOutcome,
+} from "@/lib/decks/decksChangedEvent";
 import { toPlainText } from "@/lib/tasks/description";
 import {
   decideOperationProposalAction,
@@ -212,6 +216,21 @@ export function AgentProposalStatus({
     if (questionsEventKeyRef.current === key) return;
     questionsEventKeyRef.current = key;
     dispatchQuestionsChanged(detail);
+  }, [dto]);
+
+  // DECK-STUDIO-S3: same contract for durable deck writes — the proposal card
+  // republishes the authoritative settled outcome so an open editor canvas in
+  // this window refreshes (with the dirty-guard, never a silent overwrite).
+  const decksEventKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!dto || dto.toolName !== "deck_write") return;
+    if (dto.derived !== "succeeded" && dto.derived !== "failed") return;
+    const detail = readDecksChangedOutcome(dto.outcome);
+    if (!detail) return;
+    const key = [dto.id, detail.updatedDeckIds.join(",")].join(":");
+    if (decksEventKeyRef.current === key) return;
+    decksEventKeyRef.current = key;
+    dispatchDecksChanged(detail);
   }, [dto]);
 
   if (failed) {

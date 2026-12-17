@@ -265,7 +265,8 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
     expect(insight).not.toContain('add_job');
     expect(insight).not.toContain(NOTION_TOOL.createPage);
     expect(NATIVE_BUSINESS_TOOL_COUNT).toBeLessThanOrEqual(NATIVE_BUSINESS_TOOLS_MAX);
-    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(46);
+    // 46 pre-S3 tools + list_decks + get_deck + deck_write (DECK-STUDIO-S3).
+    expect(NATIVE_BUSINESS_TOOL_COUNT).toBe(49);
   });
 
   it('tools/call runs an owned core read and returns bounded text', async () => {
@@ -623,6 +624,281 @@ describe('ticket lifecycle, allowlist & fail-closed isolation', () => {
       db,
     });
     expect(invalid).toMatchObject({ ok: false, error: 'invalid input: unknown inline skill' });
+  });
+
+  it('DECK-STUDIO-S3: decks group unlocks on the native bridge, reads stay archive-isolated, and deck_write mints an approval with zero writes first', async () => {
+    const { conversation, requestId } = await createOwnedConversation({ agentRole: 'pilot' });
+    const { createEmptySlide, serializeDeckSlides } = await import('@/lib/decks/schema');
+    const activeDeck = await db.presentationDeck.create({
+      data: {
+        userId,
+        title: 'Native 活跃 Deck',
+        category: 'PROJECT',
+        themeId: 'slate-navy',
+        slidesJson: serializeDeckSlides([{ ...createEmptySlide('star_overview'), title: '第一页' }]),
+      },
+    });
+    const archivedDeck = await db.presentationDeck.create({
+      data: {
+        userId,
+        title: 'Native 归档 Deck',
+        category: 'PROJECT',
+        themeId: 'slate-navy',
+        slidesJson: serializeDeckSlides([createEmptySlide('star_overview')]),
+        archivedAt: new Date(),
+      },
+    });
+
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['load_tool_group', 'load_skill'],
+      unlockableTools: ['load_tool_group', 'load_skill', 'list_decks', 'get_deck', 'deck_write'],
+    });
+
+    // Ceiling schemas are pre-registered but execution stays fail-closed.
+    expect(findNativeBusinessTool(ticket, 'deck_write')).not.toBeNull();
+    const lockedRead = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'list_decks',
+      args: {},
+      db,
+    });
+    expect(lockedRead).toEqual({
+      ok: false,
+      error: 'tool "list_decks" is locked for this turn; call load_tool_group with group "decks" to unlock it first',
+    });
+
+    const unlocked = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_tool_group',
+      args: { group: 'decks' },
+      db,
+    });
+    expect(unlocked.ok).toBe(true);
+    if (!unlocked.ok) return;
+    const receipt = JSON.parse(unlocked.content[0].text) as {
+      status?: string;
+      group?: string;
+      tools?: Array<{ name: string }>;
+    };
+    expect(receipt).toMatchObject({ status: 'unlocked', group: 'decks' });
+    expect(receipt.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['list_decks', 'get_deck', 'deck_write']),
+    );
+    expect(ticket.allowedTools).toEqual(
+      expect.arrayContaining(['list_decks', 'get_deck', 'deck_write']),
+    );
+    expect(ticket.allowedTools.length).toBeLessThanOrEqual(NATIVE_BUSINESS_TOOLS_MAX);
+
+    // Reads pass through the bridge; the archived deck is physically invisible.
+    const listed = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'list_decks',
+      args: {},
+      db,
+    });
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      const payload = JSON.parse(listed.content[0].text) as { decks?: Array<{ id: string; title: string }> };
+      const ids = payload.decks?.map((deck) => deck.id) ?? [];
+      expect(ids).toContain(activeDeck.id);
+      expect(ids).not.toContain(archivedDeck.id);
+    }
+    const missingArchived = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'get_deck',
+      args: { deckId: archivedDeck.id },
+      db,
+    });
+    expect(missingArchived.ok).toBe(true);
+    if (missingArchived.ok) {
+      expect(JSON.parse(missingArchived.content[0].text)).toMatchObject({ status: 'not_found' });
+    }
+
+    // deck_write mints a durable approval proposal — zero rows written first.
+    const decksBefore = await db.presentationDeck.count();
+    const write = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'deck_write',
+      args: {
+        action: 'create',
+        title: 'Native 审批 Deck',
+        category: 'SOP',
+        themeId: 'teal-ops',
+      },
+      db,
+    });
+    expect(write.ok).toBe(true);
+    if (write.ok) {
+      expect(JSON.parse(write.content[0].text)).toMatchObject({
+        status: 'approval_required',
+        tool: 'deck_write',
+      });
+    }
+    expect(await db.presentationDeck.count()).toBe(decksBefore);
+
+    // load_skill deck-builder unlocks the decks group monotonically on top.
+    const skilled = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'load_skill',
+      args: { skillId: 'deck-builder' },
+      db,
+    });
+    expect(skilled.ok).toBe(true);
+    if (skilled.ok) {
+      const skillReceipt = JSON.parse(skilled.content[0].text) as {
+        status?: string;
+        skillId?: string;
+        addedGroups?: string[];
+      };
+      expect(skillReceipt).toMatchObject({ status: 'loaded', skillId: 'deck-builder' });
+    }
+    const persisted = await db.chatConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    const context = parseConversationContext(persisted.context);
+    expect(context.activeSkillId).toBe('deck-builder');
+    expect(context.unlockedToolGroups).toEqual(expect.arrayContaining(['decks']));
+
+    // Schema-invalid deck_write input surfaces a readable corrective error in
+    // the same turn and mints no approval card at all.
+    const invalidWrite = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'deck_write',
+      args: { action: 'create', category: 'PROJECT' },
+      db,
+    });
+    expect(invalidWrite.ok).toBe(false);
+    if (!invalidWrite.ok) {
+      expect(invalidWrite.error).toMatch(/invalid input/);
+      expect(invalidWrite.error).toMatch(/title/);
+    }
+    expect(await db.presentationDeck.count()).toBe(decksBefore);
+  });
+
+  it('DECK-STUDIO-S3: deck_write stays approval-gated in full mode, executes only after approval, and a waiting-period canvas edit settles as conflict', async () => {
+    const { conversation, requestId } = await createOwnedConversation({
+      agentRole: 'pilot',
+      permissionMode: 'full',
+    });
+    const { createEmptySlide, serializeDeckSlides } = await import('@/lib/decks/schema');
+    const seedSlides = serializeDeckSlides([{ ...createEmptySlide('star_overview'), id: 'slide-1', title: '原始页' }]);
+    const deck = await db.presentationDeck.create({
+      data: {
+        userId,
+        title: '审批闭环 Deck',
+        category: 'PROJECT',
+        themeId: 'slate-navy',
+        slidesJson: seedSlides,
+      },
+    });
+    const ticket = mintNativeBusinessTicket({
+      userId,
+      conversationId: conversation.id,
+      requestId,
+      agentRole: 'pilot',
+      allowedTools: ['deck_write', 'get_deck'],
+      unlockableTools: ['deck_write', 'get_deck'],
+      unlockedToolGroups: ['decks'],
+      permissionMode: 'full',
+      turnKey: 'turn-deck-write-1',
+    });
+
+    // AWG-S3 contract: updates of a non-empty existing row are legal after the
+    // bridge has actually read that row in this session; a never-observed
+    // blind write is intentionally CAS-blocked before any approval card.
+    const blindWrite = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'deck_write',
+      args: { action: 'update', deckId: deck.id, title: '盲写标题' },
+      db,
+    });
+    expect(blindWrite.ok).toBe(true);
+    if (blindWrite.ok) {
+      const blind = JSON.parse(blindWrite.content[0].text) as Record<string, unknown>;
+      expect(blind.status).not.toBe('approval_required');
+      expect(blind.staleWrite).toBe(true);
+    }
+    expect((await db.presentationDeck.findUniqueOrThrow({ where: { id: deck.id } })).title).toBe('审批闭环 Deck');
+
+    const read = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'get_deck',
+      args: { deckId: deck.id },
+      db,
+    });
+    expect(read.ok).toBe(true);
+
+    const args = { action: 'update', deckId: deck.id, title: '批准后标题' };
+    const res = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'deck_write',
+      args,
+      db,
+    });
+    expect(res.ok).toBe(true);
+    const receipt = JSON.parse(res.ok ? res.content[0].text : '{}');
+    expect(receipt).toMatchObject({
+      saved: false,
+      status: 'approval_required',
+      tool: 'deck_write',
+    });
+    expect(typeof receipt.proposalId).toBe('string');
+    // Full mode must not bypass the approval boundary or write early.
+    expect((await db.presentationDeck.findUniqueOrThrow({ where: { id: deck.id } })).title).toBe('审批闭环 Deck');
+
+    // Approve without drift: the write lands and the receipt is truthful.
+    const decision = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt.proposalId,
+      decision: 'approve',
+    });
+    expect(decision.state).toBe('approved');
+    await harnessRunnerTick(db);
+    expect((await db.presentationDeck.findUniqueOrThrow({ where: { id: deck.id } })).title).toBe('批准后标题');
+    const settled = await getOperationProposal(db, { userId, proposalId: receipt.proposalId });
+    expect(settled?.derived).toBe('succeeded');
+    expect(settled?.outcome).toMatchObject({
+      action: 'update',
+      status: 'ok',
+      saved: true,
+      tool: 'deck_write',
+    });
+
+    // Round two: freeze a new proposal, edit the canvas during the approval
+    // wait, and the execution must refuse as a stale-write conflict.
+    const res2 = await executeNativeBusinessToolCall({
+      record: ticket,
+      name: 'deck_write',
+      args: { action: 'update', deckId: deck.id, themeId: 'amber-retro' },
+      db,
+    });
+    expect(res2.ok).toBe(true);
+    const receipt2 = JSON.parse(res2.ok ? res2.content[0].text : '{}');
+    expect(receipt2.status).toBe('approval_required');
+    // Canvas edit during the approval wait.
+    await db.presentationDeck.update({
+      where: { id: deck.id },
+      data: { themeId: 'minimal-ink' },
+    });
+    const decision2 = await decideOperationProposal(db, {
+      userId,
+      proposalId: receipt2.proposalId,
+      decision: 'approve',
+    });
+    expect(decision2.state).toBe('approved');
+    await harnessRunnerTick(db);
+    // The write was refused: the canvas theme survives untouched.
+    expect((await db.presentationDeck.findUniqueOrThrow({ where: { id: deck.id } })).themeId).toBe('minimal-ink');
+    const settled2 = await getOperationProposal(db, { userId, proposalId: receipt2.proposalId });
+    expect(settled2?.derived).toBe('failed');
+    expect(settled2?.outcome).toMatchObject({
+      status: 'failed',
+      saved: false,
+      tool: 'deck_write',
+    });
+    expect((settled2?.outcome as { conflictFields?: string[] }).conflictFields).toContain('themeId');
   });
 
   it('passes list_jobs filters and pagination through the native bridge without exposing unsafe statuses', async () => {

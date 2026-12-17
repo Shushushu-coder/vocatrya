@@ -323,8 +323,14 @@ describe("extensions tabs and skills", () => {
     expect(BUILT_IN_SKILLS.map((s) => s.i18nKey)).toEqual([
       "careerAdvisor",
       "interviewCoach",
+      "deckBuilder",
       "resumeEvidence",
     ]);
+    // DECK-STUDIO-S3: the deck-builder card renders inline mode with its
+    // toolbar toggle, direct chat jump, and bilingual i18n key present.
+    expect(screen.getByTestId("extensions-skill-deckBuilder")).toBeInTheDocument();
+    expect(screen.getByTestId("extensions-skill-deckBuilder-status")).toHaveTextContent("extensions.skills.modes.inline");
+    expect(screen.getByTestId("extensions-skill-deckBuilder-toggle")).toHaveAttribute("data-state", "checked");
     const resumeEvidenceSkill = BUILT_IN_SKILLS.find((s) => s.i18nKey === "resumeEvidence")!;
     expect(screen.getByText("extensions.skills.items.resumeEvidence.name")).toBeInTheDocument();
     expect(screen.getByTestId("extensions-skill-resumeEvidence-status")).toHaveTextContent("extensions.skills.modes.draftOnly");

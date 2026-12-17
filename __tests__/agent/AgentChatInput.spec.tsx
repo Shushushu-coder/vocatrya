@@ -378,7 +378,7 @@ describe("AgentChatInput", () => {
     expect(screen.getByTestId("agent-skill-careerAdvisor")).toBeInTheDocument();
 
     act(() => {
-      for (const id of ["career-advisor", "interview-coach"]) {
+      for (const id of ["career-advisor", "interview-coach", "deck-builder"]) {
         setToolbarSkillEnabled(id, false);
       }
     });
@@ -513,6 +513,8 @@ describe("AgentChatInput", () => {
     expect(screen.getByTestId("agent-slash-skill-menu")).toBeInTheDocument();
     expect(screen.getByTestId("agent-slash-skill-career-advisor")).toBeInTheDocument();
     expect(screen.getByTestId("agent-slash-skill-interview-coach")).toBeInTheDocument();
+    // DECK-STUDIO-S3: /deck is visible in the composer slash menu by default.
+    expect(screen.getByTestId("agent-slash-skill-deck-builder")).toBeInTheDocument();
     expect(screen.getByTestId(`agent-slash-skill-${RESUME_EVIDENCE_SKILL_ID}`)).toBeInTheDocument();
     expect(screen.queryByTestId("agent-slash-skill-action-pilot")).not.toBeInTheDocument();
 
@@ -521,22 +523,23 @@ describe("AgentChatInput", () => {
     });
     rerender(harness());
     expect(screen.queryByTestId("agent-slash-skill-interview-coach")).not.toBeInTheDocument();
+    expect(screen.getByTestId("agent-slash-skill-deck-builder")).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId(`agent-slash-skill-${RESUME_EVIDENCE_SKILL_ID}`));
     expect(chat.openSkill).toHaveBeenCalledWith(RESUME_EVIDENCE_SKILL_ID);
     expect((box as HTMLTextAreaElement).value).toBe("");
 
     await userEvent.type(box, "/");
-    await userEvent.click(screen.getByTestId("agent-slash-skill-career-advisor"));
-    expect((box as HTMLTextAreaElement).value).toBe("/advisor ");
+    await userEvent.click(screen.getByTestId("agent-slash-skill-deck-builder"));
+    expect((box as HTMLTextAreaElement).value).toBe("/deck ");
     expect(screen.getByTestId("agent-active-skill-capsule")).toBeInTheDocument();
 
-    await userEvent.type(box, "帮我分析方向");
+    await userEvent.type(box, "帮我做项目汇报");
     await userEvent.click(screen.getByRole("button", { name: /send/i }));
     const outgoing = chat.sendMessage.mock.calls[0][0];
-    expect(outgoing.parts).toEqual([{ type: "text", text: "帮我分析方向" }]);
+    expect(outgoing.parts).toEqual([{ type: "text", text: "帮我做项目汇报" }]);
     expect(outgoing.metadata).toEqual({
-      vocatryaActiveSkill: { skillId: "career-advisor" },
+      vocatryaActiveSkill: { skillId: "deck-builder" },
     });
     act(() => {
       resetToolbarSkillsPreference();

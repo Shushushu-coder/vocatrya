@@ -474,6 +474,57 @@ export function observedEntityCapturesFromToolOutput(
     if (Object.keys(preference).length > 0) captures.push({ entityKey: "profile:job_search_preference", fields: preference });
     return captures;
   }
+  // DECK-STUDIO-S3: reads and write receipts alike expose the same five
+  // top-level watermark fields, so both pin `deck:${deckId}` against exactly
+  // the truth the model saw/produced. updatedAt rides along for freshness
+  // reasoning even though it never participates in a written-field CAS diff.
+  if (toolName === "list_decks" && Array.isArray(output.decks)) {
+    for (const deck of output.decks.filter(isObject)) {
+      if (typeof deck.id !== "string" || !deck.id.trim()) continue;
+      const fields = compactFields({
+        title: deck.title,
+        category: deck.category,
+        themeId: deck.themeId,
+        updatedAt: deck.updatedAt,
+        slidesHash: deck.slidesHash,
+      });
+      if (Object.keys(fields).length > 0) captures.push({ entityKey: `deck:${deck.id.trim()}`, fields });
+    }
+    return captures;
+  }
+  if (toolName === "get_deck" && isObject(output.deck)) {
+    const deck = output.deck;
+    if (typeof deck.id === "string" && deck.id.trim()) {
+      const fields = compactFields({
+        title: deck.title,
+        category: deck.category,
+        themeId: deck.themeId,
+        updatedAt: deck.updatedAt,
+        slidesHash: deck.slidesHash,
+      });
+      if (Object.keys(fields).length > 0) captures.push({ entityKey: `deck:${deck.id.trim()}`, fields });
+    }
+    return captures;
+  }
+  if (toolName === "deck_write" && typeof output.deckId === "string" && output.deckId.trim()) {
+    const fields = compactFields({
+      title: output.title,
+      category: output.category,
+      themeId: output.themeId,
+      updatedAt: output.updatedAt,
+      slidesHash: output.slidesHash,
+    });
+    const edited = isObject(output.userEditedFields) ? output.userEditedFields : {};
+    const userConfirmedFields = Object.keys(fields).filter((field) =>
+      field === "slidesHash"
+        ? edited.slides !== undefined || edited.slide !== undefined
+        : edited[field] !== undefined,
+    );
+    if (Object.keys(fields).length > 0) {
+      captures.push({ entityKey: `deck:${output.deckId.trim()}`, fields, userConfirmedFields });
+    }
+    return captures;
+  }
 
   const diffs = Array.isArray(output.fieldDiffs) ? output.fieldDiffs.filter(isObject) : [];
   if (diffs.length === 0) return captures;

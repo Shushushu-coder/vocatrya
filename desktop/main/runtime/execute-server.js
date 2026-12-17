@@ -106,9 +106,9 @@ function validNativeBusinessMcpShape(value) {
       typeof value.token === "string" &&
       value.token.length <= 512 &&
       Array.isArray(value.allowedTools) &&
-      value.allowedTools.length <= 48 &&
+      value.allowedTools.length <= 50 &&
       Array.isArray(value.unlockableTools) &&
-      value.unlockableTools.length <= 48 &&
+      value.unlockableTools.length <= 50 &&
       value.allowedTools.every(
         (name) => typeof name === "string" && name.length <= 64 && value.unlockableTools.includes(name),
       ) &&

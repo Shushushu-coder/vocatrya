@@ -2,13 +2,21 @@ import { z } from "zod";
 import { APP_CONSTANTS } from "@/lib/constants";
 import { McpAddJobInputShape } from "@/models/mcp.schema";
 import { parseDateOnly } from "@/lib/datetime/dateOnly";
+import {
+  DECK_CATEGORIES,
+  DECK_LAYOUT_IDS,
+  DECK_MAX_SLIDES,
+  DECK_THEME_IDS,
+  DECK_TITLE_MAX,
+} from "@/lib/decks/schema";
+import { DECK_SOURCE_TYPES } from "@/lib/decks/types";
 
 // Keep agent.schema.ts dependency-light (imported across client/server/tools);
 // declarativeSkills.spec.ts locks these literals to registry.ts.
 const newUserMessageMetadata = z.object({
   vocatryaActiveSkill: z.object({
     skillId: z
-      .enum(["career-advisor", "interview-coach", "action-pilot"])
+      .enum(["career-advisor", "interview-coach", "deck-builder", "action-pilot"])
       .nullable()
       .transform((skillId) => (skillId === "action-pilot" ? null : skillId)),
   }).strict().optional(),
@@ -1173,3 +1181,80 @@ export const AgentTodayPlanSchema = z.object({
 });
 
 export type AgentTodayPlanInput = z.infer<typeof AgentTodayPlanSchema>;
+
+// DECK-STUDIO-S3: presentation-deck read/write wire shapes. The slide payloads
+// deliberately stay permissive at the wire level — full 5-layout structural
+// validation runs application-side so a malformed draft comes back as a
+// readable validationError the model can repair in the same turn instead of a
+// low-level tool-input rejection or a waste approval card.
+export const AgentListDecksSchema = z.strictObject({
+  query: z.string().max(200).optional(),
+  category: z.enum(DECK_CATEGORIES).optional(),
+  limit: z.number().int().min(1).max(30).optional(),
+  offset: z.number().int().min(0).optional(),
+});
+export type AgentListDecksInput = z.infer<typeof AgentListDecksSchema>;
+
+export const AgentGetDeckSchema = z.strictObject({
+  deckId: z.string().min(1).max(120),
+});
+export type AgentGetDeckInput = z.infer<typeof AgentGetDeckSchema>;
+
+export const AgentDeckWriteSchema = z.strictObject({
+  action: z
+    .enum(["create", "update"])
+    .describe("'create' adds a new deck; 'update' edits one existing active deck's metadata, one slide, or its whole slide structure."),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(DECK_TITLE_MAX)
+    .optional()
+    .describe("Required for action='create': the deck title. For action='update': replacement title — omit to keep the current one."),
+  category: z
+    .enum(DECK_CATEGORIES)
+    .optional()
+    .describe("Required for action='create': PROJECT (project narrative), SOP (process playbook), or RETRO (lessons-learned review). For action='update': replacement category."),
+  themeId: z
+    .enum(DECK_THEME_IDS)
+    .optional()
+    .describe("Required for action='create': one of the 4 built-in business themes. For action='update': replacement theme."),
+  layout: z
+    .enum(DECK_LAYOUT_IDS)
+    .optional()
+    .describe("Only for action='create' when slides is omitted: the layout of the initial empty slide (default star_overview). Ignored when slides is provided."),
+  slides: z
+    .array(z.unknown())
+    .min(1)
+    .max(DECK_MAX_SLIDES)
+    .optional()
+    .describe("Full slide array. For action='create': the complete initial deck (1-30 slides). For action='update': the complete replacement structure — use get_deck first and edit the returned array; cannot be combined with slideId/slide."),
+  sourceType: z
+    .enum(DECK_SOURCE_TYPES)
+    .optional()
+    .describe("Only for action='create': optional weak reference back to the source record. Must be passed together with sourceId; the source must exist, belong to the user, and be active/unarchived."),
+  sourceId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe("Only for action='create': the source record id paired with sourceType. Never invent an id."),
+  deckId: z
+    .string()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe("Required for action='update': the id of the deck to change, as returned by list_decks or get_deck. Never invent an id. Archived decks cannot be written."),
+  slideId: z
+    .string()
+    .min(1)
+    .max(80)
+    .optional()
+    .describe("For action='update' single-slide edits: the id of the slide to replace, as returned by get_deck. Must be passed together with slide, and cannot be combined with slides."),
+  slide: z
+    .unknown()
+    .optional()
+    .describe("For action='update' single-slide edits: the complete replacement slide object (one of the 5 layouts, including speakerNotes/defenseNotes). The server binds it to slideId. Must be passed together with slideId."),
+});
+export type AgentDeckWriteInput = z.infer<typeof AgentDeckWriteSchema>;

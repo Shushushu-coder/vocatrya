@@ -77,8 +77,8 @@ describe("AgentChatEmptyState", () => {
 
   it("shows four cross-capability suggestions that only fill the composer", async () => {
     render(<AgentChatEmptyState />);
-    // Logo entry + 3 inline-skill quick entries + 4 suggestions.
-    expect(screen.getAllByRole("button")).toHaveLength(8);
+    // Logo entry + 4 inline-skill quick entries + 4 suggestions.
+    expect(screen.getAllByRole("button")).toHaveLength(9);
     await userEvent.click(screen.getByText("Add a job"));
     expect(fillComposer).toHaveBeenCalledWith(
       "Add this job posting to my jobs: ",

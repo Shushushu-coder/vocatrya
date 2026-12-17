@@ -15,6 +15,10 @@ const P1P2_WRITE_TOOLS = [
   "task_write", "job_note_write", "reminder_write", "save_contact",
   "update_application_profile", "resume_variant_write", "automation_write",
 ];
+// DECK-STUDIO-S3: deck reads mirror the list_questions precedent (read-only,
+// archive-isolated, harmless on every ceiling); the write tool joins the
+// pilot/voca durable-write ceiling exactly like questions_write.
+const DECK_READ_TOOLS = ["list_decks", "get_deck"];
 
 /**
  * `taskExtraTools` is the output of resolveTaskSessionTools (task/agentTaskTools.ts):
@@ -61,6 +65,10 @@ export function effectiveAgentToolNames(input: AgentToolSurfaceInput) {
     // questions_write remains outside the NULL legacy general-assistant
     // surface; Voca owns the retired Pilot capability superset.
     ...(role === "pilot" || voca ? ["questions_write"] : []),
+    ...DECK_READ_TOOLS,
+    // deck_write is user-curated durable data with the same ownership ceiling
+    // as questions_write: pilot/voca only, never the NULL legacy surface.
+    ...(role === "pilot" || voca ? ["deck_write"] : []),
     "get_job", "list_interviews", "interview_write", "read_webpage", "get_resume", "review_resume", "match_job",
     "today_plan_read", "today_plan",
     // §4.5 hot-path explicit memory tool: respects the long-term memory master
@@ -152,6 +160,7 @@ export function isStrictlyBlockingWriteTool(name: string, freshNativeFull = fals
     name === "resume_variant_write" ||
     name === "update_application_profile" ||
     name === "automation_write" ||
+    name === "deck_write" ||
     (name === "match_job" && freshNativeFull) ||
     NOTION_CONFIRM_WRITES.includes(name) ||
     FEISHU_CONFIRM_WRITES.includes(name)
@@ -162,6 +171,9 @@ export function agentToolApproval(name: string, freshNativeFull: boolean, mode: 
   // Question-bank writes are user-curated long-lived data. The card stays in
   // every permission mode — including rules/full — on both execution paths.
   if (name === "questions_write") return "always";
+  // Presentation decks are user-curated durable canvas data. Creation also
+  // keeps the card: decks are never low-risk optimistic writes.
+  if (name === "deck_write") return "always";
   // P1/P2 business writes are user-curated durable data or automation state;
   // every permission mode keeps the approval card on both execution paths.
   if (P1P2_WRITE_TOOLS.includes(name)) return "always";

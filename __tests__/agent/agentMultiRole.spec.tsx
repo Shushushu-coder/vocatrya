@@ -76,7 +76,12 @@ describe("per-role tool allowlists", () => {
       expect(Object.keys(tools)).toContain("generate_cover_letter");
       expect(Object.keys(tools)).toContain("user_memory");
       expect(Object.keys(tools)).not.toContain("query_workspace_sql");
-      expect(Object.keys(tools)).toHaveLength(25);
+      // 25 legacy + list_decks/get_deck read-only deck tools (DECK-STUDIO-S3);
+      // deck_write stays pilot/voca-only exactly like questions_write.
+      expect(Object.keys(tools)).toContain("list_decks");
+      expect(Object.keys(tools)).toContain("get_deck");
+      expect(Object.keys(tools)).not.toContain("deck_write");
+      expect(Object.keys(tools)).toHaveLength(27);
     }
     const memoryOffTools = buildAgentTools({ ...toolCtx, agentRole: "pilot", longTermMemoryEnabled: false });
     expect(memoryOffTools.user_memory).toBeUndefined();

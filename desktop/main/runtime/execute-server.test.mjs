@@ -61,11 +61,19 @@ it("keeps native permissions separate and rejects caller runtime paths", async (
   expect((await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, bearerTokenEnvVar: "OTHER_VAR" } })).status).toBe(400);
   expect((await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, extra: true } })).status).toBe(400);
   expect((await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, allowedTools: ["add_job".repeat(20)] } })).status).toBe(400);
-  expect((await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, allowedTools: Array.from({ length: 49 }, (_, i) => `tool_${i}`) } })).status).toBe(400);
+  // DECK-STUDIO-S3 raised the ceiling 48 → 50: exactly 50 passes validation,
+  // 51 is still rejected.
+  expect((await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, allowedTools: Array.from({ length: 51 }, (_, i) => `tool_${i}`) } })).status).toBe(400);
+  expect((await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, unlockableTools: Array.from({ length: 51 }, (_, i) => `tool_${i}`) } })).status).toBe(400);
   expect(executeNativeSession).not.toHaveBeenCalled();
   const res = await post(base, path, body);
   expect((await res.text()).trim().split("\n").map(line => JSON.parse(line))).toEqual([{ type: "native-session", threadId: "saved" }, { type: "completed", text: "native" }]);
   expect(executeNativeSession).toHaveBeenCalledTimes(1);
+  // Exactly 50 allowed tools is inside the raised DECK-STUDIO-S3 ceiling.
+  const fiftyTools = Array.from({ length: 50 }, (_, i) => `tool_${i}`);
+  const resFifty = await post(base, path, { ...body, nativeBusinessMcp: { ...nativeBusinessMcp, allowedTools: fiftyTools, unlockableTools: fiftyTools } });
+  expect(resFifty.status).toBe(200);
+  expect(executeNativeSession).toHaveBeenCalledTimes(2);
   expect((await post(base, "/internal/ai-connections/execute", body)).status).toBe(403);
 });
 

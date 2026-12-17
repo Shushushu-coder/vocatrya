@@ -69,7 +69,7 @@ function apiToolsFor(input: {
 }
 
 describe("agent harness boundary contract", () => {
-  it("keeps every role/permission/native-surface combination inside the 48-tool ceiling", () => {
+  it("keeps every role/permission/native-surface combination inside the 50-tool ceiling", () => {
     for (const agentRole of [...AGENT_ROLES, null] as const) {
       for (const permissionMode of PERMISSIONS) {
         void permissionMode;

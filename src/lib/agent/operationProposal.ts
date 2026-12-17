@@ -41,7 +41,7 @@ import {
 } from "./localProposalWrite";
 import { diffEditedInput, readUserEditedFields } from "./approvalEdits";
 import { readAgentWriteFieldDiffs } from "./writeDiffs";
-import { previewQuestionsWrite } from "./writeDiffPreview.server";
+import { previewDeckWrite, previewQuestionsWrite } from "./writeDiffPreview.server";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -624,6 +624,38 @@ export async function decideOperationProposalInTx(
       committedInput = questionPreview.noChanges ? validated.data : questionPreview.input;
     }
 
+    // DECK-STUDIO-S3: identical edit-admission contract for deck writes —
+    // content may be tuned, never retargeted; the decision-time re-preview
+    // refreshes display material only, and the frozen originalVersions CAS
+    // basis deliberately survives unchanged.
+    let deckPreview: Awaited<ReturnType<typeof previewDeckWrite>> | null = null;
+    if (row.toolName === "deck_write") {
+      if (proposedInput.action !== validated.data.action) {
+        return fail(
+          "PROPOSAL_INPUT_INVALID",
+          "Changing the deck write action requires a new proposal.",
+        );
+      }
+      if (
+        validated.data.action === "update" &&
+        proposedInput.deckId !== validated.data.deckId
+      ) {
+        return fail(
+          "PROPOSAL_INPUT_INVALID",
+          "Changing the target deck requires a new proposal.",
+        );
+      }
+      deckPreview = await previewDeckWrite({
+        userId: input.userId,
+        rawInput: validated.data,
+        db: tx,
+      });
+      if (deckPreview.inputError) {
+        return fail("PROPOSAL_INPUT_INVALID", deckPreview.inputError);
+      }
+      committedInput = deckPreview.noChanges ? validated.data : deckPreview.input;
+    }
+
     const userEditedFields = diffEditedInput(proposedInput, validated.data);
     if (userEditedFields) {
       const nextInputJson = JSON.stringify(committedInput);
@@ -648,6 +680,18 @@ export async function decideOperationProposalInTx(
         }
         if (questionPreview.createItems?.length) {
           nextMaterial.awgQuestionCreateItems = questionPreview.createItems;
+        }
+      }
+      if (deckPreview) {
+        delete nextMaterial.awgFieldDiffs;
+        delete nextMaterial.awgWriteTarget;
+        if (deckPreview.fieldDiffs.length > 0) {
+          nextMaterial.awgFieldDiffs = deckPreview.fieldDiffs;
+        }
+        // Same rule as questions: awgOriginalVersions stays frozen — the
+        // preview captured every writable deck field at proposal time.
+        if (deckPreview.target) {
+          nextMaterial.awgWriteTarget = deckPreview.target;
         }
       }
       const inputHash = localProposalInputHash(committedInput);

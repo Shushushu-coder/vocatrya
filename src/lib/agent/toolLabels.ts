@@ -15,6 +15,9 @@ export const AGENT_TOOL_LABEL_KEYS = {
   today_plan: "agent.tools.todayPlan",
   list_interviews: "agent.tools.listInterviews",
   interview_write: "agent.tools.interviewWrite",
+  list_decks: "agent.tools.listDecks",
+  get_deck: "agent.tools.getDeck",
+  deck_write: "agent.tools.deckWrite",
 } as const;
 
 export type AgentToolLabelKey =

@@ -123,6 +123,15 @@ describe("homepage and empty state use the global Voca entry", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByTestId("quick-shortcut-skill:career-advisor"));
     expect(open).toHaveBeenNthCalledWith(2, { skill: "career-advisor" });
+
+    // DECK-STUDIO-S3: the deck-builder overview quick entry is auto-derived
+    // from the built-in skill registry and opens the skill inline.
+    await user.click(screen.getByTestId("quick-shortcuts-customize"));
+    await user.type(screen.getByRole("searchbox"), "deck-builder");
+    await user.click(screen.getByTestId("quick-shortcut-add-skill:deck-builder"));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByTestId("quick-shortcut-skill:deck-builder"));
+    expect(open).toHaveBeenNthCalledWith(3, { skill: "deck-builder" });
     expect(fetchMock).not.toHaveBeenCalled();
     act(() => {
       resetQuickShortcutsPreference();
@@ -137,6 +146,9 @@ describe("homepage and empty state use the global Voca entry", () => {
     expect(screen.getByText("Voca")).toBeInTheDocument();
     expect(screen.getByTestId("empty-skill-career-advisor")).toBeInTheDocument();
     expect(screen.getByTestId("empty-skill-interview-coach")).toBeInTheDocument();
+    // DECK-STUDIO-S3: the deck-builder quick entry derives automatically from
+    // the built-in skill registry (default toolbar-enabled).
+    expect(screen.getByTestId("empty-skill-deck-builder")).toBeInTheDocument();
     expect(screen.getByTestId(`empty-skill-${RESUME_EVIDENCE_SKILL_ID}`)).toBeInTheDocument();
     expect(screen.queryByTestId("empty-skill-action-pilot")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-empty-self")).not.toBeInTheDocument();
@@ -147,6 +159,7 @@ describe("homepage and empty state use the global Voca entry", () => {
     });
     rerender(<AgentChatEmptyState />);
     expect(screen.queryByTestId("empty-skill-interview-coach")).not.toBeInTheDocument();
+    expect(screen.getByTestId("empty-skill-deck-builder")).toBeInTheDocument();
     act(() => {
       resetToolbarSkillsPreference();
     });

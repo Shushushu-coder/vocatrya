@@ -27,6 +27,7 @@ import { log } from "@/lib/telemetry";
 import {
   addJobSettled,
   AGENT_CHAT_TERMINAL_TOOLS,
+  deckWriteSettled,
   questionsWriteSettled,
 } from "@/models/agent.model";
 import { createManagedLanguageModel } from "./managedLanguageModel";
@@ -72,6 +73,7 @@ const PRE_APPROVAL_DIFF_TOOLS = new Set([
   "reminder_write",
   "update_application_profile",
   "questions_write",
+  "deck_write",
 ]);
 
 const lastPagePointerByConversation = new Map<string, string>();
@@ -96,6 +98,9 @@ const addJobSettledStop: StopCondition<ToolSet> = ({ steps }) =>
 const questionsWriteSettledStop: StopCondition<ToolSet> = ({ steps }) =>
   questionsWriteSettled(steps[steps.length - 1] ?? {});
 
+const deckWriteSettledStop: StopCondition<ToolSet> = ({ steps }) =>
+  deckWriteSettled(steps[steps.length - 1] ?? {});
+
 function terminalStopConditions(options: { continueAfterTodayPlan?: boolean } = {}): StopCondition<ToolSet>[] {
   const terminalTools = options.continueAfterTodayPlan
     ? AGENT_CHAT_TERMINAL_TOOLS.filter((name) => name !== "today_plan")
@@ -105,6 +110,7 @@ function terminalStopConditions(options: { continueAfterTodayPlan?: boolean } = 
     ...terminalTools.map((name) => {
       if (name === "add_job") return addJobSettledStop;
       if (name === "questions_write") return questionsWriteSettledStop;
+      if (name === "deck_write") return deckWriteSettledStop;
       return (({ steps }) => {
         const step = steps[steps.length - 1];
         if (!step?.toolCalls.some((tc) => tc.toolName === name)) return false;

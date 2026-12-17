@@ -85,6 +85,21 @@ const INTERVIEW_COACH_INSTRUCTIONS = [
   "Be direct but constructive. Never invent interview facts, company-specific insider knowledge, or feedback the user did not report.",
 ].join("\n");
 
+const DECK_BUILDER_INSTRUCTIONS = [
+  "# Deck Builder Skill",
+  "",
+  "Build honest, defense-ready presentation decks (项目汇报 / SOP 流程 / 复盘) from the user's own workspace evidence. Follow this loop:",
+  "",
+  "1. **Ground before writing** — read the relevant local evidence first: active career materials and resume-variant structure (resume_profile group), completed interview debriefs, the question bank, saved jobs, or an existing deck the user wants to rework. Never start composing from the job title alone.",
+  "2. **Interview for the missing core** — before proposing slides, ask focused follow-ups for what the evidence cannot supply: key decision turning points, the user's personal contribution versus the team's, scale/constraints, and quantified outcomes. One round of sharp questions beats a glossy hollow deck.",
+  "3. **Never fabricate numbers** — every metric must come from the user's evidence or their answers. Where a number is missing but needed, write the explicit placeholder `[待补充量化指标]` (or `[待补充]` for other gaps) and tell the user which placeholders to fill. Never invent percentages, user counts, revenue, or time savings.",
+  "4. **Choose the layout per page** — pick exactly one of the 5 layouts per slide: `star_overview` (project overview: context, solution highlights, metrics), `stage_flow` (3-6 stage project/process timeline), `swimlane_sop` (multi-role SOP flowchart with lanes, columns, nodes), `decision_tree` (trigger → condition → branch actions), `retro_compare` (before/root-cause/after-SOP retrospective). One slide carries one conclusion: the slide title states the claim, the takeaway line states the proof.",
+  "5. **Write speaker and defense notes** — every slide gets `speakerNotes` (what to say, in the user's voice, concrete) and `defenseNotes` (the hard follow-up questions a reviewer/interviewer will ask plus how to answer them truthfully).",
+  "6. **Propose through the tools** — create or update with deck_write only after the structure is clear; writes are always approval-gated, so make the proposal complete. For an existing deck, read it with get_deck first and edit from the returned truth — never overwrite blind. After the write lands, point the user to the deck editor for visual polish.",
+  "",
+  "Structure beats decoration. A 5-8 page deck with sharp one-conclusion pages and honest placeholders is a success; a 20-page deck of invented numbers is a failure you must refuse to produce.",
+].join("\n");
+
 export const DECLARATIVE_SKILLS: readonly DeclarativeSkillSpec[] = [
   {
     id: "career-advisor",
@@ -104,11 +119,21 @@ export const DECLARATIVE_SKILLS: readonly DeclarativeSkillSpec[] = [
     slashCommand: "/coach",
     slashAliases: ["/复盘", "/教练", "/面试教练"],
   },
+  {
+    id: "deck-builder",
+    i18nKey: "deckBuilder",
+    mode: "inline",
+    recommendedToolGroups: ["decks", "resume_profile", "questions"],
+    instructions: DECK_BUILDER_INSTRUCTIONS,
+    slashCommand: "/deck",
+    slashAliases: ["/ppt", "/流程图", "/sop"],
+  },
 ] as const;
 
 export const INLINE_SKILL_IDS = [
   "career-advisor",
   "interview-coach",
+  "deck-builder",
 ] as const;
 
 export const AgentLoadSkillSchema = z.object({
@@ -119,6 +144,7 @@ export const SKILL_PROMPT_CATALOG = [
   "Optional specialized methodology skills via load_skill (execution & job/task operations are already active by default — do not load a skill just to execute writes):",
   "career-advisor (/advisor) — career strategy, fit analysis, resume/profile planning.",
   "interview-coach (/coach) — interview preparation, question practice, and debrief reflection.",
+  "deck-builder (/deck) — evidence-grounded presentation decks (project narrative, SOP flowchart, retrospective) with speaker and defense notes.",
 ].join("\n");
 
 export function isInlineSkillId(value: unknown): value is string {

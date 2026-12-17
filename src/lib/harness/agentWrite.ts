@@ -47,6 +47,7 @@ import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
 import {
   executeAddJobWrite,
   executeCanonicalMatchJobWrite,
+  executeDeckWriteOperation,
   executeLegacyMatchJobWrite,
   executeP1P2WriteOperation,
   executeQuestionsWriteOperation,
@@ -881,6 +882,41 @@ async function executeLocalAgentWriteTask(
         await settle({
           outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
           outcome: { ...result, tool: "questions_write", code },
+          taskStatus: HARNESS_TASK_STATUS.FAILED,
+          failureCode: code,
+        });
+      }
+      return;
+    }
+
+    if (toolName === "deck_write") {
+      const result = await executeDeckWriteOperation({
+        userId: task.userId,
+        rawInput: validated.data,
+        db,
+        expectedOriginals: readAgentWriteOriginalVersions(
+          (material as { awgOriginalVersions?: unknown }).awgOriginalVersions,
+        ) ?? null,
+      });
+      if (result.status === "ok") {
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.SUCCEEDED,
+          outcome: { ...result, tool: "deck_write" },
+          taskStatus: HARNESS_TASK_STATUS.SUCCEEDED,
+          failureCode: null,
+        });
+      } else {
+        const code =
+          Array.isArray(result.evidenceMissingFields) && result.evidenceMissingFields.length > 0
+            ? "DECK_WRITE_EVIDENCE_MISSING"
+            : result.staleWrite === true || (Array.isArray(result.conflictFields) && result.conflictFields.length > 0)
+              ? "DECK_WRITE_CONFLICT"
+              : typeof result.validationError === "string"
+                ? "VALIDATION_FAILED"
+                : "DECK_WRITE_FAILED";
+        await settle({
+          outcomeStatus: AGENT_PROPOSAL_OUTCOME.FAILED,
+          outcome: { ...result, tool: "deck_write", code },
           taskStatus: HARNESS_TASK_STATUS.FAILED,
           failureCode: code,
         });

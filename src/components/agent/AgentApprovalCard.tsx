@@ -402,6 +402,125 @@ function QuestionsWriteBody({
   );
 }
 
+function deckSlidePreviewList(value: unknown): { title: string; layout: string }[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const row = item as Record<string, unknown>;
+    return [{
+      title: typeof row.title === "string" ? row.title : "",
+      layout: typeof row.layout === "string" ? row.layout : "",
+    }];
+  });
+}
+
+function DeckSlidePreview({ slides, emptyLabel }: { slides: { title: string; layout: string }[]; emptyLabel: string }) {
+  const { t } = useI18n();
+  if (slides.length === 0) return null;
+  return (
+    // Decks cap at 30 slides, so the scrollable list renders every page —
+    // approving a structure write means seeing the whole outline.
+    <ul className="mt-2 max-h-48 space-y-1 overflow-auto">
+      {slides.map((slide, index) => (
+        <li key={index} className="break-words text-xs">
+          <span className="text-muted-foreground">{index + 1}.</span>{" "}
+          <span>{slide.title || emptyLabel}</span>
+          {slide.layout ? (
+            <span className="text-muted-foreground">
+              {" · "}
+              {t(`decks.layouts.${slide.layout}`) === `decks.layouts.${slide.layout}`
+                ? slide.layout
+                : t(`decks.layouts.${slide.layout}`)}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DeckWriteBody({
+  input,
+  writeTarget,
+}: {
+  input: Record<string, unknown>;
+  writeTarget?: Record<string, string | null>;
+}) {
+  const { t } = useI18n();
+  const categoryOf = (value: unknown) =>
+    typeof value === "string" && value
+      ? (t(`decks.categories.${value}`) === `decks.categories.${value}` ? value : t(`decks.categories.${value}`))
+      : undefined;
+  const themeOf = (value: unknown) =>
+    typeof value === "string" && value
+      ? (t(`decks.themes.${value}`) === `decks.themes.${value}` ? value : t(`decks.themes.${value}`))
+      : undefined;
+
+  if (input.action === "create") {
+    const slides = deckSlidePreviewList(input.slides);
+    return (
+      <div className="mt-1">
+        <Row label={t("agent.deckWriteTitle")} value={text(input.title)} />
+        <Row label={t("agent.deckWriteCategory")} value={categoryOf(input.category)} />
+        <Row label={t("agent.deckWriteTheme")} value={themeOf(input.themeId)} />
+        {slides.length > 0 ? (
+          <>
+            <p className="mt-2 text-xs text-muted-foreground">
+              {t("agent.deckWriteSlidesHeading", { count: slides.length })}
+            </p>
+            <DeckSlidePreview slides={slides} emptyLabel={t("agent.deckUntitledSlide")} />
+          </>
+        ) : (
+          <p className="mt-2 text-xs text-muted-foreground">{t("agent.deckWriteEmptyStart")}</p>
+        )}
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t("agent.deckCreateApprovalHint")}
+        </p>
+      </div>
+    );
+  }
+
+  const targetTitle = writeTarget?.title ?? undefined;
+  const slides = deckSlidePreviewList(input.slides);
+  const single = input.slide && typeof input.slide === "object" && !Array.isArray(input.slide)
+    ? input.slide as Record<string, unknown>
+    : null;
+  return (
+    <div className="mt-1">
+      <Row
+        label={t("agent.deckWriteTarget")}
+        value={targetTitle ?? text(input.deckId) ?? "—"}
+      />
+      {text(input.title) ? <Row label={t("agent.deckWriteTitle")} value={text(input.title)} /> : null}
+      {categoryOf(input.category) ? <Row label={t("agent.deckWriteCategory")} value={categoryOf(input.category)} /> : null}
+      {themeOf(input.themeId) ? <Row label={t("agent.deckWriteTheme")} value={themeOf(input.themeId)} /> : null}
+      {slides.length > 0 ? (
+        <>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {t("agent.deckWriteReplaceSlides", { count: slides.length })}
+          </p>
+          <DeckSlidePreview slides={slides} emptyLabel={t("agent.deckUntitledSlide")} />
+        </>
+      ) : null}
+      {single ? (
+        <p className="mt-2 break-words text-xs text-muted-foreground">
+          {t("agent.deckWriteSingleSlide", {
+            title: typeof single.title === "string" && single.title ? single.title : t("agent.deckUntitledSlide"),
+          })}
+        </p>
+      ) : null}
+      {text(input.deckId) ? (
+        <p className="mt-1 font-mono text-[10px] text-muted-foreground/70" data-testid="deck-write-target-id">
+          ID: {text(input.deckId)}
+        </p>
+      ) : null}
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t("agent.deckUpdateApprovalHint")}
+      </p>
+    </div>
+  );
+}
+
 function MatchJobBody({ input }: { input: Record<string, unknown> }) {
   const { t } = useI18n();
   const resumeTitle = text(input.resumeTitle);
@@ -623,6 +742,8 @@ export function AgentProposalInputBody({
       return <InterviewWriteBody input={input} />;
     case "questions_write":
       return <QuestionsWriteBody input={input} writeTarget={writeTarget} createItems={createItems} />;
+    case "deck_write":
+      return <DeckWriteBody input={input} writeTarget={writeTarget} />;
     case "match_job":
       return <MatchJobBody input={input} />;
     case "update_job":

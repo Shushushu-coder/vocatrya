@@ -2856,7 +2856,10 @@
       "listInterviews": "List interviews",
       "interviewWrite": "Record interview",
       "updateJob": "Update job",
-      "updateApplicationStatus": "Update application progress"
+      "updateApplicationStatus": "Update application progress",
+      "listDecks": "List presentation decks",
+      "getDeck": "Read presentation deck",
+      "deckWrite": "Write presentation deck"
     },
     "errors": {
       "conversationChanged": "This conversation has been updated. Its saved history has been reloaded; repeat your action when ready.",
@@ -3077,7 +3080,34 @@
     "writeDiffUserConfirmed": "Overwrites a value you previously confirmed",
     "writeDiffShowMore": "Show all",
     "writeDiffShowLess": "Show less",
-    "questionDuplicateBadge": "Already exists"
+    "questionDuplicateBadge": "Already exists",
+    "listingDecks": "Listing presentation decks…",
+    "readingDeck": "Reading presentation deck…",
+    "writingDeck": "Writing presentation deck…",
+    "decksUnavailable": "Presentation decks are unavailable: {reason}",
+    "listedDecks": "{count} presentation decks.",
+    "listedDecksTruncated": "{count} presentation decks (showing a partial list).",
+    "deckNotFound": "This deck was not found — it may have been archived or deleted.",
+    "deckSlideCount": "{count} slides",
+    "deckUntitledSlide": "(untitled slide)",
+    "deckCreated": "Created presentation deck \"{title}\".",
+    "deckUpdated": "Presentation deck updated.",
+    "deckNoChanges": "No changes were needed on this deck.",
+    "deckWriteFailed": "Deck write failed: {error}",
+    "deckUpdateConflict": "This deck changed while approval was pending, so the write was blocked and nothing was overwritten.",
+    "deckEvidenceMissing": "The original-value evidence for this deck is missing, so the write was refused to prevent an overwrite.",
+    "deckCurrentValues": "Current values: {values}",
+    "openTheDeck": "Open this deck",
+    "deckWriteTarget": "Target deck",
+    "deckWriteTitle": "Title",
+    "deckWriteCategory": "Category",
+    "deckWriteTheme": "Theme",
+    "deckWriteSlidesHeading": "Will create {count} slides:",
+    "deckWriteReplaceSlides": "Will replace the whole deck with {count} slides:",
+    "deckWriteSingleSlide": "Will replace one slide: {title}",
+    "deckWriteEmptyStart": "Starts with one empty slide — polish it in the deck editor.",
+    "deckCreateApprovalHint": "Nothing is created until you confirm; slide structure, speaker notes, and defense notes are written together.",
+    "deckUpdateApprovalHint": "Unlisted fields stay unchanged; if the canvas changes while approval is pending, the write is blocked rather than overwriting."
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",
@@ -3837,6 +3867,11 @@
           "name": "Interview coach",
           "description": "Prepares for real interviews, practices one question at a time, and turns debriefs into better answers.",
           "howToStart": "To start: choose Interview coach from the empty state or the / menu, or type /coach."
+        },
+        "deckBuilder": {
+          "name": "Deck Builder",
+          "description": "Build project-narrative, SOP-flow, or retrospective decks from real career evidence — one conclusion per page, with speaker and defense notes.",
+          "howToStart": "To start: choose Deck Builder from the empty state or the / menu, or type /deck."
         },
         "resumeEvidence": {
           "name": "Resume evidence deep-dive",
@@ -5034,6 +5069,8 @@
       "saveDirty": "Unsaved changes",
       "saveError": "Save failed",
       "saveErrorTitle": "Could not save deck",
+      "externalUpdateNotice": "Voca updated this deck",
+      "externalUpdateRefresh": "Discard edits & refresh",
       "confirmDeleteSlide": "Delete the current slide? This cannot be undone.",
       "confirmConvertLayout": "Changing layout keeps the title, takeaway, and notes, but resets layout-specific content. Continue?",
       "reorderSlide": "Reorder slide",
