@@ -10,7 +10,8 @@ import {
   resetNativeBusinessTickets,
   resolveNativeBusinessTicket,
 } from "@/lib/agent/nativeBusinessMcp.server";
-import { getOperationProposal } from "@/lib/agent/operationProposal";
+import { getOperationProposal, type OperationProposalReceipt } from "@/lib/agent/operationProposal";
+import { parseConversationContext } from "@/lib/agent/conversationContext";
 import { AGENT_NATIVE_TOOL_PART_TYPE } from "@/models/agent.model";
 import { AIBusinessError } from "@/lib/ai/connections";
 import db from "@/lib/db";
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   precheckUnifiedPlanSteps: vi.fn(),
   buildNativeModelMessages: vi.fn(),
   prepareWorkspaceTruthDelta: vi.fn(async () => ({})),
+  prepareNativeTurnTailDelivery: vi.fn(async () => ({ proposalReceipts: [] })),
 }));
 
 vi.mock("@/lib/db", async () => {
@@ -45,11 +47,16 @@ vi.mock("@/lib/agent/unifiedModelResolver.server", () => ({
   userHasUnifiedModelConfig: vi.fn(async () => true),
 }));
 
-vi.mock("@/lib/agent/nativeContextBuilder", () => ({
-  buildNativeModelMessages: mocks.buildNativeModelMessages,
-  buildNativeSystemPrompt: ({ baseSystemPrompt }: { baseSystemPrompt: string }) => baseSystemPrompt,
-  prepareWorkspaceTruthDelta: mocks.prepareWorkspaceTruthDelta,
-}));
+vi.mock("@/lib/agent/nativeContextBuilder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agent/nativeContextBuilder")>();
+  return {
+    ...actual,
+    buildNativeModelMessages: mocks.buildNativeModelMessages,
+    buildNativeSystemPrompt: ({ baseSystemPrompt }: { baseSystemPrompt: string }) => baseSystemPrompt,
+    prepareWorkspaceTruthDelta: mocks.prepareWorkspaceTruthDelta,
+    prepareNativeTurnTailDelivery: mocks.prepareNativeTurnTailDelivery,
+  };
+});
 
 vi.mock("@/lib/agent/longTermMemory.server", () => ({
   managedMemoryBlockForConversation: vi.fn(async () => ""),
@@ -427,5 +434,134 @@ describe("unifiedTurnOrchestrator — ACCOUNT_BUSINESS_MCP_V1", () => {
     expect(body.error).not.toContain("conn-devin");
     expect(body.details?.connectionDisplayName).toBe("Devin Workstation");
     expect(mocks.executeAIConnectionTextStream).not.toHaveBeenCalled();
+  });
+
+  const receiptFixture = (proposalId: string): OperationProposalReceipt => ({
+    proposalId,
+    revision: 3,
+    toolName: "questions_write",
+    decision: "approved",
+    outcome: "succeeded",
+    outcomeStatus: "SUCCEEDED",
+    edited: false,
+    editedFields: [],
+    noChanges: false,
+    partial: false,
+    conflict: false,
+    conflictFields: [],
+    entity: "question",
+    entityId: "q-receipt",
+    target: "update question q-receipt",
+    contentSummary: "fields: answer",
+    changedFields: ["answer"],
+    terminalAt: new Date().toISOString(),
+  });
+
+  it("passes the durable receipt tail into the account-business prompt and marks codex delivery only after completion", async () => {
+    const { row, request } = await createConversation();
+    const receipt = receiptFixture(`proposal-${randomUUID()}`);
+    const receiptBlock = `<operation-proposal-receipt proposalId="${receipt.proposalId}" revision="3" tool="questions_write" decision="approved" outcome="succeeded" entity="question" entityId="q-receipt" changedFields="answer" />`;
+    let builderSawBlock = false;
+    mocks.prepareNativeTurnTailDelivery.mockResolvedValue({
+      block: receiptBlock,
+      operationProposalReceiptBlock: receiptBlock,
+      proposalReceipts: [receipt],
+    } as never);
+    mocks.buildNativeModelMessages.mockImplementation(async (input: { operationProposalReceiptBlock?: string }) => {
+      builderSawBlock = input.operationProposalReceiptBlock === receiptBlock;
+      return {
+        modelMessages: [{ role: "user", content: `${USER_TEXT}\n\n${input.operationProposalReceiptBlock ?? ""}` }],
+      };
+    });
+    let captured: BusinessStreamInput | undefined;
+    mocks.executeAIConnectionTextStream.mockImplementation(async function* (input: BusinessStreamInput) {
+      captured = input;
+      yield { type: "text-delta", delta: "回执已核对。" };
+      yield { type: "completed", text: "回执已核对。" };
+    });
+
+    await consumeResponse(await unifiedChatResponse(orchestrationInput(row, request)));
+
+    expect(builderSawBlock).toBe(true);
+    expect(mocks.executeAIConnectionTextStream).toHaveBeenCalledTimes(1);
+    expect(captured).toBeDefined();
+    expect(captured!.prompt).toContain(USER_TEXT);
+    expect(captured!.prompt).toContain(receiptBlock);
+    expect(captured!.prompt.indexOf(USER_TEXT)).toBeLessThan(captured!.prompt.indexOf(receiptBlock));
+    const persisted = parseConversationContext(
+      (await db.chatConversation.findUniqueOrThrow({ where: { id: row.id } })).context,
+    );
+    expect(persisted.operationProposalReceipts?.delivered[receipt.proposalId]).toMatchObject({
+      revision: 3,
+      paths: ["codex"],
+    });
+  });
+
+  it("does not mark account-business receipt delivery when the runtime turn fails", async () => {
+    const { row, request } = await createConversation();
+    const receipt = receiptFixture(`proposal-${randomUUID()}`);
+    const receiptBlock = `<operation-proposal-receipt proposalId="${receipt.proposalId}" revision="3" tool="questions_write" decision="approved" outcome="succeeded" />`;
+    mocks.prepareNativeTurnTailDelivery.mockResolvedValue({
+      block: receiptBlock,
+      operationProposalReceiptBlock: receiptBlock,
+      proposalReceipts: [receipt],
+    } as never);
+    mocks.executeAIConnectionTextStream.mockImplementation(async function* () {
+      yield { type: "text-delta", delta: "partial" };
+      throw new AIBusinessError("TOOL_BRIDGE_UNAVAILABLE", "runtime disconnected");
+    });
+
+    await consumeResponse(await unifiedChatResponse(orchestrationInput(row, request)));
+
+    const persisted = parseConversationContext(
+      (await db.chatConversation.findUniqueOrThrow({ where: { id: row.id } })).context,
+    );
+    expect(persisted.operationProposalReceipts?.delivered[receipt.proposalId]).toBeUndefined();
+  });
+
+  it("does not select or mark receipts on an assistant-tailed approval continuation", async () => {
+    const { row, request } = await createConversation();
+    const receipt = receiptFixture(`proposal-${randomUUID()}`);
+    const receiptBlock = `<operation-proposal-receipt proposalId="${receipt.proposalId}" revision="3" tool="questions_write" decision="approved" outcome="succeeded" />`;
+    mocks.prepareNativeTurnTailDelivery.mockResolvedValue({
+      block: receiptBlock,
+      operationProposalReceiptBlock: receiptBlock,
+      proposalReceipts: [receipt],
+    } as never);
+    const assistantContinuation = {
+      id: "assistant-approval-continuation",
+      role: "assistant",
+      parts: [{
+        type: "tool-task_write",
+        toolCallId: "approval-tool-1",
+        state: "approval-responded",
+        input: { action: "create", title: "Prepare" },
+        approval: { id: "approval-1", approved: true },
+      }],
+    } as UIMessage;
+    const approvalRequest: ConversationRequest = {
+      ...request,
+      operation: "approval",
+      messages: [userMessage, assistantContinuation],
+      responseMessageId: assistantContinuation.id,
+      responseMessageIds: [assistantContinuation.id],
+      approvalToolCallIds: ["approval-tool-1"],
+    };
+    mocks.executeAIConnectionTextStream.mockImplementation(async function* () {
+      yield { type: "text-delta", delta: "continued" };
+      yield { type: "completed", text: "continued" };
+    });
+
+    await consumeResponse(await unifiedChatResponse({
+      ...orchestrationInput(row, approvalRequest),
+      operation: "approval",
+    }));
+
+    expect(mocks.executeAIConnectionTextStream).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareNativeTurnTailDelivery).not.toHaveBeenCalled();
+    const persisted = parseConversationContext(
+      (await db.chatConversation.findUniqueOrThrow({ where: { id: row.id } })).context,
+    );
+    expect(persisted.operationProposalReceipts?.delivered[receipt.proposalId]).toBeUndefined();
   });
 });

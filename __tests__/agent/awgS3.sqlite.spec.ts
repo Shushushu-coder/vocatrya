@@ -97,6 +97,8 @@ describe("AWG-S3 isolated SQLite watermark, restart and truth-delta persistence"
       db,
     });
     expect(apiDelta.block).toContain("<workspace-truth-delta");
+    expect(apiDelta.block).toContain(`entity="task" taskId="${task.id}"`);
+    expect(apiDelta.block).not.toContain(`jobId="${task.id}"`);
     expect(apiDelta.block).toContain("title=User edited title");
     expect(apiDelta.block).toContain('source="user_edit"');
 

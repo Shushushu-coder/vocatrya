@@ -42,6 +42,12 @@ import {
   type AgentToolTimelineItem,
 } from "@/components/agent/AgentToolTimelineGroup";
 import { AgentToolRunningCard } from "@/components/agent/AgentToolRunningCard";
+import {
+  isDetachedProposalWriteTool,
+  operationProposalDerivedLabelKey,
+  usePinnedOperationProposalLookup,
+  type OperationProposalLookup,
+} from "@/components/agent/operationProposalState";
 import { useAgentChat } from "@/components/agent/AgentChatProvider";
 import { useQuestionWriteBroadcast } from "@/components/agent/useQuestionWriteBroadcast";
 import { useDeckWriteBroadcast } from "@/components/agent/useDeckWriteBroadcast";
@@ -68,6 +74,7 @@ import {
   isInlineSkillId,
   readActiveSkillMetadata,
 } from "@/lib/agent/skills/registry";
+import type { AgentProposalDerived } from "@/lib/agent/operationProposalContract";
 import {
   isAgentFilePart,
   isAgentImagePart,
@@ -209,19 +216,71 @@ function isProminentToolResult(part: ToolUIPart): boolean {
   return false;
 }
 
+function timelineStateForProposalDerived(
+  derived: AgentProposalDerived,
+): AgentToolTimelineItem["state"] {
+  switch (derived) {
+    case "pending":
+      return "approval";
+    case "queued":
+    case "running":
+    case "cancelling":
+      return "running";
+    case "succeeded":
+      return "completed";
+    case "rejected":
+      return "denied";
+    case "withdrawn":
+    case "cancelled":
+    case "expired":
+    case "superseded":
+      return "stopped";
+    case "uncertain":
+    case "unverified":
+      return "attention";
+    case "failed":
+      return "failed";
+  }
+}
+
+function proposalTimelineOverride(input: {
+  toolName: string;
+  lookup?: OperationProposalLookup;
+  ref: { proposalId?: string | null; approvalId?: string | null };
+  t: (key: string) => string;
+}): Pick<AgentToolTimelineItem, "state" | "statusLabel"> | null {
+  if (!input.lookup || (!input.ref.proposalId && !input.ref.approvalId)) return null;
+  const proposal = input.lookup(input.ref).proposal;
+  if (!proposal) return null;
+  return {
+    state: timelineStateForProposalDerived(proposal.derived),
+    statusLabel: input.t(
+      `agentProposal.${operationProposalDerivedLabelKey(proposal.toolName, proposal.derived)}`,
+    ),
+  };
+}
+
 function toolTimelineItem(
   part: MessagePart,
   t: (key: string) => string,
   messageStopped = false,
+  proposalLookup?: OperationProposalLookup,
 ): AgentToolTimelineItem | null {
   if (isAgentNativeToolPart(part)) {
     const data = part.data;
     const labelKey = NATIVE_TOOL_LABEL_KEYS[data.tool];
+    const override = proposalTimelineOverride({
+      toolName: data.tool,
+      lookup: proposalLookup,
+      ref: { proposalId: data.proposalId, approvalId: data.approvalId },
+      t,
+    });
     return {
       key: `native-${data.itemId}`,
       label: labelKey ? t(labelKey) : t("agent.tools.generic"),
       state:
-        data.status === "running"
+        override?.state ??
+        (data.status === "running"
           ? messageStopped
             ? "stopped"
             : "running"
@@ -229,7 +288,8 @@ function toolTimelineItem(
             ? "completed"
             : data.status === "approval_required" || data.status === "queued"
               ? "approval"
-              : "failed",
+              : "failed"),
+      statusLabel: override?.statusLabel ?? null,
       inputSummary: safeActionInputSummary(data.argumentsSummary),
       resultSummary: safeActionResultSummary(data.resultSummary),
     };
@@ -241,11 +301,20 @@ function toolTimelineItem(
     part.state === "output-available" || part.state === "output-error"
       ? (part as { output?: unknown }).output
       : undefined;
+  const override = isDetachedProposalWriteTool(tool)
+    ? proposalTimelineOverride({
+        toolName: tool,
+        lookup: proposalLookup,
+        ref: { approvalId: part.approval?.id ?? null },
+        t,
+      })
+    : null;
   return {
     key: `static-${part.toolCallId}`,
     label: labelKey ? t(labelKey) : t("agent.tools.generic"),
     state:
-      part.state === "output-available"
+      override?.state ??
+      (part.state === "output-available"
         ? "completed"
         : part.state === "output-error"
           ? "failed"
@@ -255,7 +324,8 @@ function toolTimelineItem(
               ? "approval"
               : messageStopped
                 ? "stopped"
-                : "running",
+                : "running"),
+    statusLabel: override?.statusLabel ?? null,
     inputSummary: safeActionInputSummary((part as { input?: unknown }).input),
     resultSummary:
       part.state === "output-error"
@@ -286,6 +356,11 @@ export function AgentChatMessages() {
   // question views so they resync affected rows without a manual reload.
   useQuestionWriteBroadcast(messages);
   useDeckWriteBroadcast(messages);
+  // AWR-S2: scan and pin every durable proposal visible in the transcript.
+  // The lookup is shared by the group aggregate, row summary, outer native
+  // card and inner detail card, and keeps synchronizing across collapse and
+  // conversation remounts so settled rows publish one entity-change notice.
+  const proposalLookup = usePinnedOperationProposalLookup(messages);
 
   const pastedText = resolvePastedText(messages);
   const showContinue =
@@ -487,7 +562,7 @@ export function AgentChatMessages() {
                 if (entry.kind === "tools") {
                   const messageStopped = Boolean(msgMeta?.stopped);
                   const items = entry.entries
-                    .map(({ part }) => toolTimelineItem(part, t, messageStopped))
+                    .map(({ part }) => toolTimelineItem(part, t, messageStopped, proposalLookup))
                     .filter((item): item is AgentToolTimelineItem => Boolean(item));
                   const prominent = entry.entries.filter(
                     (item): item is { part: ToolUIPart; index: number } =>

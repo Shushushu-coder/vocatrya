@@ -21,6 +21,7 @@ import {
   type UIMessage,
 } from "ai";
 import { VocatryaChatTransport, readAgentChatError } from "@/lib/agent/chatTransport";
+import { subscribeAgentEntityChanged } from "@/lib/agent/agentEntityChangedEvent";
 import { hasPendingApproval, stubConsumedPastes } from "@/lib/agent/paste";
 import { pageContextFor } from "@/lib/agent/pageContext";
 import { writeActiveConversationId } from "@/lib/agent/activeConversation";
@@ -224,6 +225,14 @@ function createdJobToolCallIds(messages: UIMessage[]): string[] {
   }
   return ids;
 }
+
+const JOB_LIST_WRITE_TOOLS = new Set([
+  "add_job",
+  "update_job",
+  "update_application_status",
+  "match_job",
+  "interview_write",
+]);
 
 function savedWriteCallIds(messages: UIMessage[]): Set<string> {
   return new Set(messages.flatMap(message => message.parts.flatMap(part => {
@@ -1520,6 +1529,17 @@ function useAgentChatValue(
     setJobWrites((n) => n + 1);
     router.refresh();
   }, [chat.messages, router]);
+
+  // Durable proposal settlement is decoupled from the original stream: the
+  // card may be collapsed, remounted or in another conversation when the row
+  // reaches its terminal revision. The shared entity notification is already
+  // deduped by (proposalId, revision); here it refreshes server-rendered pages
+  // and keeps the client jobs-list counter compatible with the legacy stream
+  // path without re-executing any write.
+  useEffect(() => subscribeAgentEntityChanged((detail) => {
+    if (JOB_LIST_WRITE_TOOLS.has(detail.toolName)) setJobWrites((n) => n + 1);
+    router.refresh();
+  }), [router]);
 
   useEffect(() => {
     syncStreamingIds();

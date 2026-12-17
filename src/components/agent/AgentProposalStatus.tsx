@@ -10,17 +10,13 @@ import { isNotionAgentToolName } from "@/lib/extensions/notion/constants";
 import type { AgentOperationProposalDTO } from "@/lib/agent/operationProposalContract";
 import { AgentWriteFieldDiffList } from "@/components/agent/AgentWriteFieldDiffs";
 import {
-  dispatchQuestionsChanged,
-  readQuestionsChangedOutcome,
-} from "@/lib/questions/questionsChangedEvent";
-import {
-  dispatchDecksChanged,
-  readDecksChangedOutcome,
-} from "@/lib/decks/decksChangedEvent";
+  operationProposalDerivedLabelKey,
+  upsertOperationProposal,
+  useOperationProposal,
+} from "@/components/agent/operationProposalState";
 import { toPlainText } from "@/lib/tasks/description";
 import {
   decideOperationProposalAction,
-  getOperationProposalAction,
   listOperationProposalsAction,
   reproposeOperationAction,
   resolveUncertainProposalAction,
@@ -147,93 +143,24 @@ export function AgentProposalStatus({
 }) {
   const t = useT();
   const { t: gt } = useI18n();
-  const [dto, setDto] = useState<AgentOperationProposalDTO | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Re-proposal swaps this card onto the new durable row. The shared proposal
+  // store owns hydration, polling, cross-collapse continuity and entity-change
+  // dedupe; this component only renders the shared snapshot.
+  const [overrideProposalId, setOverrideProposalId] = useState<string | undefined>(undefined);
+  const snapshot = useOperationProposal({
+    // Once re-proposed, the old approval id must stop aliasing this card:
+    // batch lookup by both identities could otherwise hydrate the superseded
+    // row back over its replacement.
+    approvalId: overrideProposalId ? undefined : approvalId,
+    proposalId: overrideProposalId ?? proposalId,
+  });
+  const dto = snapshot.proposal;
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingInput, setEditingInput] = useState(false);
   const [inputDraft, setInputDraft] = useState("");
   const [inputEditError, setInputEditError] = useState<string | null>(null);
-  const [refreshEpoch, refresh] = useState(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The card follows the proposal it currently shows — after a re-proposal
-  // swaps the view onto the new row, refreshes keep tracking that row.
-  const currentId = useRef<string | undefined>(undefined);
 
-  const load = useCallback(async () => {
-    const res = await getOperationProposalAction({
-      approvalId,
-      proposalId: currentId.current ?? proposalId,
-    });
-    if (res.success) {
-      const next = res.data as AgentOperationProposalDTO;
-      setDto(next);
-      setFailed(false);
-      return next;
-    }
-    setFailed(true);
-    return null;
-  }, [approvalId, proposalId]);
-
-  useEffect(() => {
-    let dead = false;
-    const schedule = (next: AgentOperationProposalDTO | null) => {
-      if (dead) return;
-      if (next && WATCH.has(next.derived)) {
-        timer.current = setTimeout(tick, POLL_MS);
-      }
-    };
-    const tick = async () => {
-      const next = await load();
-      if (dead) return;
-      schedule(next);
-    };
-    void tick();
-    return () => {
-      dead = true;
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [load, refreshEpoch]);
-
-  // A durable question write settles in the harness, outside the streaming
-  // tool-result path. Once this card observes an authoritative terminal
-  // outcome, feed the existing same-window questions-changed signal. This is
-  // deliberately not S2's cross-context notification backbone: it only covers
-  // the window that is already rendering the proposal card.
-  const questionsEventKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!dto || dto.toolName !== "questions_write") return;
-    // Partial batch creates settle the proposal as failed even though their
-    // created rows are real persisted writes. Conversely an uncertain outcome
-    // must never publish: the harness has not proved whether those rows exist.
-    if (dto.derived !== "succeeded" && dto.derived !== "failed") return;
-    const detail = readQuestionsChangedOutcome(dto.outcome);
-    if (!detail) return;
-    const key = [
-      dto.id,
-      detail.updatedQuestionIds.join(","),
-      detail.createdQuestionIds.join(","),
-    ].join(":");
-    if (questionsEventKeyRef.current === key) return;
-    questionsEventKeyRef.current = key;
-    dispatchQuestionsChanged(detail);
-  }, [dto]);
-
-  // DECK-STUDIO-S3: same contract for durable deck writes — the proposal card
-  // republishes the authoritative settled outcome so an open editor canvas in
-  // this window refreshes (with the dirty-guard, never a silent overwrite).
-  const decksEventKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!dto || dto.toolName !== "deck_write") return;
-    if (dto.derived !== "succeeded" && dto.derived !== "failed") return;
-    const detail = readDecksChangedOutcome(dto.outcome);
-    if (!detail) return;
-    const key = [dto.id, detail.updatedDeckIds.join(",")].join(":");
-    if (decksEventKeyRef.current === key) return;
-    decksEventKeyRef.current = key;
-    dispatchDecksChanged(detail);
-  }, [dto]);
-
-  if (failed) {
+  if ((snapshot.failed || snapshot.missing) && !dto) {
     return <p className="mt-1 text-xs text-destructive">{t("loadFailed")}</p>;
   }
   if (!dto) return null;
@@ -250,12 +177,9 @@ export function AgentProposalStatus({
     const data = res.data as { proposal?: unknown } | undefined;
     const next = asDto(data?.proposal) ?? asDto(res.data);
     if (next) {
-      currentId.current = next.id;
-      setDto(next);
+      setOverrideProposalId(next.id);
+      upsertOperationProposal(next);
     }
-    // A terminal card has stopped its timer. A successful mutation (in
-    // particular re-proposal) must restart observation of the new state.
-    refresh((value) => value + 1);
   };
   const expires = new Date(dto.expiresAt).toLocaleString();
   const attestable =
@@ -268,12 +192,7 @@ export function AgentProposalStatus({
       !!dto.manualResolution);
 
   const isNotion = isNotionAgentToolName(dto.toolName);
-  const statusKey: Key =
-    dto.derived === "running" && !isNotion
-      ? "runningGeneric"
-      : dto.derived === "succeeded" && !isNotion
-        ? "succeededGeneric"
-        : (dto.derived as Key);
+  const statusKey = operationProposalDerivedLabelKey(dto.toolName, dto.derived) as Key;
   const dispatchedKey: Key = isNotion ? "dispatched" : "dispatchedGeneric";
   const outcomeObj =
     dto.outcome && typeof dto.outcome === "object"

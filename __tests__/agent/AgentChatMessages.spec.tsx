@@ -1,6 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AGENT_NATIVE_SEARCH_PART_TYPE, AGENT_NATIVE_TOOL_PART_TYPE, AGENT_PASTE_PART_TYPE } from "@/models/agent.model";
+import { AGENT_ENTITY_CHANGED_EVENT } from "@/lib/agent/agentEntityChangedEvent";
+import { TODAY_PLAN_CHANGED_EVENT } from "@/lib/todayPlan/types";
 
 const chat = {
   messages: [] as any[],
@@ -18,6 +20,7 @@ vi.mock("@/components/agent/AgentChatProvider", () => ({
 }));
 const proposalMocks = vi.hoisted(() => ({
   getOperationProposalAction: vi.fn(),
+  getOperationProposalsAction: vi.fn(),
   decideOperationProposalAction: vi.fn(),
   listOperationProposalsAction: vi.fn(),
   reproposeOperationAction: vi.fn(),
@@ -33,6 +36,11 @@ vi.mock("@/components/TipTapContentViewer", () => ({
 }));
 
 import { AgentChatMessages } from "@/components/agent/AgentChatMessages";
+import {
+  resetOperationProposalStateForTests,
+  scanOperationProposalRefs,
+  upsertOperationProposal,
+} from "@/components/agent/operationProposalState";
 
 const toolPart = (state: string, extra: Record<string, unknown> = {}) => ({
   type: "tool-add_job",
@@ -49,6 +57,44 @@ const assistant = (parts: any[], extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const user = (parts: any[]) => ({ id: "u1", role: "user", parts });
+const durableProposalDto = (overrides: Record<string, unknown> = {}) => ({
+  id: "prop-1",
+  toolName: "add_job",
+  status: "PROPOSED",
+  derived: "pending",
+  revision: 1,
+  input: { company: "Acme Corp", jobTitle: "Platform Engineer" },
+  target: "Acme Corp · Platform Engineer",
+  conversationId: "conv-1",
+  sourceArchived: false,
+  approvalId: "ap-1",
+  toolCallId: "native-1",
+  createdAt: new Date().toISOString(),
+  expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  decidedAt: null,
+  decisionReason: null,
+  dispatched: false,
+  taskId: null,
+  taskStatus: null,
+  outcomeStatus: null,
+  outcome: null,
+  manualResolution: null,
+  supersedesId: null,
+  ...overrides,
+});
+const nativeProposalPart = (dto: { id: string; approvalId: string }, tool = "add_job") => ({
+  type: AGENT_NATIVE_TOOL_PART_TYPE,
+  id: `native-tool-${dto.id}`,
+  data: {
+    version: 1,
+    kind: "tool",
+    itemId: `item-${dto.id}`,
+    tool,
+    status: "approval_required",
+    proposalId: dto.id,
+    approvalId: dto.approvalId,
+  },
+});
 const expandTrace = async () => {
   const trace = await screen.findByTestId("agent-tool-trace");
   await userEvent.click(within(trace).getByRole("button"));
@@ -59,10 +105,117 @@ const posting = "Senior Platform Engineer at Acme. We run payments reliability."
 describe("AgentChatMessages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetOperationProposalStateForTests();
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [] });
     chat.messages = [];
     chat.status = "ready";
     chat.toolStreams = {};
     chat.contextUsage = null;
+  });
+
+  it("scans detached-write approval identities without polling unrelated static approvals", () => {
+    const refs = scanOperationProposalRefs([
+      assistant([
+        {
+          type: "tool-notion_create_page",
+          toolCallId: "notion-call-1",
+          state: "approval-requested",
+          input: { parentId: "page-1" },
+          approval: { id: "notion-approval-1" },
+        },
+        {
+          type: "tool-feishu_create_doc",
+          toolCallId: "feishu-call-1",
+          state: "approval-requested",
+          input: { title: "Doc" },
+          approval: { id: "feishu-approval-1" },
+        },
+        {
+          type: "tool-add_job",
+          toolCallId: "local-call-1",
+          state: "approval-requested",
+          input: { company: "Acme" },
+          approval: { id: "local-approval-1" },
+        },
+      ]),
+    ] as never[]);
+    expect(refs).toEqual([
+      { approvalId: "notion-approval-1" },
+      { approvalId: "feishu-approval-1" },
+    ]);
+  });
+
+  it("keeps a static detached-write approval title, trace and detail on the same durable terminal state", async () => {
+    const dto = durableProposalDto({
+      id: "prop-static-notion",
+      approvalId: "notion-approval-static",
+      toolName: "notion_create_page",
+      status: "APPROVED",
+      derived: "succeeded",
+      revision: 2,
+      outcomeStatus: "SUCCEEDED",
+      outcome: { saved: true, pageId: "page-1", title: "Offer notes" },
+    });
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [dto] });
+    chat.messages = [
+      assistant([
+        {
+          type: "tool-notion_create_page",
+          toolCallId: "notion-static-call",
+          state: "approval-requested",
+          input: { title: "Offer notes" },
+          approval: { id: "notion-approval-static" },
+        },
+      ]),
+    ];
+    render(<AgentChatMessages />);
+    await waitFor(() => expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", "completed"));
+    await expandTrace();
+    await waitFor(() => expect(screen.getAllByText("Written to Notion").length).toBeGreaterThanOrEqual(3));
+    expect(screen.queryByRole("button", { name: "Confirm" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("agent-proposal-status")).toHaveAttribute("data-derived", "succeeded");
+  });
+
+  it("does not strand a live detached approval as missing before finishConversationRequest creates its row", async () => {
+    vi.useFakeTimers();
+    try {
+      const dto = durableProposalDto({
+        id: "prop-static-notion-late",
+        approvalId: "notion-approval-late",
+        toolName: "notion_create_page",
+        status: "APPROVED",
+        derived: "succeeded",
+        revision: 2,
+        outcomeStatus: "SUCCEEDED",
+        outcome: { saved: true, pageId: "page-late", title: "Late row" },
+      });
+      let rows: unknown[] = [];
+      proposalMocks.getOperationProposalsAction.mockImplementation(async () => ({ success: true, data: rows }));
+      chat.messages = [
+        assistant([
+          {
+            type: "tool-notion_create_page",
+            toolCallId: "notion-static-late-call",
+            state: "approval-requested",
+            input: { title: "Late row" },
+            approval: { id: "notion-approval-late" },
+          },
+        ]),
+      ];
+      render(<AgentChatMessages />);
+      // Two empty reads can race the end-of-turn transaction that creates the
+      // durable row. The grace window must keep syncing instead of freezing
+      // this approval as permanently missing.
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      rows = [dto];
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      fireEvent.click(within(screen.getByTestId("agent-tool-trace")).getByRole("button"));
+      expect(screen.getByTestId("agent-proposal-status")).toHaveAttribute("data-derived", "succeeded");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders the running card while the tool input is still arriving", () => {
@@ -613,6 +766,7 @@ describe("AgentChatMessages", () => {
       toolName: "add_job",
       status: "PROPOSED",
       derived: "pending",
+      revision: 1,
       input: {
         company: "Acme Corp",
         jobTitle: "Platform Engineer",
@@ -639,6 +793,7 @@ describe("AgentChatMessages", () => {
       ...pendingDto,
       status: "APPROVED",
       derived: "succeeded",
+      revision: 3,
       taskId: "task-1",
       taskStatus: "SUCCEEDED",
       outcomeStatus: "SUCCEEDED",
@@ -649,12 +804,10 @@ describe("AgentChatMessages", () => {
         title: "Platform Engineer",
       },
     };
-    proposalMocks.getOperationProposalAction
-      .mockResolvedValueOnce({ success: true, data: pendingDto })
-      .mockResolvedValue({ success: true, data: succeededDto });
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [pendingDto] });
     proposalMocks.decideOperationProposalAction.mockResolvedValueOnce({
       success: true,
-      data: { state: "approved", proposal: { ...pendingDto, status: "APPROVED", derived: "queued", taskId: "task-1" } },
+      data: { state: "approved", proposal: { ...pendingDto, status: "APPROVED", derived: "queued", revision: 2, taskId: "task-1" } },
     });
 
     chat.messages = [
@@ -681,7 +834,7 @@ describe("AgentChatMessages", () => {
     expect(card).toHaveAttribute("data-proposal-id", "prop-add-1");
     expect(screen.getByText("Needs approval")).toBeInTheDocument();
     expect(screen.queryByText("Completed")).not.toBeInTheDocument();
-    expect(await screen.findByText("Awaiting your decision")).toBeInTheDocument();
+    expect((await screen.findAllByText("Awaiting your decision")).length).toBeGreaterThanOrEqual(3);
     expect(screen.getByText("Acme Corp")).toBeInTheDocument();
     expect(screen.getByText("Platform Engineer")).toBeInTheDocument();
 
@@ -690,17 +843,32 @@ describe("AgentChatMessages", () => {
       proposalId: "prop-add-1",
       decision: "approve",
     });
-    expect(await screen.findByText("Completed")).toBeInTheDocument();
+    // One shared upsert drives the timeline row, outer card and inner detail;
+    // no layer remains at the frozen approval_required state.
+    expect((await screen.findAllByText("Queued for background execution")).length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByTestId("agent-native-tool-card")).toHaveAttribute("data-status", "queued");
+
+    await act(async () => {
+      upsertOperationProposal(succeededDto);
+    });
+    await waitFor(() => expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", "completed"));
+    await expandTrace();
+    expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent("Completed");
+    expect(screen.getByTestId("agent-native-tool-card")).toHaveAttribute("data-status", "succeeded");
+    expect(screen.getByTestId("agent-native-tool-card")).toHaveTextContent("Completed");
+    expect(screen.getByTestId("agent-proposal-status")).toHaveAttribute("data-derived", "succeeded");
+    expect(screen.getByTestId("agent-proposal-status")).toHaveTextContent("Completed");
   });
 
   it("renders a native queued write part honestly as Queued (never Completed or Written)", async () => {
-    proposalMocks.getOperationProposalAction.mockResolvedValueOnce({
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({
       success: true,
-      data: {
+      data: [{
         id: "prop-q-1",
         toolName: "notion_create_page",
         status: "APPROVED",
         derived: "queued",
+        revision: 2,
         input: { title: "Offer Tracker", content: "Offer details" },
         conversationId: "conv-1",
         sourceArchived: false,
@@ -717,7 +885,7 @@ describe("AgentChatMessages", () => {
         outcome: null,
         manualResolution: null,
         supersedesId: null,
-      },
+      }],
     });
     chat.messages = [
       assistant([
@@ -742,9 +910,457 @@ describe("AgentChatMessages", () => {
     const card = screen.getByTestId("agent-native-tool-card");
     expect(card).toHaveAttribute("data-status", "queued");
     expect(screen.getByText("Queued")).toBeInTheDocument();
-    expect(await screen.findByText("Queued for background execution")).toBeInTheDocument();
+    expect((await screen.findAllByText("Queued for background execution")).length).toBeGreaterThanOrEqual(3);
     expect(screen.queryByText("Written to Notion")).not.toBeInTheDocument();
     expect(screen.queryByText("Completed")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["pending", "PROPOSED", null, "Awaiting your decision", "active"],
+    ["queued", "APPROVED", null, "Queued for background execution", "active"],
+    ["running", "APPROVED", null, "Executing…", "active"],
+    ["cancelling", "APPROVED", null, "Cancelling…", "active"],
+    ["succeeded", "APPROVED", "SUCCEEDED", "Completed", "completed"],
+    ["failed", "APPROVED", "FAILED", "Write failed", "failed"],
+    ["uncertain", "APPROVED", "UNCERTAIN", "Result needs verification", "attention"],
+    ["cancelled", "APPROVED", "CANCELLED", "Cancelled", "stopped"],
+    ["rejected", "REJECTED", null, "Rejected", "denied"],
+    ["withdrawn", "WITHDRAWN", null, "Withdrawn", "stopped"],
+    ["expired", "EXPIRED", null, "Expired — approval no longer valid", "stopped"],
+    ["superseded", "SUPERSEDED", null, "Superseded by a newer proposal", "stopped"],
+    ["unverified", "APPROVED", null, "Awaiting manual verification", "attention"],
+  ] as const)(
+    "keeps group, row, outer card and detail consistent for durable derived state %s",
+    async (derived, proposalStatus, outcomeStatus, expectedLabel, aggregateState) => {
+      const dto = durableProposalDto({
+        id: `prop-${derived}`,
+        approvalId: `ap-${derived}`,
+        status: proposalStatus,
+        derived,
+        revision: 2,
+        outcomeStatus,
+        outcome: outcomeStatus === "SUCCEEDED"
+          ? { saved: true, created: true, company: "Acme Corp", title: "Platform Engineer" }
+          : outcomeStatus === "FAILED"
+            ? { saved: false, status: "failed" }
+            : null,
+      });
+      proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [dto] });
+      chat.messages = [assistant([nativeProposalPart(dto)])];
+
+      render(<AgentChatMessages />);
+      const trace = screen.getByTestId("agent-tool-trace");
+      await waitFor(() => expect(trace).toHaveAttribute("data-state", aggregateState));
+      if (!screen.queryByTestId("agent-tool-trace-items")) await expandTrace();
+      await waitFor(() => {
+        expect(screen.getByTestId("agent-native-tool-card")).toHaveAttribute("data-status", derived);
+      });
+      expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent(expectedLabel);
+      expect(screen.getByTestId("agent-native-tool-card")).toHaveTextContent(expectedLabel);
+      expect(screen.getByTestId("agent-proposal-status")).toHaveAttribute("data-derived", derived);
+      expect(screen.getByTestId("agent-proposal-status")).toHaveTextContent(expectedLabel);
+      if (aggregateState !== "active") expect(trace).toHaveTextContent(expectedLabel);
+    },
+  );
+
+  it("aggregates a mixed group by the remaining active proposal, then collapses only after every item is terminal", async () => {
+    const pending = durableProposalDto({ id: "prop-mixed", approvalId: "ap-mixed" });
+    const succeeded = durableProposalDto({
+      id: "prop-mixed",
+      approvalId: "ap-mixed",
+      status: "APPROVED",
+      derived: "succeeded",
+      revision: 3,
+      outcomeStatus: "SUCCEEDED",
+      outcome: { saved: true, created: true, company: "Acme Corp", title: "Platform Engineer" },
+    });
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [pending] });
+    chat.messages = [
+      assistant([
+        {
+          type: "tool-list_jobs",
+          toolCallId: "jobs-complete",
+          state: "output-available",
+          input: {},
+          output: { status: "ok", jobs: [], total: 0, truncated: false },
+        },
+        nativeProposalPart(pending),
+      ]),
+    ];
+    render(<AgentChatMessages />);
+    await waitFor(() => expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", "active"));
+    expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent("List jobs");
+    expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent("Awaiting your decision");
+
+    await act(async () => {
+      upsertOperationProposal(succeeded);
+    });
+    await waitFor(() => expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", "completed"));
+    expect(screen.queryByTestId("agent-tool-trace-items")).not.toBeInTheDocument();
+    await expandTrace();
+    expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent("Completed");
+    expect(screen.getByTestId("agent-native-tool-card")).toHaveAttribute("data-status", "succeeded");
+  });
+
+  it("publishes real question and deck entity changes once across collapse, remount and repeated syncs", async () => {
+    const questionDto = durableProposalDto({
+      id: "prop-question-notify",
+      approvalId: "ap-question-notify",
+      toolName: "questions_write",
+      status: "APPROVED",
+      derived: "failed", // partial batch create: real created rows still refresh once
+      revision: 4,
+      outcomeStatus: "FAILED",
+      outcome: {
+        action: "create",
+        saved: true,
+        items: [{ index: 0, status: "created", questionId: "q-created-1", question: "Tell me about yourself" }],
+      },
+    });
+    const deckDto = durableProposalDto({
+      id: "prop-deck-notify",
+      approvalId: "ap-deck-notify",
+      toolName: "deck_write",
+      status: "APPROVED",
+      derived: "succeeded",
+      revision: 2,
+      outcomeStatus: "SUCCEEDED",
+      outcome: { action: "update", status: "ok", saved: true, deckId: "deck-1" },
+    });
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [questionDto, deckDto] });
+    const questionEvents: unknown[] = [];
+    const deckEvents: unknown[] = [];
+    const entityEvents: unknown[] = [];
+    const questionListener = (event: Event) => questionEvents.push((event as CustomEvent).detail);
+    const deckListener = (event: Event) => deckEvents.push((event as CustomEvent).detail);
+    const entityListener = (event: Event) => entityEvents.push((event as CustomEvent).detail);
+    window.addEventListener("vocatrya:questions-changed", questionListener);
+    window.addEventListener("vocatrya:decks-changed", deckListener);
+    window.addEventListener(AGENT_ENTITY_CHANGED_EVENT, entityListener);
+    try {
+      chat.messages = [
+        assistant([
+          nativeProposalPart(questionDto, "questions_write"),
+          nativeProposalPart(deckDto, "deck_write"),
+        ]),
+      ];
+      const first = render(<AgentChatMessages />);
+      await waitFor(() => expect(questionEvents).toHaveLength(1));
+      await waitFor(() => expect(deckEvents).toHaveLength(1));
+      expect(proposalMocks.getOperationProposalsAction).toHaveBeenCalledWith(expect.objectContaining({
+        proposalIds: expect.arrayContaining([questionDto.id, deckDto.id]),
+      }));
+      expect(questionEvents[0]).toMatchObject({ createdQuestionIds: ["q-created-1"] });
+      expect(deckEvents[0]).toMatchObject({ updatedDeckIds: ["deck-1"] });
+      await waitFor(() => expect(entityEvents).toHaveLength(2));
+      expect(entityEvents).toEqual(expect.arrayContaining([
+        expect.objectContaining({ proposalId: questionDto.id, revision: 4, toolName: "questions_write", entity: "question", entityId: "q-created-1" }),
+        expect.objectContaining({ proposalId: deckDto.id, revision: 2, toolName: "deck_write", entityId: "deck-1" }),
+      ]));
+
+      // Collapse/unmount and remount the whole transcript: pinned state and
+      // `(proposalId, revision)` dedupe suppress a second refresh.
+      await expandTrace();
+      first.unmount();
+      render(<AgentChatMessages />);
+      await waitFor(() => expect(proposalMocks.getOperationProposalsAction).toHaveBeenCalled());
+      await act(async () => {
+        upsertOperationProposal(questionDto);
+        upsertOperationProposal(deckDto);
+      });
+      expect(questionEvents).toHaveLength(1);
+      expect(deckEvents).toHaveLength(1);
+      expect(entityEvents).toHaveLength(2);
+    } finally {
+      window.removeEventListener("vocatrya:questions-changed", questionListener);
+      window.removeEventListener("vocatrya:decks-changed", deckListener);
+      window.removeEventListener(AGENT_ENTITY_CHANGED_EVENT, entityListener);
+    }
+  });
+
+  it("does not republish an already-claimed entity notification after an app restart", async () => {
+    const dto = durableProposalDto({
+      id: "prop-restart-notify",
+      approvalId: "ap-restart-notify",
+      toolName: "questions_write",
+      status: "APPROVED",
+      derived: "succeeded",
+      revision: 2,
+      outcomeStatus: "SUCCEEDED",
+      outcome: { action: "update", saved: true, changedFields: ["answer"], questionId: "q-restart" },
+    });
+    // A previous app session already dispatched this exact `(proposalId,
+    // revision)` notification. Rehydrating the same terminal row after restart
+    // must not refresh-or-notify a second time.
+    window.localStorage.setItem("vocatrya:agent-entity-notified:v1", JSON.stringify([`${dto.id}:2`]));
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [dto] });
+    const events: unknown[] = [];
+    const listener = (event: Event) => events.push((event as CustomEvent).detail);
+    window.addEventListener("vocatrya:questions-changed", listener);
+    try {
+      chat.messages = [assistant([nativeProposalPart(dto, "questions_write")])];
+      render(<AgentChatMessages />);
+      await waitFor(() => expect(proposalMocks.getOperationProposalsAction).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events).toHaveLength(0);
+    } finally {
+      window.removeEventListener("vocatrya:questions-changed", listener);
+    }
+  });
+
+  it("bridges other real local-write outcomes into the shared entity backbone once, including the existing today-plan channel", async () => {
+    const entityEvents: unknown[] = [];
+    const entityListener = (event: Event) => entityEvents.push((event as CustomEvent).detail);
+    let todayPlanEvents = 0;
+    const todayPlanListener = () => { todayPlanEvents += 1; };
+    window.addEventListener(AGENT_ENTITY_CHANGED_EVENT, entityListener);
+    window.addEventListener(TODAY_PLAN_CHANGED_EVENT, todayPlanListener);
+    try {
+      const today = durableProposalDto({
+        id: "prop-today-notify",
+        approvalId: "ap-today-notify",
+        toolName: "today_plan",
+        status: "APPROVED",
+        derived: "succeeded",
+        revision: 2,
+        outcomeStatus: "SUCCEEDED",
+        outcome: { status: "ok", action: "add", saved: true, operationId: "op-1", changed: [{ id: "plan-item-1" }] },
+      });
+      const match = durableProposalDto({
+        id: "prop-match-notify",
+        approvalId: "ap-match-notify",
+        toolName: "match_job",
+        status: "APPROVED",
+        derived: "succeeded",
+        revision: 2,
+        outcomeStatus: "SUCCEEDED",
+        outcome: { status: "ok", analysisId: "analysis-1", jobId: "job-1" },
+      });
+      const interview = durableProposalDto({
+        id: "prop-interview-notify",
+        approvalId: "ap-interview-notify",
+        toolName: "interview_write",
+        status: "APPROVED",
+        derived: "succeeded",
+        revision: 2,
+        outcomeStatus: "SUCCEEDED",
+        outcome: { status: "ok", action: "upsert_round", saved: true, stepId: "step-1", jobId: "job-1" },
+      });
+      const unchangedJob = durableProposalDto({
+        id: "prop-job-noop-notify",
+        approvalId: "ap-job-noop-notify",
+        toolName: "update_job",
+        status: "APPROVED",
+        derived: "succeeded",
+        revision: 2,
+        outcomeStatus: "SUCCEEDED",
+        outcome: { updated: true, saved: true, noChanges: true, jobId: "job-noop" },
+      });
+      await act(async () => {
+        upsertOperationProposal(today);
+        upsertOperationProposal(match);
+        upsertOperationProposal(interview);
+        upsertOperationProposal(unchangedJob);
+        upsertOperationProposal(today);
+        upsertOperationProposal(match);
+      });
+      expect(entityEvents).toHaveLength(3);
+      expect(entityEvents).toEqual(expect.arrayContaining([
+        expect.objectContaining({ proposalId: today.id, toolName: "today_plan", entity: "today_plan" }),
+        expect.objectContaining({ proposalId: match.id, toolName: "match_job", entity: "job", entityId: "job-1" }),
+        expect.objectContaining({ proposalId: interview.id, toolName: "interview_write", entity: "interview", entityId: "step-1" }),
+      ]));
+      expect(todayPlanEvents).toBe(1);
+    } finally {
+      window.removeEventListener(AGENT_ENTITY_CHANGED_EVENT, entityListener);
+      window.removeEventListener(TODAY_PLAN_CHANGED_EVENT, todayPlanListener);
+    }
+  });
+
+  it("keeps syncing a pinned proposal while its conversation is switched away and publishes once when it settles", async () => {
+    vi.useFakeTimers();
+    const running = durableProposalDto({
+      id: "prop-switch-notify",
+      approvalId: "ap-switch-notify",
+      toolName: "questions_write",
+      status: "APPROVED",
+      derived: "running",
+      revision: 2,
+      taskId: "task-switch-notify",
+      taskStatus: "RUNNING",
+    });
+    const succeeded = durableProposalDto({
+      ...running,
+      derived: "succeeded",
+      revision: 2,
+      outcomeStatus: "SUCCEEDED",
+      outcome: { action: "update", saved: true, changedFields: ["answer"], questionId: "q-switch" },
+    });
+    let current = running;
+    proposalMocks.getOperationProposalsAction.mockImplementation(async () => ({ success: true, data: [current] }));
+    const events: unknown[] = [];
+    const listener = (event: Event) => events.push((event as CustomEvent).detail);
+    window.addEventListener("vocatrya:questions-changed", listener);
+    const proposalMessages = [assistant([nativeProposalPart(running, "questions_write")])];
+    try {
+      chat.messages = proposalMessages;
+      const view = render(<AgentChatMessages />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(events).toHaveLength(0);
+
+      chat.messages = [assistant([{ type: "text", text: "another conversation" }], { id: "a-other" })];
+      view.rerender(<AgentChatMessages />);
+      current = succeeded;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ updatedQuestionIds: ["q-switch"] });
+
+      chat.messages = proposalMessages;
+      view.rerender(<AgentChatMessages />);
+      await act(async () => {
+        upsertOperationProposal(succeeded);
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(events).toHaveLength(1);
+    } finally {
+      window.removeEventListener("vocatrya:questions-changed", listener);
+      vi.useRealTimers();
+    }
+  });
+
+  it("never publishes entity refreshes for noChanges or uncertain outcomes", async () => {
+    const noChanges = durableProposalDto({
+      id: "prop-nochanges-notify",
+      approvalId: "ap-nochanges-notify",
+      toolName: "questions_write",
+      status: "APPROVED",
+      derived: "succeeded",
+      revision: 2,
+      outcomeStatus: "SUCCEEDED",
+      outcome: { action: "update", saved: true, noChanges: true, questionId: "q-same" },
+    });
+    const uncertain = durableProposalDto({
+      id: "prop-uncertain-notify",
+      approvalId: "ap-uncertain-notify",
+      toolName: "questions_write",
+      status: "APPROVED",
+      derived: "uncertain",
+      revision: 2,
+      outcomeStatus: "UNCERTAIN",
+      outcome: { action: "update", saved: true, changedFields: ["answer"], questionId: "q-uncertain" },
+    });
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [noChanges, uncertain] });
+    const events: unknown[] = [];
+    const listener = (event: Event) => events.push((event as CustomEvent).detail);
+    window.addEventListener("vocatrya:questions-changed", listener);
+    try {
+      chat.messages = [
+        assistant([
+          nativeProposalPart(noChanges, "questions_write"),
+          nativeProposalPart(uncertain, "questions_write"),
+        ]),
+      ];
+      render(<AgentChatMessages />);
+      await waitFor(() => expect(proposalMocks.getOperationProposalsAction).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events).toHaveLength(0);
+    } finally {
+      window.removeEventListener("vocatrya:questions-changed", listener);
+    }
+  });
+
+  it.each([
+    [
+      "noChanges",
+      {
+        derived: "succeeded",
+        outcomeStatus: "SUCCEEDED",
+        outcome: { action: "update", saved: true, noChanges: true, questionId: "q-same", question: "Same question" },
+        expectedLabel: "Completed",
+        aggregateState: "completed",
+        expectedDetail: "no storage change was needed",
+      },
+    ],
+    [
+      "conflict",
+      {
+        derived: "failed",
+        outcomeStatus: "FAILED",
+        outcome: {
+          action: "update",
+          saved: false,
+          questionId: "q-conflict",
+          conflictFields: ["answer"],
+          latestSnapshot: { answer: { value: "user edited meanwhile" } },
+          validationError: "The answer changed after approval, so nothing was written.",
+        },
+        expectedLabel: "Write failed",
+        aggregateState: "failed",
+        expectedDetail: "Conflict keys: answer",
+      },
+    ],
+  ] as const)(
+    "keeps the %s terminal outcome consistent and truthful across all layers",
+    async (_name, fixture) => {
+      const dto = durableProposalDto({
+        id: `prop-${_name}-outcome`,
+        approvalId: `ap-${_name}-outcome`,
+        toolName: "questions_write",
+        status: "APPROVED",
+        derived: fixture.derived,
+        revision: 3,
+        outcomeStatus: fixture.outcomeStatus,
+        outcome: fixture.outcome,
+      });
+      proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [dto] });
+      chat.messages = [assistant([nativeProposalPart(dto, "questions_write")])];
+      render(<AgentChatMessages />);
+      await waitFor(() => expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", fixture.aggregateState));
+      await expandTrace();
+      expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent(fixture.expectedLabel);
+      expect(screen.getByTestId("agent-native-tool-card")).toHaveAttribute("data-status", fixture.derived);
+      expect(screen.getByTestId("agent-native-tool-card")).toHaveTextContent(fixture.expectedLabel);
+      expect(screen.getByTestId("agent-proposal-status")).toHaveTextContent(fixture.expectedLabel);
+      expect(screen.getByTestId("agent-proposal-status")).toHaveTextContent(fixture.expectedDetail);
+    },
+  );
+
+  it("keeps a partial-success outcome on the same failed identity across all layers", async () => {
+    const partial = durableProposalDto({
+      id: "prop-partial-outcome",
+      approvalId: "ap-partial-outcome",
+      toolName: "questions_write",
+      status: "APPROVED",
+      derived: "failed",
+      revision: 3,
+      outcomeStatus: "FAILED",
+      outcome: {
+        action: "create",
+        saved: true,
+        createdCount: 1,
+        duplicateCount: 0,
+        failedCount: 1,
+        items: [
+          { index: 0, status: "created", questionId: "q-created", question: "Created question" },
+          { index: 1, status: "failed", question: "Failed question", detail: "validation failed" },
+        ],
+      },
+    });
+    proposalMocks.getOperationProposalsAction.mockResolvedValue({ success: true, data: [partial] });
+    chat.messages = [assistant([nativeProposalPart(partial, "questions_write")])];
+    render(<AgentChatMessages />);
+    await waitFor(() => expect(screen.getByTestId("agent-tool-trace")).toHaveAttribute("data-state", "failed"));
+    await expandTrace();
+    await waitFor(() => expect(screen.getByTestId("agent-native-tool-card")).toHaveAttribute("data-status", "failed"));
+    expect(screen.getByTestId("agent-tool-trace-items")).toHaveTextContent("Write failed");
+    expect(screen.getByTestId("agent-native-tool-card")).toHaveTextContent("Write failed");
+    expect(screen.getByTestId("agent-proposal-status")).toHaveTextContent("Write failed");
+    expect(screen.getByTestId("agent-proposal-question-items")).toHaveTextContent("Created question");
+    expect(screen.getByTestId("agent-proposal-question-items")).toHaveTextContent("Failed question");
   });
 
   it("aggregates adjacent concurrent tools into one ordered compact trace without raw JSON", async () => {

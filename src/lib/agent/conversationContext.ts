@@ -39,6 +39,29 @@ export type ObservedEntityStateV1 = {
   truthDelta?: Record<string, WorkspaceTruthDeltaEntry>;
 };
 
+/** AWR-S3 bounded per-conversation delivery ledger for durable proposal
+ * receipts. Keys are proposal ids; each entry applies only to one revision,
+ * so a later decision/execution revision is delivered again on both paths. */
+export type OperationProposalReceiptCursor = {
+  /** Authoritative terminal watermark ordering key (normally `updatedAt`;
+   * approved-but-undispatched expiry uses its `expiresAt`). */
+  updatedAt: string;
+  /** Tie-breaker for rows terminalized in the same database write. */
+  proposalId: string;
+};
+
+export type OperationProposalReceiptStateV1 = {
+  version: 1;
+  delivered: Record<string, {
+    revision: number;
+    paths: WorkspaceTruthPath[];
+  }>;
+  /** Per-path monotone watermarks. They prevent bounded-key eviction from
+   * resurfacing ancient receipts; keyed entries still enforce exact
+   * `(proposalId, revision, path)` dedupe inside the retained window. */
+  cursors?: Partial<Record<WorkspaceTruthPath, OperationProposalReceiptCursor>>;
+};
+
 export type AgentConversationContextV1 = {
   version: 1;
   items: AgentConversationContextItem[];
@@ -56,6 +79,8 @@ export type AgentConversationContextV1 = {
   activeSkillId?: string | null;
   /** AWG-S3 bounded per-session read/write watermark ledger. */
   observedEntityState?: ObservedEntityStateV1;
+  /** AWR-S3 per-path durable-proposal receipt delivery ledger. */
+  operationProposalReceipts?: OperationProposalReceiptStateV1;
 };
 
 export type ObservedEntityStateSource =
@@ -256,6 +281,112 @@ export function normalizeObservedEntityState(value: unknown): ObservedEntityStat
     version: 1,
     observedFields,
     ...(Object.keys(truthDelta).length > 0 ? { truthDelta } : {}),
+  };
+}
+
+export const OPERATION_PROPOSAL_RECEIPT_STATE_MAX_ENTRIES = 32;
+const OPERATION_PROPOSAL_RECEIPT_ID_RE = /^[^\s:]{1,120}$/;
+
+export function normalizeOperationProposalReceiptState(
+  value: unknown,
+): OperationProposalReceiptStateV1 | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as { version?: unknown; delivered?: unknown };
+  if (raw.version !== 1 || !raw.delivered || typeof raw.delivered !== "object" || Array.isArray(raw.delivered)) return undefined;
+  const entries: Array<[string, { revision: number; paths: WorkspaceTruthPath[] }]> = [];
+  for (const [proposalId, entryRaw] of Object.entries(raw.delivered as Record<string, unknown>)) {
+    if (!OPERATION_PROPOSAL_RECEIPT_ID_RE.test(proposalId) || !entryRaw || typeof entryRaw !== "object" || Array.isArray(entryRaw)) continue;
+    const entry = entryRaw as Record<string, unknown>;
+    if (typeof entry.revision !== "number" || !Number.isInteger(entry.revision) || entry.revision < 0) continue;
+    const paths = Array.isArray(entry.paths)
+      ? [...new Set(entry.paths.filter((path): path is WorkspaceTruthPath => path === "api" || path === "codex"))]
+      : [];
+    if (paths.length === 0) continue;
+    entries.push([proposalId, { revision: entry.revision, paths }]);
+  }
+  const cursors: NonNullable<OperationProposalReceiptStateV1["cursors"]> = {};
+  const rawCursors = (raw as { cursors?: unknown }).cursors;
+  if (rawCursors && typeof rawCursors === "object" && !Array.isArray(rawCursors)) {
+    for (const path of ["api", "codex"] as const) {
+      const cursorRaw = (rawCursors as Record<string, unknown>)[path];
+      if (!cursorRaw || typeof cursorRaw !== "object" || Array.isArray(cursorRaw)) continue;
+      const cursor = cursorRaw as Record<string, unknown>;
+      if (typeof cursor.updatedAt !== "string" || Number.isNaN(new Date(cursor.updatedAt).getTime())) continue;
+      if (typeof cursor.proposalId !== "string" || !OPERATION_PROPOSAL_RECEIPT_ID_RE.test(cursor.proposalId)) continue;
+      cursors[path] = {
+        updatedAt: new Date(cursor.updatedAt).toISOString(),
+        proposalId: cursor.proposalId,
+      };
+    }
+  }
+  if (entries.length === 0 && Object.keys(cursors).length === 0) return undefined;
+  return {
+    version: 1,
+    delivered: Object.fromEntries(entries.slice(-OPERATION_PROPOSAL_RECEIPT_STATE_MAX_ENTRIES)) as OperationProposalReceiptStateV1["delivered"],
+    ...(Object.keys(cursors).length > 0 ? { cursors } : {}),
+  };
+}
+
+/** Merge delivered receipt markers without disturbing any other context
+ * field. A newer revision deliberately starts with an empty path set; carrying
+ * old paths forward would suppress the new decision/execution receipt. */
+function receiptCursorMs(updatedAt: string): number {
+  const ms = new Date(updatedAt).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+export function compareOperationProposalReceiptCursors(
+  left: OperationProposalReceiptCursor,
+  right: OperationProposalReceiptCursor,
+): number {
+  const byTime = receiptCursorMs(left.updatedAt) - receiptCursorMs(right.updatedAt);
+  if (byTime !== 0) return byTime;
+  return left.proposalId.localeCompare(right.proposalId);
+}
+
+export function contextWithOperationProposalReceiptDeliveries(
+  context: AgentConversationContextV1,
+  deliveries: readonly {
+    proposalId: string;
+    revision: number;
+    path: WorkspaceTruthPath;
+    terminalAt: string;
+  }[],
+): AgentConversationContextV1 {
+  if (deliveries.length === 0) return context;
+  const prior = normalizeOperationProposalReceiptState(context.operationProposalReceipts) ?? {
+    version: 1 as const,
+    delivered: {},
+  };
+  const delivered: OperationProposalReceiptStateV1["delivered"] = { ...prior.delivered };
+  const cursors: NonNullable<OperationProposalReceiptStateV1["cursors"]> = { ...(prior.cursors ?? {}) };
+  for (const delivery of deliveries) {
+    if (!OPERATION_PROPOSAL_RECEIPT_ID_RE.test(delivery.proposalId)) continue;
+    if (!Number.isInteger(delivery.revision) || delivery.revision < 0) continue;
+    const existing = delivered[delivery.proposalId];
+    const paths = existing && existing.revision === delivery.revision
+      ? [...new Set([...existing.paths, delivery.path])]
+      : [delivery.path];
+    delete delivered[delivery.proposalId];
+    delivered[delivery.proposalId] = { revision: delivery.revision, paths };
+    const terminalAt = new Date(delivery.terminalAt);
+    if (!Number.isNaN(terminalAt.getTime())) {
+      const candidate = {
+        updatedAt: terminalAt.toISOString(),
+        proposalId: delivery.proposalId,
+      };
+      const priorCursor = cursors[delivery.path];
+      if (!priorCursor || compareOperationProposalReceiptCursors(candidate, priorCursor) > 0) {
+        cursors[delivery.path] = candidate;
+      }
+    }
+  }
+  const bounded = Object.fromEntries(
+    Object.entries(delivered).slice(-OPERATION_PROPOSAL_RECEIPT_STATE_MAX_ENTRIES),
+  ) as OperationProposalReceiptStateV1["delivered"];
+  return {
+    ...context,
+    operationProposalReceipts: { version: 1, delivered: bounded, cursors },
   };
 }
 
@@ -612,12 +743,14 @@ export function parseConversationContext(
       unlockedToolGroups?: unknown;
       activeSkillId?: unknown;
       observedEntityState?: unknown;
+      operationProposalReceipts?: unknown;
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.items)) {
       return { version: 1, items: [] };
     }
     const activeSkillId = normalizeActiveSkillId(parsed.activeSkillId);
     const observedEntityState = normalizeObservedEntityState(parsed.observedEntityState);
+    const operationProposalReceipts = normalizeOperationProposalReceiptState(parsed.operationProposalReceipts);
     return {
       version: 1,
       ...(isPermissionMode(parsed.permissionMode) ? { permissionMode: parsed.permissionMode } : {}),
@@ -627,6 +760,7 @@ export function parseConversationContext(
         : {}),
       ...(activeSkillId !== undefined ? { activeSkillId } : {}),
       ...(observedEntityState ? { observedEntityState } : {}),
+      ...(operationProposalReceipts ? { operationProposalReceipts } : {}),
       items: parsed.items.filter(isContextItem).map((item) => ({
         kind: item.kind,
         entityId: item.entityId,
@@ -675,6 +809,7 @@ export function serializeConversationContext(
 ): string {
   const activeSkillId = normalizeActiveSkillId(context.activeSkillId);
   const observedEntityState = normalizeObservedEntityState(context.observedEntityState);
+  const operationProposalReceipts = normalizeOperationProposalReceiptState(context.operationProposalReceipts);
   return JSON.stringify({
     version: AGENT_CONVERSATION_CONTEXT_VERSION,
     items: context.items,
@@ -685,6 +820,7 @@ export function serializeConversationContext(
       : {}),
     ...(activeSkillId !== undefined ? { activeSkillId } : {}),
     ...(observedEntityState ? { observedEntityState } : {}),
+    ...(operationProposalReceipts ? { operationProposalReceipts } : {}),
   });
 }
 

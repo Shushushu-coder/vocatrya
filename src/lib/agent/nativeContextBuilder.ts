@@ -25,14 +25,20 @@ import {
 } from "./contextBudget";
 import {
   contextWithObservedEntityFields,
+  contextWithOperationProposalReceiptDeliveries,
   contextWithWorkspaceTruthDelta,
   normalizeObservedEntityState,
-  observedValuesEqual,
+  parseConversationContext,
   serializeConversationContext,
   workspaceTruthDeltaForPath,
+  observedValuesEqual,
   type AgentConversationContextV1,
   type WorkspaceTruthPath,
 } from "./conversationContext";
+import {
+  listUndeliveredOperationProposalReceipts,
+  type OperationProposalReceipt,
+} from "./operationProposal";
 import prisma from "@/lib/db";
 import type { PrismaClient } from "@prisma/client";
 import { admittedApprovalToolCallIds, type ConversationRequest } from "./conversationRequest";
@@ -620,7 +626,15 @@ export async function prepareWorkspaceTruthDelta(input: {
       .slice(0, 12)
       .map(([field, change]) => `${field}=${compactDeltaValue(change.after)}`)
       .join(",");
-    const idAttr = entry.entityId ? ` jobId="${escapeXmlAttr(entry.entityId)}"` : "";
+    const idAttribute =
+      entry.entity === "job" ? "jobId" :
+      entry.entity === "question" ? "questionId" :
+      entry.entity === "deck" ? "deckId" :
+      entry.entity === "task" ? "taskId" :
+      entry.entity === "interview" ? "stepId" :
+      entry.entity === "material" ? "materialId" :
+      "entityId";
+    const idAttr = entry.entityId ? ` ${idAttribute}="${escapeXmlAttr(entry.entityId)}"` : "";
     return `<workspace-truth-delta entity="${escapeXmlAttr(entry.entity)}"${idAttr} updatedFields="${escapeXmlAttr(updated)}" source="${entry.source}" />`;
   });
   if (input.conversationId) {
@@ -631,6 +645,191 @@ export async function prepareWorkspaceTruthDelta(input: {
     }).catch(() => ({ count: 0 }));
   }
   return { block: blocks.join("\n"), context };
+}
+
+function receiptAttr(value: string | undefined, max = 180): string | undefined {
+  if (!value?.trim()) return undefined;
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
+}
+
+/** AWR-S3 receipt tail lines. They are evidence-only records keyed by durable
+ * proposal identity and revision; no tool name/input pair here is permission
+ * to replay a business write. */
+export function formatOperationProposalReceiptBlock(
+  receipts: readonly OperationProposalReceipt[],
+): string | undefined {
+  if (receipts.length === 0) return undefined;
+  return receipts.map((receipt) => {
+    const attrs: string[] = [
+      `proposalId="${escapeXmlAttr(receipt.proposalId)}"`,
+      `revision="${receipt.revision}"`,
+      `tool="${escapeXmlAttr(receipt.toolName)}"`,
+      `decision="${receipt.decision}"`,
+      `outcome="${receipt.outcome}"`,
+    ];
+    if (receipt.entity) attrs.push(`entity="${escapeXmlAttr(receipt.entity)}"`);
+    if (receipt.entityId) attrs.push(`entityId="${escapeXmlAttr(receipt.entityId)}"`);
+    if (receipt.entityIds?.length) {
+      attrs.push(`entityIds="${escapeXmlAttr(receipt.entityIds.join(","))}"`);
+    }
+    const target = receiptAttr(receipt.target, 120);
+    if (target) attrs.push(`target="${escapeXmlAttr(target)}"`);
+    const summary = receiptAttr(receipt.contentSummary, 180);
+    if (summary) attrs.push(`summary="${escapeXmlAttr(summary)}"`);
+    if (receipt.editedFields.length > 0) {
+      attrs.push(`editedFields="${escapeXmlAttr(receipt.editedFields.join(","))}"`);
+    }
+    if (receipt.changedFields.length > 0) {
+      attrs.push(`changedFields="${escapeXmlAttr(receipt.changedFields.join(","))}"`);
+    }
+    if (receipt.noChanges) attrs.push(`noChanges="true"`);
+    if (receipt.partial) attrs.push(`partial="true"`);
+    if (receipt.conflict) attrs.push(`conflict="true"`);
+    if (receipt.conflictFields.length > 0) {
+      attrs.push(`conflictFields="${escapeXmlAttr(receipt.conflictFields.join(","))}"`);
+    }
+    const detail = receiptAttr(receipt.detail, 240);
+    if (detail) attrs.push(`detail="${escapeXmlAttr(detail)}"`);
+    attrs.push(`terminalAt="${escapeXmlAttr(receipt.terminalAt)}"`);
+    return `<operation-proposal-receipt ${attrs.join(" ")} />`;
+  }).join("\n");
+}
+
+/** Select undelivered receipts against the freshest persisted conversation
+ * context available at assembly time. Selection itself writes nothing: the
+ * batch is marked only after the model request/turn successfully advances. */
+export async function prepareOperationProposalReceipts(input: {
+  userId: string;
+  conversationId?: string;
+  conversationContext?: AgentConversationContextV1;
+  path: WorkspaceTruthPath;
+  db?: DbLike;
+  limit?: number;
+}): Promise<{ block?: string; receipts: OperationProposalReceipt[] }> {
+  if (!input.conversationId) return { receipts: [] };
+  const db = input.db ?? prisma;
+  let context = input.conversationContext;
+  const row = await db.chatConversation.findFirst({
+    where: { id: input.conversationId, userId: input.userId },
+    select: { context: true },
+  }).catch(() => null);
+  if (!row) return { receipts: [] };
+  context = parseConversationContext(row.context);
+  const receipts = await listUndeliveredOperationProposalReceipts(db, {
+    userId: input.userId,
+    conversationId: input.conversationId,
+    path: input.path,
+    receiptState: context?.operationProposalReceipts,
+    limit: input.limit ?? 4,
+  });
+  return { block: formatOperationProposalReceiptBlock(receipts), receipts };
+}
+
+function contextJsonWithReceiptDeliveries(
+  rawContext: string | null,
+  context: AgentConversationContextV1,
+  receipts: readonly OperationProposalReceipt[],
+  path: WorkspaceTruthPath,
+): string {
+  const next = contextWithOperationProposalReceiptDeliveries(
+    context,
+    receipts.map((receipt) => ({
+      proposalId: receipt.proposalId,
+      revision: receipt.revision,
+      path,
+      terminalAt: receipt.terminalAt,
+    })),
+  );
+  try {
+    const raw = rawContext ? JSON.parse(rawContext) : null;
+    if (
+      raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      (raw as { version?: unknown }).version === 1 &&
+      Array.isArray((raw as { items?: unknown }).items)
+    ) {
+      // Replace only the receipt-delivery field in the freshly-read JSON.
+      // Unknown/future sibling fields belong to their concurrent writers and
+      // must survive every CAS retry byte-for-byte in value, not just the
+      // fields the current parser already understands.
+      return JSON.stringify({
+        ...(raw as Record<string, unknown>),
+        operationProposalReceipts: next.operationProposalReceipts,
+      });
+    }
+  } catch {
+    // Malformed stored JSON falls back to the normalized canonical shape.
+  }
+  return serializeConversationContext(next);
+}
+
+/** Two-phase receipt delivery marker. Every attempt rereads the current
+ * context and uses the exact prior serialized context as a CAS token; on a
+ * concurrent unlock/observation write the merge retries against the winner's
+ * bytes instead of overwriting them. Failure leaves the batch undelivered so
+ * a later user turn can resend it. */
+export async function markOperationProposalReceiptsDelivered(input: {
+  userId: string;
+  conversationId: string;
+  path: WorkspaceTruthPath;
+  receipts: readonly OperationProposalReceipt[];
+  db?: DbLike;
+}): Promise<boolean> {
+  if (input.receipts.length === 0) return true;
+  const db = input.db ?? prisma;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const row = await db.chatConversation.findFirst({
+      where: { id: input.conversationId, userId: input.userId },
+      select: { context: true },
+    }).catch(() => null);
+    if (!row) return false;
+    const context = parseConversationContext(row.context);
+    const nextContextJson = contextJsonWithReceiptDeliveries(
+      row.context,
+      context,
+      input.receipts,
+      input.path,
+    );
+    const updated = await db.chatConversation.updateMany({
+      where: { id: input.conversationId, userId: input.userId, context: row.context },
+      data: { context: nextContextJson },
+    }).catch(() => ({ count: 0 }));
+    if (updated.count === 1) return true;
+  }
+  return false;
+}
+
+/** Shared tail assembly for AWG-S3 entity truth deltas and AWR-S3 proposal
+ * receipts. Both blocks occupy the same post-history tail region in every
+ * execution path; receipt delivery state is intentionally not written here. */
+export async function prepareNativeTurnTailDelivery(input: {
+  userId: string;
+  conversationId?: string;
+  conversationContext?: AgentConversationContextV1;
+  path: WorkspaceTruthPath;
+  db?: DbLike;
+}): Promise<{
+  block?: string;
+  workspaceTruthDeltaBlock?: string;
+  operationProposalReceiptBlock?: string;
+  context?: AgentConversationContextV1;
+  proposalReceipts: OperationProposalReceipt[];
+}> {
+  const truth = await prepareWorkspaceTruthDelta(input);
+  const receipts = await prepareOperationProposalReceipts({
+    ...input,
+    conversationContext: truth.context ?? input.conversationContext,
+  });
+  const block = [truth.block, receipts.block].filter((value): value is string => Boolean(value?.trim())).join("\n");
+  return {
+    ...(block ? { block } : {}),
+    ...(truth.block ? { workspaceTruthDeltaBlock: truth.block } : {}),
+    ...(receipts.block ? { operationProposalReceiptBlock: receipts.block } : {}),
+    ...(truth.context ? { context: truth.context } : {}),
+    proposalReceipts: receipts.receipts,
+  };
 }
 
 export async function buildNativeModelMessages(input: {
@@ -648,6 +847,7 @@ export async function buildNativeModelMessages(input: {
   longTermMemoryLine?: string;
   handoffLine?: string;
   workspaceTruthDeltaBlock?: string;
+  operationProposalReceiptBlock?: string;
   agentTaskId?: string | null;
   budgets?: Partial<CareerDialogueContextBudgets>;
   autoCompactTriggerTokens?: number;
@@ -766,6 +966,10 @@ export async function buildNativeModelMessages(input: {
 
   if (lastIsUser && input.workspaceTruthDeltaBlock?.trim()) {
     modelMessages.push({ role: "user", content: input.workspaceTruthDeltaBlock.trim() });
+  }
+
+  if (lastIsUser && input.operationProposalReceiptBlock?.trim()) {
+    modelMessages.push({ role: "user", content: input.operationProposalReceiptBlock.trim() });
   }
 
   const latestSkillActivation = lastIsUser

@@ -3,18 +3,20 @@ import userEvent from "@testing-library/user-event";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
 import {
   decideOperationProposalAction,
-  getOperationProposalAction,
+  getOperationProposalsAction,
   listOperationProposalsAction,
   reproposeOperationAction,
   resolveUncertainProposalAction,
   restoreProposalSourceAction,
   withdrawOperationProposalAction,
 } from "@/actions/operationProposal.actions";
+import { resetOperationProposalStateForTests } from "@/components/agent/operationProposalState";
 import { QUESTIONS_CHANGED_EVENT } from "@/lib/questions/questionsChangedEvent";
 
 vi.mock("@/actions/operationProposal.actions", () => ({
   decideOperationProposalAction: vi.fn(),
   getOperationProposalAction: vi.fn(),
+  getOperationProposalsAction: vi.fn(),
   listOperationProposalsAction: vi.fn(),
   reproposeOperationAction: vi.fn(),
   resolveUncertainProposalAction: vi.fn(),
@@ -22,7 +24,7 @@ vi.mock("@/actions/operationProposal.actions", () => ({
   withdrawOperationProposalAction: vi.fn(),
 }));
 
-const get = vi.mocked(getOperationProposalAction);
+const getBatch = vi.mocked(getOperationProposalsAction);
 const decide = vi.mocked(decideOperationProposalAction);
 const repropose = vi.mocked(reproposeOperationAction);
 const resolve = vi.mocked(resolveUncertainProposalAction);
@@ -54,36 +56,46 @@ const dto = (overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetOperationProposalStateForTests();
+  getBatch.mockResolvedValue({ success: true, data: [] } as never);
 });
 
 describe("AgentProposalStatus", () => {
   it("restarts polling after a terminal card is re-proposed and stops after settlement", async () => {
     vi.useFakeTimers();
     try {
-      const pending = dto({ id: "p2", derived: "pending", status: "PROPOSED" });
-      const succeeded = dto({ id: "p2", derived: "succeeded", outcomeStatus: "SUCCEEDED" });
-      get.mockResolvedValueOnce({ success: true, data: dto({ derived: "expired" }) } as never)
-        .mockResolvedValueOnce({ success: true, data: pending } as never)
-        .mockResolvedValue({ success: true, data: succeeded } as never);
+      const pending = dto({ id: "p2", approvalId: "ap-2", derived: "pending", status: "PROPOSED" });
+      const succeeded = dto({ id: "p2", approvalId: "ap-2", derived: "succeeded", outcomeStatus: "SUCCEEDED" });
+      let p2Reads = 0;
+      getBatch.mockImplementation((async (input: { proposalIds?: string[] }) => {
+        if (input.proposalIds?.includes("p2")) {
+          p2Reads += 1;
+          return { success: true, data: [p2Reads === 1 ? pending : succeeded] };
+        }
+        return { success: true, data: [dto({ derived: "expired" })] };
+      }) as never);
       repropose.mockResolvedValue({ success: true, data: { proposal: pending } } as never);
-      const view = render(<AgentProposalStatus proposalId="p1" />);
-      await act(async () => { await Promise.resolve(); });
-      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose again" })); });
+      const view = render(<AgentProposalStatus approvalId="ap-1" proposalId="p1" />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Propose again" }));
+        await Promise.resolve();
+      });
       expect(screen.getByText("Awaiting your decision")).toBeInTheDocument();
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
       expect(screen.getByText("Written to Notion")).toBeInTheDocument();
-      const reads = get.mock.calls.length;
+      const reads = getBatch.mock.calls.length;
       await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-      expect(get).toHaveBeenCalledTimes(reads);
-      expect(get).toHaveBeenLastCalledWith({ approvalId: undefined, proposalId: "p2" });
+      expect(getBatch).toHaveBeenCalledTimes(reads);
+      expect(getBatch).toHaveBeenLastCalledWith({ proposalIds: ["p2"], approvalIds: [] });
       view.unmount();
     } finally { vi.useRealTimers(); }
   });
   it("mounts read-only — one fetch, zero write or decide calls", async () => {
-    get.mockResolvedValue({ success: true, data: dto() } as never);
+    getBatch.mockResolvedValue({ success: true, data: [dto()] } as never);
     render(<AgentProposalStatus proposalId="p1" />);
     expect(await screen.findByText("Queued for background execution")).toBeInTheDocument();
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(getBatch).toHaveBeenCalledTimes(1);
     for (const m of [
       decide,
       repropose,
@@ -97,20 +109,25 @@ describe("AgentProposalStatus", () => {
   });
 
   it("stops polling on a terminal state — no second fetch is scheduled", async () => {
-    get.mockResolvedValue({
-      success: true,
-      data: dto({ derived: "succeeded", outcomeStatus: "SUCCEEDED" }),
-    } as never);
-    render(<AgentProposalStatus proposalId="p1" />);
-    expect(await screen.findByText("Written to Notion")).toBeInTheDocument();
-    await new Promise((r) => setTimeout(r, 50));
-    expect(get).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    try {
+      getBatch.mockResolvedValue({
+        success: true,
+        data: [dto({ derived: "succeeded", outcomeStatus: "SUCCEEDED" })],
+      } as never);
+      render(<AgentProposalStatus proposalId="p1" />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText("Written to Notion")).toBeInTheDocument();
+      const reads = getBatch.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(getBatch).toHaveBeenCalledTimes(reads);
+    } finally { vi.useRealTimers(); }
   });
 
   it("republishes a succeeded durable question write into the same-window questions-changed event", async () => {
-    get.mockResolvedValue({
+    getBatch.mockResolvedValue({
       success: true,
-      data: dto({
+      data: [dto({
         toolName: "questions_write",
         derived: "succeeded",
         outcomeStatus: "SUCCEEDED",
@@ -123,7 +140,7 @@ describe("AgentProposalStatus", () => {
           noChanges: false,
           changedFields: ["answer"],
         },
-      }),
+      })],
     } as never);
     const events: CustomEvent[] = [];
     const listener = (event: Event) => events.push(event as CustomEvent);
@@ -142,9 +159,9 @@ describe("AgentProposalStatus", () => {
   });
 
   it("renders durable question conflicts with keys, current visible values, and a target link", async () => {
-    get.mockResolvedValue({
+    getBatch.mockResolvedValue({
       success: true,
-      data: dto({
+      data: [dto({
         toolName: "questions_write",
         derived: "failed",
         outcomeStatus: "FAILED",
@@ -159,7 +176,7 @@ describe("AgentProposalStatus", () => {
             answer: { value: "<p>current <strong>visible</strong> answer</p>" },
           },
         },
-      }),
+      })],
     } as never);
     render(<AgentProposalStatus proposalId="p1" />);
     expect(await screen.findByText("Conflict keys: answer")).toBeInTheDocument();
@@ -172,9 +189,9 @@ describe("AgentProposalStatus", () => {
   });
 
   it("renders durable create batch rows, duplicate links, and partial-failure details", async () => {
-    get.mockResolvedValue({
+    getBatch.mockResolvedValue({
       success: true,
-      data: dto({
+      data: [dto({
         toolName: "questions_write",
         derived: "failed",
         outcomeStatus: "FAILED",
@@ -191,7 +208,7 @@ describe("AgentProposalStatus", () => {
             { index: 2, question: "Failed durable question", status: "failed", detail: "database rejected row" },
           ],
         },
-      }),
+      })],
     } as never);
     const events: CustomEvent[] = [];
     const listener = (event: Event) => events.push(event as CustomEvent);
@@ -213,9 +230,9 @@ describe("AgentProposalStatus", () => {
   });
 
   it("shows the action's failure message instead of silently refreshing", async () => {
-    get.mockResolvedValue({
+    getBatch.mockResolvedValue({
       success: true,
-      data: dto({ derived: "pending", status: "PROPOSED" }),
+      data: [dto({ derived: "pending", status: "PROPOSED" })],
     } as never);
     decide.mockResolvedValue({
       success: false,
@@ -229,55 +246,52 @@ describe("AgentProposalStatus", () => {
     expect(await screen.findByText("Proposal expired")).toBeInTheDocument();
   });
 
-  it("a re-proposal swaps the card onto the returned new proposal", async () => {
-    get.mockImplementation((async (input: { proposalId?: string }) =>
-      input.proposalId === "p2"
-        ? {
-            success: true,
-            data: dto({
-              id: "p2",
-              derived: "pending",
-              status: "PROPOSED",
-              supersedesId: "p1",
-            }),
-          }
+  it("a re-proposal swaps the card onto the returned new proposal without the old approval alias", async () => {
+    const pending = dto({
+      id: "p2",
+      approvalId: "ap-2",
+      derived: "pending",
+      status: "PROPOSED",
+      supersedesId: "p1",
+    });
+    getBatch.mockImplementation((async (input: { proposalIds?: string[] }) =>
+      input.proposalIds?.includes("p2")
+        ? { success: true, data: [pending] }
         : {
             success: true,
-            data: dto({
+            data: [dto({
               derived: "uncertain",
               outcomeStatus: "UNCERTAIN",
               manualResolution: "NOT_HAPPENED",
-            }),
+            })],
           }) as never);
     repropose.mockResolvedValue({
       success: true,
       data: {
         proposalId: "p2",
-        proposal: dto({
-          id: "p2",
-          derived: "pending",
-          status: "PROPOSED",
-          supersedesId: "p1",
-        }),
+        proposal: pending,
       },
     } as never);
-    render(<AgentProposalStatus proposalId="p1" />);
+    render(<AgentProposalStatus approvalId="ap-1" proposalId="p1" />);
     await userEvent.click(
       await screen.findByRole("button", { name: "Propose again" }),
     );
     await waitFor(() =>
       expect(screen.getByText("Awaiting your decision")).toBeInTheDocument(),
     );
+    await waitFor(() =>
+      expect(getBatch).toHaveBeenLastCalledWith({ proposalIds: ["p2"], approvalIds: [] }),
+    );
   });
 
   it("gates re-proposal on attestation for unverified rows", async () => {
-    get.mockResolvedValue({
+    getBatch.mockResolvedValue({
       success: true,
-      data: dto({
+      data: [dto({
         derived: "unverified",
         taskId: null,
         taskStatus: null,
-      }),
+      })],
     } as never);
     render(<AgentProposalStatus proposalId="p1" />);
     expect(

@@ -75,7 +75,7 @@ import {
 import {
   buildNativeModelMessages,
   buildNativeSystemPrompt,
-  prepareWorkspaceTruthDelta,
+  prepareNativeTurnTailDelivery,
 } from "./nativeContextBuilder";
 import { resolveTurnExecutionPlan } from "./turnExecutionPlan";
 import {
@@ -842,6 +842,7 @@ export async function unifiedChatResponse(input: {
               timeZone,
             }).catch(() => null);
 
+            const tailCanBeInjected = workingMessages.at(-1)?.role === "user";
             const syncPrefix = buildNativeCrossRoleSyncPrefix({
               messages: workingMessages,
               lastSyncedMessageId: binding?.lastSyncedMessageId ?? null,
@@ -922,6 +923,7 @@ export async function unifiedChatResponse(input: {
               stepId,
               forceTodayPlanSuggestOnly: isStep2,
               lastSyncedMessageId: stepMessageId,
+              tailCanBeInjected,
             })) {
               if (turnSignal.aborted) throw new DOMException("Stopped", "AbortError");
               if (event.type === "native-session") {
@@ -1110,16 +1112,22 @@ export async function unifiedChatResponse(input: {
               }
             }
 
-            const workspaceTruthDelta: Awaited<ReturnType<typeof prepareWorkspaceTruthDelta>> =
-              await prepareWorkspaceTruthDelta({
-                userId,
-                conversationId,
-                conversationContext,
-                path: "codex",
-                db: prisma,
-              }).catch(() => ({}));
-            if (workspaceTruthDelta.context) {
-              conversationContext.observedEntityState = workspaceTruthDelta.context.observedEntityState;
+            // buildNativeModelMessages appends tail deltas/receipts only to a
+            // fresh user-turn tail. Approval continuations and later orchestrated
+            // steps end on an assistant message; selecting receipts there would
+            // mark them delivered without putting them on the model wire.
+            const tailCanBeInjected = workingMessages.at(-1)?.role === "user";
+            const turnTail: Awaited<ReturnType<typeof prepareNativeTurnTailDelivery>> = tailCanBeInjected
+              ? await prepareNativeTurnTailDelivery({
+                  userId,
+                  conversationId,
+                  conversationContext,
+                  path: "codex",
+                  db: prisma,
+                }).catch(() => ({ proposalReceipts: [] }))
+              : { proposalReceipts: [] };
+            if (turnTail.context) {
+              conversationContext.observedEntityState = turnTail.context.observedEntityState;
             }
 
             const systemPrompt = buildNativeSystemPrompt({
@@ -1145,8 +1153,9 @@ export async function unifiedChatResponse(input: {
               systemPrompt,
               messages: workingMessages,
               pageContext,
-              conversationContext: workspaceTruthDelta.context ?? conversationContext,
-              workspaceTruthDeltaBlock: workspaceTruthDelta.block,
+              conversationContext: turnTail.context ?? conversationContext,
+              workspaceTruthDeltaBlock: turnTail.workspaceTruthDeltaBlock,
+              operationProposalReceiptBlock: turnTail.operationProposalReceiptBlock,
               pastedText: i === 0 ? pastedText : undefined,
               fileTexts: i === 0 ? fileTexts : undefined,
               mediaAttachments: i === 0 ? request.mediaAttachments : undefined,
@@ -1220,6 +1229,7 @@ export async function unifiedChatResponse(input: {
               unified: true,
               stepId,
               forceTodayPlanSuggestOnly: isStep2,
+              proposalReceipts: turnTail.proposalReceipts,
             })) {
               if (turnSignal.aborted) throw new DOMException("Stopped", "AbortError");
               if (event.type === "native-event" && event.kind !== "search") {
