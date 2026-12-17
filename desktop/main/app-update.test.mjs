@@ -785,7 +785,11 @@ describe("install handoff", () => {
     expect(script).toContain("Win32_Process");
     expect(script).toContain("GetPathRoot");
     expect(script).toContain("System.Windows.Forms");
-    expect(script).toContain("$form.TopMost = $true");
+    expect(script).toContain("$form.TopMost = $false");
+    expect(script).toContain("$form.ControlBox = $true");
+    expect(script).toContain("$form.MinimizeBox = $true");
+    expect(script).toMatch(/'UserClosing'\) \{\s*\$eventArgs.Cancel = \$true\s*\$sender.WindowState = 'Minimized'/);
+    expect(script.match(/\$form.WindowState = 'Normal'\s*\[void\]\[System.Windows.Forms.MessageBox\]/g)).toHaveLength(2);
     expect(script).toMatch(/\$form\.Hide\(\)[\s\S]*\$form\.Show\(\)/);
     expect(script).toMatch(/\$hostProcess\.MainWindowHandle -ne \$form\.Handle[\s\S]*\$signal \+ '\.ready'/);
     expect(script).toContain("$appProcess.MainWindowHandle");
