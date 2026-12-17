@@ -44,11 +44,12 @@ const STATUS_COLORS = {
   ],
 } as const;
 
-const TAB_VALUES = ["trend", "status"] as const;
+const TAB_VALUES = ["trend", "interviews", "status"] as const;
 const WINDOW_VALUES = ["7d", "30d"] as const;
 const CHART_HEIGHT = 220;
 
 type AnalyticsPanelProps = {
+  interviewTrend?: InsightTrendWindow;
   trend7: DashboardJobsReadResult<InsightTrendWindow>;
   trend30: DashboardJobsReadResult<InsightTrendWindow>;
   statusDist: DashboardJobsReadResult<JobStatusCount[]>;
@@ -80,6 +81,7 @@ function EmptyNote({ children }: { children: React.ReactNode }) {
 }
 
 export default function AnalyticsPanel({
+  interviewTrend,
   trend7,
   trend30,
   statusDist,
@@ -105,8 +107,17 @@ export default function AnalyticsPanel({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  const activeTab = TAB_VALUES[tabIndex];
-  const trend = windowIndex === 0 ? trend7 : trend30;
+  const selected = TAB_VALUES[tabIndex];
+  const activeTab = selected === "interviews" && !interviewTrend ? "trend" : selected;
+  const interviews = activeTab === "interviews";
+  const days = interviews && interviewTrend
+    ? interviewTrend.days.slice(windowIndex === 0 ? -7 : -30) : [];
+  const peak = Math.max(0, ...days.map(day => day.value));
+  const peakDates = days.filter(day => day.value === peak).map(day => day.day);
+  const trend = interviews
+    ? { blocked: false as const, data: { days, total: days.reduce((sum, day) => sum + day.value, 0) } }
+    : windowIndex === 0 ? trend7 : trend30;
+  const axis = interviews ? t("dashboard.interviewAxis") : t("dashboard.jobsAppliedAxis");
   const windowed = activeTab !== "status";
 
   return (
@@ -155,12 +166,13 @@ export default function AnalyticsPanel({
             selectTab(TAB_VALUES.indexOf(value as (typeof TAB_VALUES)[number]))
           }
         >
-          <TabsList data-testid="analytics-tabs" className="h-9">
+          <TabsList data-testid="analytics-tabs" className="h-auto flex-wrap">
             <TabsTrigger value="trend">{t("dashboard.tabTrend")}</TabsTrigger>
+            {interviewTrend && <TabsTrigger value="interviews">{t("dashboard.tabInterviews")}</TabsTrigger>}
             <TabsTrigger value="status">{t("dashboard.tabStatus")}</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="trend">
+          <TabsContent value={interviews ? "interviews" : "trend"}>
             {trend.blocked ? (
               <div className="flex justify-center py-6">
                 <JobsUnavailableNotice className="max-w-md" />
@@ -168,13 +180,18 @@ export default function AnalyticsPanel({
             ) : (
               <>
                 <p className="px-2 pb-1 text-xs text-muted-foreground">
-                  {t("dashboard.trendWindowTotal", {
-                    count: trend.data.total,
-                  })}
+                  {interviews
+                    ? t("dashboard.interviewWindowTotal", { count: trend.data.total })
+                    : t("dashboard.trendWindowTotal", { count: trend.data.total })}
+                  {interviews && peak > 0 && (
+                    <span className="ml-2 font-medium text-foreground">
+                      {t("dashboard.interviewPeak", { dates: peakDates.join(" / "), count: peak })}
+                    </span>
+                  )}
                 </p>
                 {trend.data.days.every((d) => d.value === 0) ? (
                   <EmptyNote>
-                    {t("dashboard.noApplicationsInWindow")}
+                    {interviews ? t("dashboard.noInterviewsInWindow") : t("dashboard.noApplicationsInWindow")}
                   </EmptyNote>
                 ) : (
                   <div style={{ height: CHART_HEIGHT }} className="min-w-0">
@@ -184,9 +201,9 @@ export default function AnalyticsPanel({
                   indexBy="day"
                   animate={!reduceMotion}
                   motionConfig="gentle"
-                  margin={{ top: 20, right: 10, bottom: 40, left: 48 }}
+                  margin={{ top: 20, right: 38, bottom: 40, left: 48 }}
                   padding={0.6}
-                  colors="#2a7ef0"
+                  colors={interviews ? "#159b89" : "#2a7ef0"}
                   enableTotals={false}
                   valueFormat={(value) => value.toFixed(0)}
                   theme={NIVO_THEME}
@@ -201,6 +218,12 @@ export default function AnalyticsPanel({
                     modifiers: [["darker", 1.6]],
                   }}
                   axisBottom={{
+                    tickValues:
+                      trend.data.days.length > 7
+                        ? trend.data.days
+                            .filter((_, i) => i % 5 === 0 || i === trend.data.days.length - 1)
+                            .map(d => d.day)
+                        : undefined,
                     tickSize: 5,
                     tickPadding: 5,
                     tickRotation: 0,
@@ -212,7 +235,7 @@ export default function AnalyticsPanel({
                     tickSize: 5,
                     tickPadding: 5,
                     tickRotation: 0,
-                    legend: t("dashboard.jobsAppliedAxis"),
+                    legend: axis,
                     legendPosition: "middle",
                     legendOffset: -40,
                     truncateTickAt: 0,
@@ -249,7 +272,7 @@ export default function AnalyticsPanel({
                           marginRight: 6,
                         }}
                       />
-                      {t("dashboard.jobsAppliedAxis")}: <strong>{value}</strong>
+                      {axis}: <strong>{value}</strong>
                     </div>
                   )}
                 />

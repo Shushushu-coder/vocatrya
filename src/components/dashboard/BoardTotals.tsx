@@ -3,6 +3,7 @@
 import Link from "next/link";
 import {
   Activity,
+  ChevronRight,
   Award,
   BellRing,
   BriefcaseBusiness,
@@ -14,15 +15,22 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import { useI18n } from "@/i18n";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import type { InsightDetails } from "@/lib/career/careerInsightsReadModel";
+import { getLocalizedJobStatus, useI18n } from "@/i18n";
 import type { CareerInsightsPayload } from "@/actions/dashboard/insights";
 import JobsUnavailableNotice from "./JobsUnavailableNotice";
 
 // Analytics board headline metrics (CAREER-INSIGHTS contract M1–M7). A
 // blocked jobs family renders em-dashes plus the explicit notice — never
 // fabricated zeros — while the family-independent M6 task half and M7 still
-// show real numbers. Cards drill into real routes; M6 has no single target
-// (mixed job events + tasks) so it stays unlinked.
+// show real numbers and their task details.
 export default function BoardTotals({
   insights,
 }: {
@@ -50,14 +58,12 @@ export default function BoardTotals({
       icon: BriefcaseBusiness,
       label: t("dashboard.statTotal"),
       value: board?.total ?? null,
-      href: "/dashboard/myjobs",
     },
     {
       key: "inProgress",
       icon: Activity,
       label: t("dashboard.metricInProgress"),
       value: board?.inProgress ?? null,
-      href: "/dashboard/myjobs",
     },
     {
       key: "applied",
@@ -72,9 +78,6 @@ export default function BoardTotals({
             : t("dashboard.appliedAttemptsLine", {
                 count: board.appliedAttempts,
               }),
-      // `applied=true` is the ever-applied flag — `filter=applied` would
-      // mean "currently AT applied status" on legacy, a different metric.
-      href: "/dashboard/myjobs?applied=true",
     },
   ];
 
@@ -87,14 +90,12 @@ export default function BoardTotals({
         icon: MessagesSquare,
         label: t("dashboard.statInterviewRoundsDone"),
         value: board.interview.completedRounds,
-        href: "/dashboard/myjobs?tab=upcoming",
       },
       {
         key: "interviewScheduled",
         icon: CalendarClock,
         label: t("dashboard.statInterviewRoundsScheduled"),
         value: board.interview.scheduledRounds,
-        href: "/dashboard/myjobs?tab=upcoming",
       },
     );
   } else {
@@ -115,7 +116,6 @@ export default function BoardTotals({
         board?.interview.scope === "positions"
           ? t("dashboard.statInterviewingPositionsNote")
           : null,
-      href: "/dashboard/myjobs",
     });
   }
 
@@ -125,7 +125,6 @@ export default function BoardTotals({
       icon: Award,
       label: t("dashboard.statOffersCurrent"),
       value: board?.offersCurrent ?? null,
-      href: "/dashboard/myjobs",
     },
     // M9 conditional metric (frozen §2.10/D9): present only while the ab
     // read surface serves the debrief domain count — legacy/blocked and
@@ -134,11 +133,10 @@ export default function BoardTotals({
       ? []
       : [
           {
-            key: "awaitingReflection",
+            key: "awaitingReflection" as const,
             icon: NotebookPen,
             label: t("dashboard.statAwaitingReflection"),
             value: insights.data.awaitingReflectionInterviews,
-            href: "/dashboard/myjobs",
           },
         ]),
     {
@@ -153,12 +151,11 @@ export default function BoardTotals({
       icon: ListTodo,
       label: t("dashboard.metricOpenTasks"),
       value: insights.openTasks,
-      href: "/dashboard/tasks",
     },
   );
 
   const cardBody = (item: MetricCard) => (
-    <CardContent className="flex items-center gap-3 p-4">
+    <CardContent className="flex min-w-0 items-center gap-3 p-4">
       <item.icon className="h-5 w-5 shrink-0 text-muted-foreground" />
       <div className="min-w-0">
         <p className="truncate text-sm text-muted-foreground">{item.label}</p>
@@ -177,20 +174,41 @@ export default function BoardTotals({
   return (
     <div className="grid min-w-0 gap-4">
       <div className="grid min-w-0 grid-cols-2 gap-4 xl:grid-cols-4">
-        {items.map((item) => (
-          <Card key={item.key} data-testid={`board-total-${item.key}`}>
-            {item.href && !blocked ? (
-              <Link
-                href={item.href}
-                className="block rounded-xl transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                {cardBody(item)}
-              </Link>
-            ) : (
-              cardBody(item)
-            )}
-          </Card>
-        ))}
+        {items.map((item) => {
+          const rows = insights.details?.[item.key];
+          return (
+            <Card key={item.key} data-testid={`board-total-${item.key}`}>
+              {rows && item.value != null ? (
+                <Dialog>
+                  <DialogTrigger asChild>
+                    <button
+                      type="button"
+                      className="flex h-full w-full items-center justify-between rounded-xl pr-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      {cardBody(item)}
+                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-[min(36rem,94vw)] rounded-xl">
+                    <DialogTitle>
+                      {item.label} · {formatNumber(item.value)}
+                    </DialogTitle>
+                    <DialogDescription>
+                      {rows.length === 0
+                        ? t("dashboard.noMetricRows")
+                        : item.key === "followUps"
+                          ? t("dashboard.followUpScope")
+                          : item.secondary || t("dashboard.metricDetails")}
+                    </DialogDescription>
+                    <MetricRows rows={rows} canonical={family === "ab"} />
+                  </DialogContent>
+                </Dialog>
+              ) : (
+                cardBody(item)
+              )}
+            </Card>
+          );
+        })}
       </div>
       {blocked ? <JobsUnavailableNotice /> : null}
       {family === "ab" ? (
@@ -210,10 +228,75 @@ export default function BoardTotals({
 }
 
 type MetricCard = {
-  key: string;
+  key: keyof InsightDetails;
   icon: LucideIcon;
   label: string;
   value: number | null;
   secondary?: string | null;
-  href?: string;
 };
+
+function MetricRows({
+  rows,
+  canonical,
+}: {
+  rows: InsightDetails["total"];
+  canonical: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      {rows.length > 0 && (
+        <ul className="max-h-[60vh] min-w-0 divide-y overflow-y-auto">
+          {rows.map((row, index) => {
+            const status =
+              canonical && row.status === "offer-declined"
+                ? t("dashboard.statusOfferDeclinedNeutral")
+                : row.status && getLocalizedJobStatus(row.status, t);
+            const body = (
+              <>
+                <span className="min-w-0 flex-1 break-words">
+                  <span className="block font-medium">
+                    {[row.company, row.title].filter(Boolean).join(" · ")}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {row.label || status || (!row.jobId && t("nav.tasks"))}
+                  </span>
+                </span>
+                {row.date && (
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {row.date}
+                  </span>
+                )}
+              </>
+            );
+            return (
+              <li key={index}>
+                {row.jobId ? (
+                  <Link
+                    href={`/dashboard/myjobs/${encodeURIComponent(row.jobId)}`}
+                    className="flex items-center gap-2 rounded-md px-2 py-3 text-sm hover:bg-muted"
+                  >
+                    {body}
+                    <ChevronRight className="size-4 shrink-0" />
+                  </Link>
+                ) : (
+                  <div className="flex items-center gap-2 px-2 py-3 text-sm">
+                    {body}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {rows.some((row) => !row.jobId) && (
+        <Link
+          className="text-sm text-primary hover:underline"
+          href="/dashboard/tasks"
+        >
+          {t("dashboard.manageTasks")}
+        </Link>
+      )}
+    </>
+  );
+}

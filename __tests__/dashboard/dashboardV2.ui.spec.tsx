@@ -187,6 +187,27 @@ describe("BoardTotals", () => {
     expect(screen.getByTestId("board-total-openTasks")).toHaveTextContent("3");
   });
 
+  it("opens only the selected round list and links to its job", async () => {
+    const user = userEvent.setup();
+    const payload = abInsights();
+    payload.details = {
+      interviews: [
+        { jobId: "j1", title: "Engineer", label: "Round one" },
+        { jobId: "j1", title: "Engineer", label: "Round two" },
+      ],
+      interviewScheduled: [{ jobId: "j2", title: "Designer" }],
+    };
+    render(<BoardTotals insights={payload} />);
+    await user.click(within(screen.getByTestId("board-total-interviews")).getByRole("button"));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getAllByRole("link")).toHaveLength(2);
+    expect(dialog.getAllByRole("link")[0]).toHaveAttribute("href", "/dashboard/myjobs/j1");
+    expect(dialog.queryByText("Designer")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(within(screen.getByTestId("board-total-interviewScheduled")).getByRole("button"));
+    expect(within(screen.getByRole("dialog")).getByText("Designer")).toBeInTheDocument();
+  });
+
   it("renders the M9 awaiting-debrief card only when the metric is present", () => {
     const insights = abInsights();
     render(<BoardTotals insights={insights} />);
@@ -283,6 +304,20 @@ describe("AnalyticsPanel", () => {
       "data-total",
       "3",
     );
+  });
+
+  it("shows tied peak interview dates and recomputes them across windows", async () => {
+    const user = userEvent.setup();
+    const days = Array.from({ length: 30 }, (_, i) => ({
+      day: "D" + i, value: i === 0 ? 5 : i >= 28 ? 2 : 0,
+    }));
+    renderPanel({ interviewTrend: { days, total: 9 } });
+    await user.click(screen.getByRole("tab", { name: "Interview trend" }));
+    expect(screen.getByTestId("trend-chart")).toHaveAttribute("data-total", "4");
+    expect(screen.getByText("Peak of 2 on D28 / D29")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "30 days" }));
+    expect(screen.getByTestId("trend-chart")).toHaveAttribute("data-total", "9");
+    expect(screen.getByText("Peak of 5 on D0")).toBeInTheDocument();
   });
 
   it("switches to the status breakdown", async () => {

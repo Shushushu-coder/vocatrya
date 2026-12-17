@@ -20,8 +20,7 @@ import { APPLIED_ATTEMPT_WHERE } from "./applicationFact";
 import { isAbJobReadMode } from "./jobsReadCapabilities";
 import {
   JOBS_READ_UNAVAILABLE_CODE,
-  loadJobsBoardTotals,
-  loadJobStatusDistribution,
+  loadInsightPositions,
   type JobStatusCount,
   type JobsReadFamily,
 } from "./jobsReadDispatch";
@@ -98,6 +97,8 @@ export type InsightBoard = {
 };
 
 export type CareerInsightsRead = {
+  details: InsightDetails;
+  interviewDays: ApplicationDayCount[];
   family: InsightsFamily;
   /** G7 footnote trigger: migrated accounts carry only one synthetic
    *  EVIDENCED step, so M4a systematically under-reads. */
@@ -117,30 +118,32 @@ export type CareerInsightsRead = {
   calendarDays365: ApplicationDayCount[];
   /** M6: overdue + today + next-7-days items — jobs events plus due tasks. */
   followUps: FollowUpCounts;
-  /** M9 awaiting-reflection count: integration point reserved (D9). Not
-   *  populated until the window-2 §7.3 listAwaitingReflectionInterviews read
-   *  model lands — the UI must keep this metric absent (no placeholder)
-   *  while null. */
+  /** M9 is absent when the debrief domain is unavailable. */
   awaitingReflectionInterviews: number | null;
 };
 
-// Mirrors jobsReadDispatch.ts LEGACY_TERMINAL_STATUS_VALUES / NOT_DISMISSED_WHERE
-// — module-private there and intentionally not re-declared for export. Keep in
-// sync with the dispatch owner when the legacy read contract changes.
-const LEGACY_TERMINAL_STATUS_VALUES = [
-  "rejected",
-  "expired",
-  "archived",
-  "offer-accepted",
-  "offer-declined",
-] as const;
-
-const NOT_DISMISSED_WHERE = {
-  OR: [{ discoveryStatus: null }, { discoveryStatus: { not: "dismissed" } }],
+export type InsightRow = {
+  title: string;
+  jobId?: string;
+  company?: string | null;
+  label?: string;
+  status?: string;
+  date?: string | null;
 };
 
-// Task statuses excluded from the "open" count — same predicate as
-// getOverviewStats (overview.ts), which this metric mirrors.
+export type InsightDetails = Record<
+  | "total"
+  | "inProgress"
+  | "applied"
+  | "offers"
+  | "interviews"
+  | "interviewScheduled"
+  | "awaitingReflection"
+  | "followUps"
+  | "openTasks",
+  InsightRow[]
+>;
+
 const OPEN_TASK_STATUSES = ["complete", "cancelled"] as const;
 
 function rejectBlocked(): never {
@@ -183,52 +186,53 @@ export async function loadDueTaskFollowUps(
   userId: string,
   options: Pick<CareerInsightsOptions, "timeZone" | "now">,
 ): Promise<FollowUpCounts> {
+  return (await loadInsightTasks(db, userId, options)).counts;
+}
+
+export async function loadInsightTasks(
+  db: PrismaClient,
+  userId: string,
+  options: Pick<CareerInsightsOptions, "timeZone" | "now">,
+) {
   const now = options.now ?? new Date();
-  const timeZone = options.timeZone;
-  const today = todayDateOnly(timeZone, now);
-  const next7EndOn = addDaysToDateOnly(today, 7);
-  const next7End = new Date(
-    dateOnlyUtcWindow(next7EndOn, timeZone).endIsoExclusive,
-  );
-
-  const dueTasks = await db.task.findMany({
-    where: {
-      userId,
-      status: { notIn: [...OPEN_TASK_STATUSES] },
-      OR: [
-        { dueDate: { not: null, lte: next7End } },
-        { dueOn: { not: null, lte: next7EndOn } },
-      ],
-    },
-    select: {
-      id: true,
-      dueDate: true,
-      dueOn: true,
-      duePrecision: true,
-    },
+  const { timeZone } = options;
+  const endOn = addDaysToDateOnly(todayDateOnly(timeZone, now), 7);
+  const end = new Date(dateOnlyUtcWindow(endOn, timeZone).endIsoExclusive);
+  const tasks = await db.task.findMany({
+    where: { userId, status: { notIn: [...OPEN_TASK_STATUSES] } },
+    select: { title: true, dueDate: true, dueOn: true, duePrecision: true },
+    orderBy: { createdAt: "desc" },
   });
-
-  let total = 0;
+  const openTasks: InsightRow[] = [];
+  const followUps: InsightRow[] = [];
   let overdueCount = 0;
-  for (const task of dueTasks) {
+  for (const task of tasks) {
     const value = businessTimeFromColumns({
       dateOnly: task.dueOn,
       instant: task.dueDate,
       precision: task.duePrecision,
     });
-    if (value === null) continue;
-    total += 1;
-    if (isDeadlineOverdue(value, now, timeZone)) overdueCount += 1;
+    const date =
+      value?.kind === "instant"
+        ? instantToWallTime(value.iso, timeZone).date
+        : value?.date;
+    const row = { title: task.title, date };
+    openTasks.push(row);
+    if (!value) continue;
+    if (
+      value.kind === "dateOnly" ? value.date > endOn : new Date(value.iso) > end
+    )
+      continue;
+    followUps.push(row);
+    if (isDeadlineOverdue(value, now, timeZone)) overdueCount++;
   }
-  return { total, overdueCount };
+  return {
+    openTasks,
+    followUps,
+    counts: { total: followUps.length, overdueCount },
+  };
 }
 
-// Position-level first-application facts bucketed into account-zone calendar
-// days. Same predicates as loadJobsAppliedDateCounts (D4): ab groups live
-// attempts' MIN(submittedAt) per opportunity — the parent-opportunity userId
-// guard without an archive filter, so history under archived positions is
-// preserved; legacy reads Job.appliedDate rows directly. Bucketing uses the
-// account zone, never the host zone (G1).
 async function loadFirstAppliedDayCounts(
   db: PrismaClient,
   userId: string,
@@ -310,24 +314,6 @@ function windowDaySeries(
   return series;
 }
 
-async function interviewStepCount(
-  db: PrismaClient,
-  userId: string,
-  statuses: readonly string[],
-): Promise<number> {
-  return db.applicationProcessStep.count({
-    where: {
-      category: PROCESS_STEP_CATEGORY.INTERVIEW,
-      status: { in: [...statuses] },
-      applicationAttempt: {
-        userId,
-        archivedAt: null,
-        jobOpportunity: { archivedAt: null },
-      },
-    },
-  });
-}
-
 /**
  * The full insights read for one account. Throws JOBS_READ_UNAVAILABLE for a
  * blocked jobs family — callers needing the task-only degradation catch via
@@ -345,114 +331,187 @@ export async function loadCareerInsights(
   const { family, migratedOrigin } = await resolveInsightsFamily(db, env);
   if (family === "blocked") rejectBlocked();
 
-  const [totals, statusDistribution, firstAppliedByDay, taskFollowUps] =
-    await Promise.all([
-      // M1 inProgress / M2 appliedPositions / M5 offersCurrent reuse the board
-      // totals dispatch (its `interviews` value is not used — M4 is redefined
-      // below per D2; legacy keeps it as the degraded position unit).
-      loadJobsBoardTotals(db, userId, env),
-      loadJobStatusDistribution(db, userId, env),
-      loadFirstAppliedDayCounts(db, userId, family, timeZone),
-      loadDueTaskFollowUps(db, userId, { timeZone, now }),
-    ]);
-
+  const [positions, firstAppliedByDay, tasks] = await Promise.all([
+    loadInsightPositions(db, userId, family),
+    loadFirstAppliedDayCounts(db, userId, family, timeZone),
+    loadInsightTasks(db, userId, { timeZone, now }),
+  ]);
+  const details: InsightDetails = {
+    total: [],
+    inProgress: [],
+    applied: [],
+    offers: [],
+    interviews: [],
+    interviewScheduled: [],
+    awaitingReflection: [],
+    followUps: tasks.followUps,
+    openTasks: tasks.openTasks,
+  };
+  const statusCounts = new Map<string, number>();
+  for (const position of positions) {
+    const { jobId, title, company, status } = position;
+    const row = { jobId, title, company, status };
+    details.total.push(row);
+    if (position.inProgress) details.inProgress.push(row);
+    if (position.applied) details.applied.push(row);
+    if (position.offers) details.offers.push(row);
+    if (family === "legacy" && status === "interview")
+      details.interviews.push(row);
+    statusCounts.set(status, (statusCounts.get(status) ?? 0) + 1);
+  }
+  const statusDistribution = Array.from(statusCounts, ([status, count]) => ({
+    status,
+    count,
+  })).sort((a, b) => b.count - a.count);
+  const dayOf = (at: Date | string) =>
+    instantToWallTime(toInstantIso(new Date(at)), timeZone).date;
+  const rounds = new Map<DateOnlyString, number>();
   let interview: InsightInterviewMetric;
   let appliedAttempts: number | null = null;
-  let jobsFollowUps: FollowUpCounts = { total: 0, overdueCount: 0 };
+  let overdueCount = tasks.counts.overdueCount;
+  let awaitingReflectionInterviews: number | null = null;
 
   if (family === "ab") {
-    const [attemptCount, completedRounds, scheduledRounds, upcoming] =
-      await Promise.all([
-        // M2b (D1): attempt-level applications on live attempts of live
-        // opportunities — the APPLIED_ATTEMPT_WHERE fact, position-archive
-        // excluded like the active-scope M2.
-        db.applicationAttempt.count({
-          where: {
+    const [attemptCount, steps, upcoming, awaiting] = await Promise.all([
+      db.applicationAttempt.count({
+        where: {
+          userId,
+          ...APPLIED_ATTEMPT_WHERE,
+          jobOpportunity: { userId, archivedAt: null },
+        },
+      }),
+      db.applicationProcessStep.findMany({
+        where: {
+          category: PROCESS_STEP_CATEGORY.INTERVIEW,
+          status: {
+            in: [
+              PROCESS_STEP_STATUS.COMPLETED,
+              PROCESS_STEP_STATUS.PENDING,
+              PROCESS_STEP_STATUS.IN_PROGRESS,
+            ],
+          },
+          applicationAttempt: {
             userId,
-            ...APPLIED_ATTEMPT_WHERE,
+            archivedAt: null,
             jobOpportunity: { userId, archivedAt: null },
           },
-        }),
-        // M4a: only COMPLETED interview steps — EVIDENCED migration rows and
-        // CANCELLED/PENDING/IN_PROGRESS are excluded by equality.
-        interviewStepCount(db, userId, [PROCESS_STEP_STATUS.COMPLETED]),
-        interviewStepCount(db, userId, [
-          PROCESS_STEP_STATUS.PENDING,
-          PROCESS_STEP_STATUS.IN_PROGRESS,
-        ]),
-        listUpcomingApplicationEvents(db, userId, timeZone),
-      ]);
+        },
+        select: {
+          label: true,
+          status: true,
+          scheduledAt: true,
+          completedAt: true,
+          applicationAttempt: { select: { jobOpportunityId: true } },
+        },
+      }),
+      listUpcomingApplicationEvents(db, userId, timeZone),
+      listAwaitingReflectionInterviews(db, userId).catch(() => null),
+    ]);
     appliedAttempts = attemptCount;
+    const jobs = new Map(positions.map((row) => [row.jobId, row]));
+    for (const step of steps) {
+      const job = jobs.get(step.applicationAttempt.jobOpportunityId);
+      if (!job) continue;
+      const done = step.status === PROCESS_STEP_STATUS.COMPLETED;
+      const at = step.scheduledAt ?? (done ? step.completedAt : null);
+      const date = at && dayOf(at);
+      const row = {
+        jobId: job.jobId,
+        title: job.title,
+        company: job.company,
+        label: step.label,
+        date,
+      };
+      if (done && date) rounds.set(date, (rounds.get(date) ?? 0) + 1);
+      (done ? details.interviews : details.interviewScheduled).push(row);
+    }
     interview = {
       scope: "rounds",
-      completedRounds,
-      scheduledRounds,
+      completedRounds: details.interviews.length,
+      scheduledRounds: details.interviewScheduled.length,
     };
-    const buckets = bucketUpcomingApplicationEvents(
+    if (awaiting) {
+      details.awaitingReflection = awaiting.items.map((item) => {
+        const at = item.scheduledAt ?? item.completedAt;
+        return {
+          jobId: item.jobOpportunityId,
+          title: item.jobTitle,
+          company: item.companyName,
+          label: item.roundLabel || item.stepTitle,
+          date: at && dayOf(at),
+        };
+      });
+      awaitingReflectionInterviews = awaiting.totalCount;
+    }
+    for (const bucket of bucketUpcomingApplicationEvents(
       upcoming.events,
       now,
       timeZone,
-    );
-    for (const bucket of buckets) {
+    )) {
       if (bucket.id === UPCOMING_BUCKET_ID.later) continue;
-      jobsFollowUps.total += bucket.events.length;
-      if (bucket.id === UPCOMING_BUCKET_ID.overdue) {
-        jobsFollowUps.overdueCount += bucket.events.length;
+      if (bucket.id === UPCOMING_BUCKET_ID.overdue)
+        overdueCount += bucket.events.length;
+      for (const event of bucket.events) {
+        details.followUps.push({
+          jobId: event.jobOpportunityId,
+          title: event.roleTitle,
+          company: event.companyName,
+          label: event.label,
+          date: dayOf(event.attentionAt),
+        });
       }
     }
   } else {
-    // Legacy has no round entity — the "positions at interview status" count
-    // the board totals already compute is the degraded M4 (D2).
     interview = {
       scope: "positions",
-      interviewingPositions: totals.interviews,
+      interviewingPositions: details.interviews.length,
     };
-    const today = todayDateOnly(timeZone, now);
     const next7End = new Date(
-      dateOnlyUtcWindow(addDaysToDateOnly(today, 7), timeZone).endIsoExclusive,
+      dateOnlyUtcWindow(
+        addDaysToDateOnly(todayDateOnly(timeZone, now), 7),
+        timeZone,
+      ).endIsoExclusive,
     );
-    const legacyDeadlineWhere = {
-      userId,
-      Status: { value: { notIn: [...LEGACY_TERMINAL_STATUS_VALUES] } },
-      ...NOT_DISMISSED_WHERE,
-    };
-    const [deadlineTotal, deadlineOverdue] = await Promise.all([
-      // Untruncated counterpart of loadUpcomingJobDeadlines (which caps at 5):
-      // same userId/non-terminal/not-dismissed filters, an upper bound only —
-      // no lower bound so overdue deadlines stay in the count (D7).
-      db.job.count({
-        where: { ...legacyDeadlineWhere, dueDate: { lte: next7End } },
-      }),
-      db.job.count({
-        where: { ...legacyDeadlineWhere, dueDate: { lt: now } },
-      }),
-    ]);
-    jobsFollowUps = { total: deadlineTotal, overdueCount: deadlineOverdue };
+    for (const job of positions) {
+      if (!job.inProgress || !job.dueDate || job.dueDate > next7End) continue;
+      details.followUps.push({
+        jobId: job.jobId,
+        title: job.title,
+        company: job.company,
+        status: job.status,
+        date: dayOf(job.dueDate),
+      });
+      if (job.dueDate < now) overdueCount++;
+    }
   }
+  const byDate = (a: InsightRow, b: InsightRow) =>
+    (a.date ?? "9999").localeCompare(b.date ?? "9999");
+  details.followUps.sort(byDate);
+  details.interviewScheduled.sort(byDate);
+  details.interviews.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  details.awaitingReflection.sort((a, b) =>
+    (b.date ?? "").localeCompare(a.date ?? ""),
+  );
 
   const today = todayDateOnly(timeZone, now);
   const yearAgoStart = addDaysToDateOnly(today, -364);
 
-  // M9 (frozen §2.10/D9): the ab read surface — READY_DISABLED included —
-  // consumes the debrief domain's §7.3 totalCount verbatim. A domain-read
-  // failure keeps the metric absent (null), never a fabricated zero.
-  const awaitingReflectionInterviews =
-    family === "ab"
-      ? await listAwaitingReflectionInterviews(db, userId)
-          .then((result) => result.totalCount)
-          .catch(() => null)
-      : null;
-
   return {
+    details,
+    interviewDays: windowDaySeries(
+      Array.from(rounds, ([date, count]) => ({ date, count })),
+      today,
+      30,
+    ),
     family,
     migratedOrigin,
     board: {
-      total: totals.total,
-      inProgress: totals.inProgress,
-      appliedPositions: totals.applied,
+      total: details.total.length,
+      inProgress: details.inProgress.length,
+      appliedPositions: details.applied.length,
       appliedAttempts,
       interview,
-      offersCurrent: totals.offers,
+      offersCurrent: details.offers.length,
     },
     statusDistribution,
     firstAppliedByDay,
@@ -462,8 +521,8 @@ export async function loadCareerInsights(
       (row) => compareDateOnly(row.date, yearAgoStart) >= 0,
     ),
     followUps: {
-      total: jobsFollowUps.total + taskFollowUps.total,
-      overdueCount: jobsFollowUps.overdueCount + taskFollowUps.overdueCount,
+      total: details.followUps.length,
+      overdueCount,
     },
     awaitingReflectionInterviews,
   };

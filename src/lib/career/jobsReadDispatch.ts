@@ -694,6 +694,46 @@ function deriveOpportunityUiStatus(opportunity: {
   });
 }
 
+// Keep the position rows behind each analytics count in the same read.
+export async function loadInsightPositions(
+  db: PrismaClient,
+  userId: string,
+  family: Exclude<JobsReadFamily, "blocked">,
+) {
+  if (family === "ab") {
+    const rows = await db.jobOpportunity.findMany({
+      where: { userId, archivedAt: null },
+      select: { ...OPPORTUNITY_DERIVE_SELECT, title: true, company: { select: { label: true } } },
+      orderBy: { updatedAt: "desc" },
+    });
+    return rows.map((row) => {
+      const status = deriveOpportunityUiStatus(row);
+      return {
+        jobId: row.id, title: row.title, company: row.company.label, status,
+        applied: row.applicationAttempts.some(isAppliedAttempt),
+        offers: isOfferUiStatus(status),
+        inProgress: !AB_TERMINAL_UI_STATUSES.has(status),
+        dueDate: null,
+      };
+    });
+  }
+  const rows = await db.job.findMany({
+    where: { userId, ...NOT_DISMISSED_WHERE },
+    select: {
+      id: true, applied: true, dueDate: true,
+      JobTitle: { select: { label: true } }, Company: { select: { label: true } },
+      Status: { select: { value: true } },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  return rows.map((row) => ({
+    jobId: row.id, title: row.JobTitle.label, company: row.Company.label,
+    status: row.Status.value, applied: row.applied, dueDate: row.dueDate,
+    offers: ["offer", "offer-accepted"].includes(row.Status.value),
+    inProgress: !LEGACY_TERMINAL_STATUS_VALUES.some((status) => status === row.Status.value),
+  }));
+}
+
 export async function loadJobsBoardTotals(
   db: PrismaClient,
   userId: string,

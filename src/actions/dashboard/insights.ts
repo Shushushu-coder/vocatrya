@@ -2,9 +2,10 @@ import prisma from "@/lib/db";
 import { formatDateOnly } from "@/lib/datetime";
 import {
   loadCareerInsights,
-  loadDueTaskFollowUps,
+  loadInsightTasks,
   type ApplicationDayCount,
   type InsightBoard,
+  type InsightDetails,
   type InsightsFamily,
 } from "@/lib/career/careerInsightsReadModel";
 import type { JobStatusCount } from "@/lib/career/jobsReadDispatch";
@@ -41,6 +42,7 @@ export type CareerInsightsData = {
   awaitingReflectionInterviews: number | null;
   board: InsightBoard;
   statusDistribution: JobStatusCount[];
+  interviewTrend?: InsightTrendWindow;
   trend7: InsightTrendWindow;
   trend30: InsightTrendWindow;
   calendarByYear: Record<string, { day: string; value: number }[]>;
@@ -51,6 +53,7 @@ export type CareerInsightsPayload =
       blocked: false;
       code?: never;
       message?: never;
+      details?: Partial<InsightDetails>;
       openTasks: number;
       followUps: InsightFollowUps;
       data: CareerInsightsData;
@@ -59,12 +62,11 @@ export type CareerInsightsPayload =
       blocked: true;
       code: typeof JOBS_READ_UNAVAILABLE_CODE;
       message: string;
+      details?: Partial<InsightDetails>;
       openTasks: number;
       followUps: InsightFollowUps;
       data?: never;
     };
-
-const OPEN_TASK_STATUSES = ["complete", "cancelled"] as const;
 
 function trendWindow(
   days: ApplicationDayCount[],
@@ -90,13 +92,7 @@ export const getCareerInsights = async (
   locale: Locale = DEFAULT_LOCALE,
 ): Promise<CareerInsightsPayload> => {
   const user = await requireUser();
-  const [timeZone, openTasks] = await Promise.all([
-    getUserTimeZone(user.id),
-    // M7: unfinished tasks — family-independent, always served.
-    prisma.task.count({
-      where: { userId: user.id, status: { notIn: [...OPEN_TASK_STATUSES] } },
-    }),
-  ]);
+  const timeZone = await getUserTimeZone(user.id);
   const now = new Date();
 
   const jobsResult = await jobsReadOrBlocked(() =>
@@ -105,7 +101,7 @@ export const getCareerInsights = async (
 
   if (jobsResult.blocked) {
     // D7: the task half of M6 is still real data under a blocked family.
-    const tasks = await loadDueTaskFollowUps(prisma, user.id, {
+    const tasks = await loadInsightTasks(prisma, user.id, {
       timeZone,
       now,
     });
@@ -113,8 +109,9 @@ export const getCareerInsights = async (
       blocked: true,
       code: jobsResult.code,
       message: jobsResult.message,
-      openTasks,
-      followUps: { ...tasks, tasksOnly: true },
+      openTasks: tasks.openTasks.length,
+      details: { openTasks: tasks.openTasks, followUps: tasks.followUps },
+      followUps: { ...tasks.counts, tasksOnly: true },
     };
   }
 
@@ -127,7 +124,8 @@ export const getCareerInsights = async (
 
   return {
     blocked: false,
-    openTasks,
+    openTasks: data.details.openTasks.length,
+    details: data.details,
     followUps: {
       total: data.followUps.total,
       overdueCount: data.followUps.overdueCount,
@@ -139,10 +137,13 @@ export const getCareerInsights = async (
       awaitingReflectionInterviews: data.awaitingReflectionInterviews,
       board: data.board,
       statusDistribution: data.statusDistribution,
+      interviewTrend:
+        data.family === "ab"
+          ? trendWindow(data.interviewDays, locale)
+          : undefined,
       trend7: trendWindow(data.trendWindow7, locale),
       trend30: trendWindow(data.trendWindow30, locale),
       calendarByYear,
     },
   };
 };
-

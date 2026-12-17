@@ -301,6 +301,12 @@ describe("ab family board metrics (M1/M2/M2b/M5, archive scope, G7)", () => {
       appliedAttempts: 5, // A×2 + C + D + E
       offersCurrent: 1,
     });
+    expect(result.details.offers.map(row => row.jobId)).toEqual([c.id]);
+    expect(result.details.inProgress.map(row => row.jobId)).not.toContain(d.id);
+    expect(result.details.applied.map(row => row.jobId).sort()).toEqual(
+      [a.id, c.id, d.id, e.id].sort(),
+    );
+    expect(result.statusDistribution.reduce((sum, row) => sum + row.count, 0)).toBe(5);
     // Position-level fact: A contributes one day despite two attempts; the
     // stage-only C/E contribute nothing; the archived F is still history.
     expect(result.firstAppliedByDay).toEqual([
@@ -322,6 +328,27 @@ describe("ab family board metrics (M1/M2/M2b/M5, archive scope, G7)", () => {
 
 describe("ab interview rounds (M4a/M4b, D2)", () => {
   beforeEach(migratedAbState);
+
+  it("groups completed rounds by account day and keeps undated rounds in details", async () => {
+    const job = await createOpportunity({ title: "Engineer" });
+    const attempt = await createAttempt(job.id, {});
+    const scheduledAt = new Date("2026-11-03T17:00:00Z");
+    const status = PROCESS_STEP_STATUS.COMPLETED;
+    await createStep(attempt.id, { status, scheduledAt });
+    const fallback = await createStep(attempt.id, { status });
+    await prisma.applicationProcessStep.update({
+      where: { id: fallback.id }, data: { completedAt: NOW },
+    });
+    await createStep(attempt.id, { status });
+    await createStep(attempt.id, { scheduledAt });
+    const result = await insights(FEATURE_ON, "Asia/Shanghai");
+    expect(result.details.interviews).toHaveLength(3);
+    expect(result.details.interviewScheduled).toHaveLength(1);
+    expect(result.interviewDays).toHaveLength(30);
+    expect(result.interviewDays.at(-1)).toEqual({ date: "2026-11-04", count: 2 });
+    expect(result.interviewDays.at(-2)?.count).toBe(0);
+    expect((await insights(FEATURE_ON)).interviewDays.at(-2)?.count).toBe(1);
+  });
 
   it("counts COMPLETED vs PENDING/IN_PROGRESS rounds and skips the rest", async () => {
     const opp = await createOpportunity({ title: "Interviewing" });
@@ -541,6 +568,9 @@ describe("follow-up counts (M6, D7)", () => {
     const result = await insights(FEATURE_ON, SHANGHAI);
     // 2 jobs events (overdue deadline + scheduled step) + 2 due tasks.
     expect(result.followUps).toEqual({ total: 4, overdueCount: 2 });
+    expect(result.details.followUps).toHaveLength(4);
+    expect(result.details.followUps.some(row => !row.jobId)).toBe(true);
+    expect(result.details.followUps.some(row => row.jobId)).toBe(true);
   });
 });
 

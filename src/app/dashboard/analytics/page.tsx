@@ -40,6 +40,7 @@ export default async function AnalyticsPage() {
     <div className="col-span-3 grid min-w-0 auto-rows-max gap-4">
       <BoardTotals insights={insights} />
       <AnalyticsPanel
+        interviewTrend={insights.data?.interviewTrend}
         trend7={pick((data) => data.trend7)}
         trend30={pick((data) => data.trend30)}
         statusDist={pick((data) => data.statusDistribution)}
