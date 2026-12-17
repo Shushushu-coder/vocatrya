@@ -173,6 +173,7 @@ function CompaniesContainer() {
               </Alert>
             ) : list.companies.length > 0 ? (
                 <CompaniesTable
+                  key={JSON.stringify([listScope, searchTerm])}
                   companies={list.companies}
                   reloadCompanies={list.reload}
                   editCompany={onEditCompany}

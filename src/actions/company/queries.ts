@@ -68,6 +68,13 @@ export const getCompanyList = async (
               },
             ]
           : []),
+        ...["careerInternshipDetails", "careerEmploymentDetails"].map(
+          (relation) => ({
+            key: relation,
+            relation,
+            where: { materialItem: { userId: user.id } },
+          }),
+        ),
         { key: "contacts", relation: "contacts", where: { createdBy: user.id } },
       ],
       countDelegate: ab ? prisma.jobOpportunity : undefined,

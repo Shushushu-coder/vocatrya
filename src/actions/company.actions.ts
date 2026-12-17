@@ -13,6 +13,7 @@ export {
   addCompany,
   updateCompany,
   deleteCompanyById,
+  changeCompanies,
 } from "./company/mutations";
 
 export {

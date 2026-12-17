@@ -32,6 +32,7 @@ import { deleteCompanyById, setCompanyWatched } from "@/actions/company.actions"
 import { toastSuccess, toastError } from "@/lib/toast";
 import { DeleteAlertDialog } from "../DeleteAlertDialog";
 import { AlertDialog } from "@/models/alertDialog.model";
+import { CompanyBatchActions, countExperiences } from "./CompanyBatchActions";
 import { BoardCell } from "./BoardCell";
 import { CompanyLogo } from "@/components/myjobs/CompanyLogo";
 import { useI18n } from "@/i18n";
@@ -50,13 +51,18 @@ function CompaniesTable({
   scope = "mine",
 }: CompaniesTableProps) {
   const { t } = useI18n();
-  const [alert, setAlert] = useState<AlertDialog>({
+  const [alert, setAlert] = useState<AlertDialog & { careerCount?: number }>({
     openState: false,
     deleteAction: false,
   });
 
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const selected = companies.filter(({ id }) => checked.has(id));
+  const allSelected = selected.length > 0 && selected.length === companies.length;
+
   const onDeleteCompany = (company: Company) => {
     const totalJobs = company._count?.jobsTotal ?? 0;
+    const careerCount = countExperiences(company);
     if (totalJobs > 0) {
       setAlert({
         openState: true,
@@ -74,6 +80,13 @@ function CompaniesTable({
         openState: true,
         deleteAction: true,
         itemId: company.id,
+        ...(careerCount > 0 && {
+          careerCount,
+          title: t("companies.unlinkTitle", { name: company.label }),
+          description: t("companies.unlinkDescription", {
+            count: careerCount,
+          }),
+        }),
       });
     }
   };
@@ -98,21 +111,44 @@ function CompaniesTable({
 
   const deleteCompany = async (companyId: string | undefined) => {
     if (companyId) {
-      const { res, success, message } = await deleteCompanyById(companyId);
+      const { success, message, careerBlocked } = await deleteCompanyById(
+        companyId,
+        alert.careerCount,
+      );
       if (success) {
         toastSuccess(t("companies.deletedSuccess"));
         reloadCompanies();
       } else {
-        toastError(message);
+        if (careerBlocked) reloadCompanies();
+        toastError(careerBlocked ? t("companies.careerBlocked") : message);
       }
     }
   };
 
   return (
     <>
+      {selected.length > 0 && (
+        <CompanyBatchActions
+          selected={selected}
+          clear={() => setChecked(new Set())}
+          reload={reloadCompanies}
+        />
+      )}
       <Table>
         <TableHeader>
           <TableRow>
+            <TableHead className="w-10">
+              <input
+                type="checkbox"
+                aria-label={t("companies.selectLoaded")}
+                title={t("companies.selectLoaded")}
+                checked={allSelected}
+                ref={(node) => {
+                  if (node) node.indeterminate = selected.length > 0 && !allSelected;
+                }}
+                onChange={() => setChecked(new Set(allSelected ? [] : companies.map(({ id }) => id)))}
+              />
+            </TableHead>
             <TableHead className="hidden w-[100px] sm:table-cell">
               <span className="sr-only">{t("companies.companyLogo")}</span>
             </TableHead>
@@ -144,6 +180,9 @@ function CompaniesTable({
                 <TableHead className="whitespace-nowrap">
                   {t("library.contacts")}
                 </TableHead>
+                <TableHead className="whitespace-nowrap">
+                  {t("companies.experiences")}
+                </TableHead>
               </>
             )}
             <TableHead>{t("common.actions")}</TableHead>
@@ -155,7 +194,20 @@ function CompaniesTable({
         <TableBody>
           {companies.map((company: Company) => {
             return (
-              <TableRow key={company.id}>
+              <TableRow key={company.id} data-state={checked.has(company.id) ? "selected" : undefined}>
+                <TableCell>
+                  <input
+                    type="checkbox"
+                    aria-label={t("companies.selectCompany", { name: company.label })}
+                    checked={checked.has(company.id)}
+                    onChange={() => {
+                      const next = new Set(checked);
+                      if (next.has(company.id)) next.delete(company.id);
+                      else next.add(company.id);
+                      setChecked(next);
+                    }}
+                  />
+                </TableCell>
                 <TableCell className="hidden sm:table-cell">
                   <CompanyLogo
                     logoUrl={company.logoUrl}
@@ -240,6 +292,9 @@ function CompaniesTable({
                     <TableCell className="font-medium tabular-nums">
                       {company._count?.contacts ?? 0}
                     </TableCell>
+                    <TableCell className="font-medium tabular-nums">
+                      {countExperiences(company)}
+                    </TableCell>
                   </>
                 )}
                 <TableCell>
@@ -308,6 +363,7 @@ function CompaniesTable({
         open={alert.openState}
         onOpenChange={() => setAlert({ openState: false, deleteAction: false })}
         onDelete={() => deleteCompany(alert.itemId)}
+        actionLabel={alert.careerCount ? t("companies.unlinkDelete") : undefined}
         alertTitle={alert.title}
         alertDescription={alert.description}
         deleteAction={alert.deleteAction}

@@ -123,6 +123,8 @@ export interface Company {
     jobsRejected?: number;
     jobsTotal?: number;
     contacts?: number;
+    careerInternshipDetails?: number;
+    careerEmploymentDetails?: number;
   };
 }
 

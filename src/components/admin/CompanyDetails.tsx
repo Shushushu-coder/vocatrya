@@ -112,12 +112,12 @@ function CompanyDetails({ details }: CompanyDetailsProps) {
   };
 
   const deleteCompany = async () => {
-    const { success, message } = await deleteCompanyById(details.id);
+    const { success, message, careerBlocked } = await deleteCompanyById(details.id);
     if (success) {
       toastSuccess(t("companies.deletedSuccess"));
       router.push(backHref);
     } else {
-      toastError(message);
+      toastError(careerBlocked ? t("companies.careerBlocked") : message);
     }
   };
 

@@ -15,6 +15,7 @@ const prisma = new PrismaClient();
 // Mock the Prisma Client
 vi.mock("@prisma/client", () => {
   const mPrismaClient = {
+    $transaction: (run: (db: unknown) => Promise<unknown>) => run(mPrismaClient),
     company: {
       findMany: vi.fn(),
       count: vi.fn(),
@@ -167,6 +168,8 @@ describe("Company Actions", () => {
                   applied: true,
                 },
               },
+              careerInternshipDetails: { where: { materialItem: { userId: mockUser.id } } },
+              careerEmploymentDetails: { where: { materialItem: { userId: mockUser.id } } },
               contacts: {
                 where: {
                   createdBy: mockUser.id,
@@ -285,6 +288,8 @@ describe("Company Actions", () => {
                   applied: true,
                 },
               },
+              careerInternshipDetails: { where: { materialItem: { userId: mockUser.id } } },
+              careerEmploymentDetails: { where: { materialItem: { userId: mockUser.id } } },
               contacts: {
                 where: {
                   createdBy: mockUser.id,

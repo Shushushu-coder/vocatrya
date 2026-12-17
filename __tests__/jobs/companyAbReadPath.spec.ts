@@ -37,6 +37,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import { getCurrentUser } from "@/utils/user.utils";
 import {
+  changeCompanies,
   deleteCompanyById,
   getCompanyDetails,
   getCompanyList,
@@ -425,7 +426,102 @@ describe("company details — A+B read family", () => {
   });
 });
 
+describe("company batch changes", () => {
+  it("rolls back duplicate names and rejects another owner's company", async () => {
+    await freshAb();
+    const a = await createCompany();
+    const b = await createCompany({ label: "Beta" });
+    const other = await createCompany({ createdBy: otherUserId });
+    const first = { id: a.id, label: a.label, name: "New company" };
+    const second = { id: b.id, label: b.label, name: "NEW COMPANY" };
+    expect(await changeCompanies({ action: "rename", rows: [first, second] }))
+      .toMatchObject({ success: false, failedId: b.id, duplicate: true });
+    expect(await changeCompanies({
+      action: "rename", rows: [first, { ...second, id: other.id, label: other.label, name: "Other" }],
+    })).toMatchObject({ success: false, failedId: other.id });
+    expect(await prisma.company.findUnique({ where: { id: a.id } })).toMatchObject({ label: a.label });
+    expect(await changeCompanies({
+      action: "rename", rows: [first, { ...second, name: "New Beta" }],
+    })).toEqual({ success: true });
+    expect(await prisma.company.findUnique({ where: { id: b.id } })).toMatchObject({ label: "New Beta", value: "new beta" });
+  });
+
+  it("restores earlier companies and links if a later count is stale", async () => {
+    await freshAb();
+    const a = await createCompany();
+    const b = await createCompany({ label: "Beta" });
+    for (const company of [a, b]) {
+      await prisma.careerMaterialItem.create({
+        data: {
+          userId, type: "EMPLOYMENT", title: "Engineer",
+          employmentDetail: { create: { companyId: company.id } },
+        },
+      });
+    }
+    const rows = [a, b].map(({ id, label }) => ({ id, label, careerCount: 1 }));
+    expect(await changeCompanies({
+      action: "delete", rows: [rows[0], { ...rows[1], careerCount: 0 }],
+    })).toMatchObject({ success: false, failedId: b.id });
+    expect(await prisma.careerEmploymentDetail.count({
+      where: { companyId: a.id, organizationName: null },
+    })).toBe(1);
+    expect(await changeCompanies({ action: "delete", rows })).toEqual({ success: true });
+    await prisma.$disconnect();
+    expect(await prisma.company.count({ where: { id: { in: [a.id, b.id] } } })).toBe(0);
+    expect(await prisma.careerEmploymentDetail.count({
+      where: { companyId: null, organizationName: { in: [a.label, b.label] } },
+    })).toBe(2);
+  });
+});
+
 describe("company deletion guard", () => {
+  it("unlinks only after confirmation and preserves active and archived experience names", async () => {
+    await freshAb();
+    const { id: companyId } = await createCompany();
+    const internship = await prisma.careerMaterialItem.create({
+      data: {
+        userId, type: "INTERNSHIP", title: "Intern",
+        internshipDetail: { create: { companyId, organizationName: "Original" } },
+      },
+    });
+    const employment = await prisma.careerMaterialItem.create({
+      data: {
+        userId, type: "EMPLOYMENT", title: "Engineer", archivedAt: new Date(),
+        employmentDetail: { create: { companyId } },
+      },
+    });
+    const list = await getCompanyList(1, 10, "applied");
+    expect(list.data[0]._count).toMatchObject({
+      jobsTotal: 0, careerInternshipDetails: 1, careerEmploymentDetails: 1,
+    });
+    expect((await deleteCompanyById(companyId)).careerBlocked).toBe(true);
+    expect((await deleteCompanyById(companyId, 1)).careerBlocked).toBe(true);
+    expect(await prisma.careerEmploymentDetail.count({ where: { companyId } })).toBe(1);
+    expect((await deleteCompanyById(companyId, 2)).success).toBe(true);
+
+    await prisma.$disconnect();
+    expect(await prisma.company.findUnique({ where: { id: companyId } })).toBeNull();
+    expect(await prisma.careerInternshipDetail.findUnique({
+      where: { materialItemId: internship.id },
+    })).toMatchObject({ companyId: null, organizationName: "Original" });
+    expect(await prisma.careerEmploymentDetail.findUnique({
+      where: { materialItemId: employment.id },
+    })).toMatchObject({ companyId: null, organizationName: "Acme" });
+  });
+
+  it("never unlinks another user's career records even with a matching count", async () => {
+    await freshAb();
+    const { id: companyId } = await createCompany();
+    await prisma.careerMaterialItem.create({
+      data: {
+        userId: otherUserId, type: "EMPLOYMENT", title: "Engineer",
+        employmentDetail: { create: { companyId } },
+      },
+    });
+    expect((await deleteCompanyById(companyId, 1)).success).toBe(false);
+    expect(await prisma.careerEmploymentDetail.count({ where: { companyId } })).toBe(1);
+  });
+
   it("blocks deleting a company referenced by an active opportunity", async () => {
     await freshAb();
     const company = await createCompany();

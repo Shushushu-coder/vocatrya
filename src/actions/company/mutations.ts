@@ -1,4 +1,5 @@
 "use server";
+import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/db";
 import { handleError } from "@/lib/utils";
 import { canonicalizeEntityValue } from "@/lib/jobs/canonicalize";
@@ -170,94 +171,175 @@ export const updateCompany = async (
 
 export const deleteCompanyById = async (
   companyId: string,
+  confirmedCareerCount?: number,
 ): Promise<any | undefined> => {
   try {
     const user = await requireUser();
 
-    // WorkExperience has no userId, so ownership runs through the resume
-    // chain. The null-section arm keeps unsectioned rows blocking deletion
-    // rather than letting it fail later on the foreign key.
-    const experiences = await prisma.workExperience.count({
-      where: {
-        companyId,
-        OR: [
-          { ResumeSection: { Resume: { profile: { userId: user.id } } } },
-          { resumeSectionId: null },
-        ],
-      },
-    });
-    if (experiences > 0) {
-      throw new Error(
-        `Company cannot be deleted due to its use in experience section of one of the resume! `,
-      );
-    }
-    const jobs = await prisma.job.count({
-      where: {
-        companyId,
-        userId: user.id,
-      },
-    });
-
-    if (jobs > 0) {
-      throw new Error(
-        `Company cannot be deleted due to ${jobs} number of associated jobs! `,
-      );
-    }
-
-    // JobOpportunity.companyId and RecruitmentCampaign.companyId are
-    // onDelete: Restrict — every surviving row blocks the delete, archived
-    // ones included. These counts therefore ignore archivedAt and userId to
-    // mirror the constraints, not the visible list.
-    const [opportunities, campaigns] = await Promise.all([
-      prisma.jobOpportunity.count({ where: { companyId } }),
-      prisma.recruitmentCampaign.count({ where: { companyId } }),
-    ]);
-    if (opportunities > 0) {
-      throw new Error(
-        `Company cannot be deleted due to ${opportunities} associated job ${opportunities === 1 ? "opportunity" : "opportunities"}! `,
-      );
-    }
-    if (campaigns > 0) {
-      throw new Error(
-        `Company cannot be deleted due to ${campaigns} associated recruitment ${campaigns === 1 ? "campaign" : "campaigns"}! `,
-      );
-    }
-
-    // Contact.companyId and .workedAtCompanyId are optional relations, whose
-    // Prisma default is SetNull — deleting would silently blank the employer
-    // rather than fail. This guard is the only thing stopping it.
-    const contacts = await prisma.contact.count({
-      where: {
-        createdBy: user.id,
-        OR: [{ companyId }, { workedAtCompanyId: companyId }],
-      },
-    });
-    if (contacts > 0) {
-      throw new Error(
-        `Company cannot be deleted due to ${contacts} associated contact${contacts === 1 ? "" : "s"}! `,
-      );
-    }
-
-    // CareerInternshipDetail/CareerEmploymentDetail.companyId are optional
-    // SetNull links — same silent-detach hazard as contacts.
-    const careerLinks =
-      (await prisma.careerInternshipDetail.count({ where: { companyId } })) +
-      (await prisma.careerEmploymentDetail.count({ where: { companyId } }));
-    if (careerLinks > 0) {
-      throw new Error(
-        `Company cannot be deleted due to ${careerLinks} associated career ${careerLinks === 1 ? "record" : "records"}! `,
-      );
-    }
-
-    const res = await prisma.company.delete({
-      where: {
-        id: companyId,
-        createdBy: user.id,
-      },
-    });
-    return { res, success: true };
+    if (!companyId || typeof companyId !== "string") throw new Error("Invalid company");
+    return await prisma.$transaction((tx) =>
+      deleteCompanyInTransaction(tx, user.id, companyId, confirmedCareerCount),
+    );
   } catch (error) {
     const msg = "Failed to delete company.";
     return handleError(error, msg);
   }
 };
+
+async function deleteCompanyInTransaction(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  companyId: string,
+  confirmedCareerCount?: number,
+) {
+  // WorkExperience has no userId, so ownership runs through the resume
+  // chain. The null-section arm keeps unsectioned rows blocking deletion
+  // rather than letting it fail later on the foreign key.
+  const experiences = await tx.workExperience.count({
+    where: {
+      companyId,
+      OR: [
+        { ResumeSection: { Resume: { profile: { userId } } } },
+        { resumeSectionId: null },
+      ],
+    },
+  });
+  if (experiences > 0) {
+    throw new Error(
+      `Company cannot be deleted due to its use in experience section of one of the resume! `,
+    );
+  }
+  const jobs = await tx.job.count({
+    where: {
+      companyId,
+      userId,
+    },
+  });
+  if (jobs > 0) {
+    throw new Error(
+      `Company cannot be deleted due to ${jobs} number of associated jobs! `,
+    );
+  }
+  // JobOpportunity.companyId and RecruitmentCampaign.companyId are
+  // onDelete: Restrict — every surviving row blocks the delete, archived
+  // ones included. These counts therefore ignore archivedAt and userId to
+  // mirror the constraints, not the visible list.
+  const [opportunities, campaigns] = await Promise.all([
+    tx.jobOpportunity.count({ where: { companyId } }),
+    tx.recruitmentCampaign.count({ where: { companyId } }),
+  ]);
+  if (opportunities > 0) {
+    throw new Error(
+      `Company cannot be deleted due to ${opportunities} associated job ${opportunities === 1 ? "opportunity" : "opportunities"}! `,
+    );
+  }
+  if (campaigns > 0) {
+    throw new Error(
+      `Company cannot be deleted due to ${campaigns} associated recruitment ${campaigns === 1 ? "campaign" : "campaigns"}! `,
+    );
+  }
+  // Contact.companyId and .workedAtCompanyId are optional relations, whose
+  // Prisma default is SetNull — deleting would silently blank the employer
+  // rather than fail. This guard is the only thing stopping it.
+  const contacts = await tx.contact.count({
+    where: {
+      createdBy: userId,
+      OR: [{ companyId }, { workedAtCompanyId: companyId }],
+    },
+  });
+  if (contacts > 0) {
+    throw new Error(
+      `Company cannot be deleted due to ${contacts} associated contact${contacts === 1 ? "" : "s"}! `,
+    );
+  }
+  // Include archived and foreign links in the guard. SetNull is safe
+  // only after explicit confirmation of the current user's link count.
+  const careerLinks =
+    (await tx.careerInternshipDetail.count({ where: { companyId } })) +
+    (await tx.careerEmploymentDetail.count({ where: { companyId } }));
+  const blocked = {
+    success: false,
+    careerBlocked: true,
+    message: "Review linked career records in the company list before deleting.",
+  };
+  if (careerLinks !== (confirmedCareerCount ?? 0)) return blocked;
+  if (careerLinks > 0) {
+    const owned = { companyId, materialItem: { userId } };
+    const ownedCount =
+      (await tx.careerInternshipDetail.count({ where: owned })) +
+      (await tx.careerEmploymentDetail.count({ where: owned }));
+    if (ownedCount !== careerLinks) return blocked;
+    const company = await tx.company.findUniqueOrThrow({
+      where: { id: companyId, createdBy: userId },
+      select: { label: true },
+    });
+    const fillMissingName = {
+      where: {
+        ...owned,
+        OR: [{ organizationName: null }, { organizationName: "" }],
+      },
+      data: { organizationName: company.label },
+    };
+    await tx.careerInternshipDetail.updateMany(fillMissingName);
+    await tx.careerEmploymentDetail.updateMany(fillMissingName);
+  }
+  const res = await tx.company.delete({
+    where: {
+      id: companyId,
+      createdBy: userId,
+    },
+  });
+  return { res, success: true as const };
+}
+
+const companyRow = z.object({
+  id: z.string().min(1),
+  label: z.string(),
+});
+const batchSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("rename"),
+    rows: z.array(companyRow.extend({ name: z.string().trim().min(1) })).min(1),
+  }),
+  z.object({
+    action: z.literal("delete"),
+    rows: z.array(companyRow.extend({ careerCount: z.number().int().nonnegative() })).min(1),
+  }),
+]);
+
+export async function changeCompanies(input: z.input<typeof batchSchema>) {
+  const user = await requireUser();
+  const batch = batchSchema.parse(input);
+  let failedId = "";
+  try {
+    await prisma.$transaction(async (tx) => {
+      for (const row of batch.rows) {
+        failedId = row.id;
+        const where = { id: row.id, createdBy: user.id, label: row.label };
+        if ("name" in row) {
+          // Match the single-company rename key. The database enforces
+          // uniqueness per owner, including collisions within this batch.
+          if (row.name === row.label) continue;
+          await tx.company.update({
+            where,
+            data: {
+              label: row.name,
+              value: canonicalizeEntityValue(row.name, { stripLegalSuffix: true }),
+            },
+          });
+        } else {
+          await tx.company.findUniqueOrThrow({ where, select: { id: true } });
+          const result = await deleteCompanyInTransaction(tx, user.id, row.id, row.careerCount);
+          if (!result.success) throw new Error("Company links changed");
+        }
+      }
+    });
+    return { success: true as const };
+  } catch (error) {
+    return {
+      success: false as const,
+      failedId,
+      duplicate: error instanceof Error && "code" in error && error.code === "P2002",
+    };
+  }
+}
