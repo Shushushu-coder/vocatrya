@@ -1,11 +1,10 @@
 /**
  * DECK-STUDIO-S3: same-window signal that an approved agent deck write
  * changed persisted deck rows. Mirrors the AWR-S1.5 questions-changed
- * contract: streaming writes publish from the tool-part stream, durable
- * proposal executions republish from the proposal card rendering their
- * terminal outcome. Anything outside this window stays covered by
- * focus-regain revalidation; the cross-context notification backbone is not
- * reinvented here.
+ * contract: streaming writes publish from terminal tool parts, while durable
+ * proposal executions are republished into this same detail shape by the
+ * shared operation-proposal state layer, deduped by durable identity and
+ * revision.
  *
  * The deck editor consumes this to refresh its canvas — critically WITHOUT
  * silently overwriting unsaved inline edits: a dirty editor surfaces a

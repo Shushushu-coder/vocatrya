@@ -10,10 +10,9 @@ import {
  * AWR-S1.5 streaming-write producer: when a `questions_write` tool part
  * settles with a persisted change, notify same-window consumers (the question
  * list and focus practice views) so they can resync the affected rows by id.
- * Durable-proposal executions settle outside this stream; when this window is
- * rendering their proposal card, the card republishes the authoritative
- * outcome into the same event. Anything outside that window remains covered by
- * focus-regain revalidation until S2's notification backbone lands.
+ * Durable-proposal executions settle outside this stream; the shared
+ * operation-proposal state layer republishes their authoritative outcome into
+ * the same event, deduped by durable proposal identity and revision.
  */
 export function useQuestionWriteBroadcast(messages: UIMessage[]): void {
   // Terminal states are immutable, so one dispatch per tool call is exact.

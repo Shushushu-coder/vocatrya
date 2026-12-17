@@ -44,6 +44,40 @@ export type AgentProposalDerived =
   | "superseded"
   | "unverified";
 
+/**
+ * Local business write tools that can cross the durable AgentOperationProposal
+ * boundary. Kept in this client-safe contract so transcript state code can
+ * distinguish true durable approvals from legacy in-turn approval parts.
+ */
+export const LOCAL_PROPOSAL_WRITE_TOOLS = [
+  "add_job",
+  "questions_write",
+  "update_job",
+  "update_application_status",
+  "today_plan",
+  "match_job",
+  "interview_write",
+  "task_write",
+  "job_note_write",
+  "reminder_write",
+  "save_contact",
+  "update_application_profile",
+  "resume_variant_write",
+  "automation_write",
+  "deck_write",
+] as const;
+
+export type LocalProposalWriteToolName =
+  (typeof LOCAL_PROPOSAL_WRITE_TOOLS)[number];
+
+const LOCAL_PROPOSAL_WRITE_SET = new Set<string>(LOCAL_PROPOSAL_WRITE_TOOLS);
+
+export function isLocalProposalWriteTool(
+  name: string,
+): name is LocalProposalWriteToolName {
+  return LOCAL_PROPOSAL_WRITE_SET.has(name);
+}
+
 export const AGENT_PROPOSAL_REASON = {
   /** Orphan transcript part: decided before proposals existed. */
   LEGACY_NOT_CONTINUABLE: "LEGACY_APPROVAL_NOT_CONTINUABLE",
@@ -60,6 +94,8 @@ export type AgentOperationProposalDTO = {
   toolName: string;
   status: AgentProposalStatus;
   derived: AgentProposalDerived;
+  /** Durable optimistic-concurrency revision at the time the DTO was read. */
+  revision: number;
   /** Validated committed input — the decision binds exactly this. */
   input: Record<string, unknown>;
   /** Original model-proposed input when the user edited it before approval. */

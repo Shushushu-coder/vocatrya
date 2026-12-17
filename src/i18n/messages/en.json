@@ -2791,12 +2791,14 @@
     "toolTraceDone": "Done",
     "toolTraceDoneCount": "{count} total",
     "toolTraceFailed": "Some failed",
+    "toolTraceAttention": "Needs attention",
     "toolTraceStopped": "Stopped",
     "toolTraceDenied": "Denied",
     "toolState": {
       "running": "Running",
       "completed": "Done",
       "failed": "Failed",
+      "attention": "Needs attention",
       "stopped": "Stopped",
       "approval": "Needs confirmation",
       "denied": "Denied"

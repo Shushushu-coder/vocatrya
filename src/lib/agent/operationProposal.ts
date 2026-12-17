@@ -42,6 +42,12 @@ import {
 import { diffEditedInput, readUserEditedFields } from "./approvalEdits";
 import { readAgentWriteFieldDiffs } from "./writeDiffs";
 import { previewDeckWrite, previewQuestionsWrite } from "./writeDiffPreview.server";
+import {
+  compareOperationProposalReceiptCursors,
+  normalizeOperationProposalReceiptState,
+  type OperationProposalReceiptStateV1,
+  type WorkspaceTruthPath,
+} from "./conversationContext";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -1238,6 +1244,7 @@ export async function toProposalDTO(
     toolName: row.toolName,
     status: row.status as AgentProposalStatus,
     derived: derivedOf(row, task),
+    revision: row.revision,
     input: parsedInput,
     ...(userEdit.proposedInput ? { proposedInput: userEdit.proposedInput } : {}),
     ...(userEdit.userEditedFields ? { userEditedFields: userEdit.userEditedFields } : {}),
@@ -1265,7 +1272,7 @@ export async function toProposalDTO(
   };
 }
 
-async function expireStaleProposals(
+export async function expireStaleProposals(
   db: Db,
   userId: string,
 ): Promise<void> {
@@ -1277,6 +1284,458 @@ async function expireStaleProposals(
     },
     data: { status: AGENT_PROPOSAL_STATUS.EXPIRED, revision: { increment: 1 } },
   });
+}
+
+export type OperationProposalReceiptDecision =
+  | "approved"
+  | "approved_edit"
+  | "rejected"
+  | "withdrawn"
+  | "expired"
+  | "superseded";
+
+export type OperationProposalReceiptOutcome =
+  | "succeeded"
+  | "noChanges"
+  | "partial"
+  | "conflict"
+  | "failed"
+  | "uncertain"
+  | "cancelled"
+  | "rejected"
+  | "withdrawn"
+  | "expired"
+  | "superseded";
+
+/** deterministic, bounded receipt selected for one model-turn tail. Identity
+ * is always `(proposalId, revision)`; target/entity fields are evidence for
+ * verification, never a replay command. */
+export type OperationProposalReceipt = {
+  proposalId: string;
+  revision: number;
+  toolName: string;
+  decision: OperationProposalReceiptDecision;
+  outcome: OperationProposalReceiptOutcome;
+  outcomeStatus: string | null;
+  edited: boolean;
+  editedFields: string[];
+  noChanges: boolean;
+  partial: boolean;
+  conflict: boolean;
+  conflictFields: string[];
+  entity?: string;
+  entityId?: string;
+  entityIds?: string[];
+  target?: string;
+  contentSummary?: string;
+  changedFields: string[];
+  detail?: string;
+  terminalAt: string;
+};
+
+function objectRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function shortReceiptText(value: unknown, max = 180): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
+}
+
+function receiptDecisionOf(dto: AgentOperationProposalDTO): OperationProposalReceiptDecision {
+  switch (dto.status) {
+    case AGENT_PROPOSAL_STATUS.REJECTED:
+      return "rejected";
+    case AGENT_PROPOSAL_STATUS.WITHDRAWN:
+      return "withdrawn";
+    case AGENT_PROPOSAL_STATUS.EXPIRED:
+      return "expired";
+    case AGENT_PROPOSAL_STATUS.SUPERSEDED:
+      return "superseded";
+    default:
+      return dto.userEditedFields && Object.keys(dto.userEditedFields).length > 0
+        ? "approved_edit"
+        : "approved";
+  }
+}
+
+function receiptFlags(outcome: unknown): { noChanges: boolean; partial: boolean; conflict: boolean } {
+  const row = objectRecord(outcome);
+  const items = Array.isArray(row.items) ? row.items : [];
+  const partial =
+    row.partial === true ||
+    (typeof row.failedCount === "number" && row.failedCount > 0) ||
+    items.some((item) => objectRecord(item).status === "failed");
+  const conflict = Array.isArray(row.conflictFields) && row.conflictFields.length > 0;
+  const batchNoChanges =
+    row.action === "create" &&
+    row.createdCount === 0 &&
+    typeof row.duplicateCount === "number" &&
+    (typeof row.failedCount !== "number" || row.failedCount === 0);
+  return {
+    noChanges: row.noChanges === true || batchNoChanges,
+    partial,
+    conflict,
+  };
+}
+
+function receiptOutcomeOf(dto: AgentOperationProposalDTO): OperationProposalReceiptOutcome {
+  if (dto.status === AGENT_PROPOSAL_STATUS.REJECTED) return "rejected";
+  if (dto.status === AGENT_PROPOSAL_STATUS.WITHDRAWN) return "withdrawn";
+  if (dto.status === AGENT_PROPOSAL_STATUS.EXPIRED) return "expired";
+  if (dto.status === AGENT_PROPOSAL_STATUS.SUPERSEDED) return "superseded";
+  // An approved row can expire before the dispatch boundary without a status
+  // rewrite; that derived terminal state is still a deliverable receipt.
+  if (dto.derived === "expired") return "expired";
+  const flags = receiptFlags(dto.outcome);
+  if (dto.outcomeStatus === AGENT_PROPOSAL_OUTCOME.UNCERTAIN) return "uncertain";
+  if (dto.outcomeStatus === AGENT_PROPOSAL_OUTCOME.CANCELLED) return "cancelled";
+  if (flags.conflict) return "conflict";
+  if (flags.partial) return "partial";
+  if (dto.outcomeStatus === AGENT_PROPOSAL_OUTCOME.FAILED) return "failed";
+  if (flags.noChanges) return "noChanges";
+  return "succeeded";
+}
+
+function receiptEntityOf(dto: AgentOperationProposalDTO): { entity?: string; entityId?: string; entityIds?: string[] } {
+  const input = objectRecord(dto.input);
+  const outcome = objectRecord(dto.outcome);
+  const questionItemIds = Array.isArray(outcome.items)
+    ? [...new Set(outcome.items.flatMap((value) => {
+        const item = objectRecord(value);
+        const id = firstNonEmptyString(item.questionId, item.existingQuestionId);
+        return id ? [id] : [];
+      }))].slice(0, 4)
+    : [];
+  const singleQuestionItem = questionItemIds.length === 1 ? questionItemIds[0] : undefined;
+  const pair = (entity: string, id: string | undefined) =>
+    id ? { entity, entityId: id } : {};
+  if (dto.toolName === "questions_write") {
+    const one = firstNonEmptyString(outcome.questionId, input.questionId, singleQuestionItem);
+    if (one) return pair("question", one);
+    return questionItemIds.length > 0 ? { entity: "question", entityIds: questionItemIds } : {};
+  }
+  if (dto.toolName === "deck_write") {
+    return pair("deck", firstNonEmptyString(outcome.deckId, input.deckId));
+  }
+  if (["add_job", "update_job", "update_application_status", "match_job"].includes(dto.toolName)) {
+    return pair("job", firstNonEmptyString(outcome.jobId, outcome.jobOpportunityId, input.jobId, input.jobOpportunityId));
+  }
+  if (dto.toolName === "task_write") {
+    return pair("task", firstNonEmptyString(outcome.taskId, input.taskId));
+  }
+  if (dto.toolName === "job_note_write") {
+    return pair("job_note", firstNonEmptyString(outcome.noteId, input.noteId));
+  }
+  if (dto.toolName === "resume_variant_write") {
+    return pair("resume_variant", firstNonEmptyString(outcome.variantId, input.variantId));
+  }
+  if (dto.toolName === "automation_write") {
+    return pair("automation", firstNonEmptyString(outcome.automationId, input.automationId));
+  }
+  if (dto.toolName === "today_plan") return { entity: "today_plan" };
+  if (dto.toolName === "update_application_profile") return { entity: "profile" };
+  if (dto.toolName === "interview_write") {
+    return pair("interview", firstNonEmptyString(outcome.stepId, input.stepId));
+  }
+  if (dto.toolName === "reminder_write") {
+    return pair("reminder", firstNonEmptyString(outcome.reminderId, input.reminderId));
+  }
+  if (dto.toolName === "save_contact") {
+    return pair("contact", firstNonEmptyString(outcome.contactId, input.contactId));
+  }
+  const detachedProvider = detachedProviderOf(dto.toolName);
+  if (detachedProvider === "notion") {
+    const inputTargets = Array.isArray(input.targets)
+      ? input.targets.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : [];
+    const outcomeIds = Array.isArray(outcome.pageIds)
+      ? outcome.pageIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : [];
+    const ids = [...new Set([...outcomeIds, ...inputTargets])].slice(0, 4);
+    const one = firstNonEmptyString(outcome.pageId, input.target, ids[0]);
+    if (one) return pair("notion_page", one);
+    return ids.length > 0 ? { entity: "notion_page", entityIds: ids } : {};
+  }
+  if (detachedProvider === "feishu") {
+    return pair("feishu_doc", firstNonEmptyString(outcome.documentId, input.target));
+  }
+  return {};
+}
+
+function receiptTargetAndContent(dto: AgentOperationProposalDTO): { target?: string; contentSummary?: string } {
+  if (dto.target || dto.contentSummary) {
+    return {
+      ...(dto.target ? { target: dto.target } : {}),
+      ...(dto.contentSummary ? { contentSummary: dto.contentSummary } : {}),
+    };
+  }
+  const input = objectRecord(dto.input);
+  const outcome = objectRecord(dto.outcome);
+  if (!detachedProviderOf(dto.toolName)) return {};
+  const inputTargets = Array.isArray(input.targets)
+    ? input.targets.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    : [];
+  const folderToken = firstNonEmptyString(input.folderToken);
+  const properties = objectRecord(input.properties);
+  const propertyFields = Object.keys(properties).filter(Boolean).slice(0, 8);
+  const editCount = Array.isArray(input.edits) && input.edits.length > 0
+    ? `${input.edits.length} edit${input.edits.length === 1 ? "" : "s"}`
+    : undefined;
+  return {
+    target: firstNonEmptyString(
+      input.target,
+      inputTargets.length > 0 ? inputTargets.slice(0, 4).join(", ") : undefined,
+      outcome.title,
+      input.title,
+      outcome.pageId,
+      outcome.documentId,
+      folderToken ? `folder:${folderToken}` : undefined,
+      outcome.url,
+    ),
+    contentSummary: firstNonEmptyString(
+      input.content,
+      input.title,
+      propertyFields.length > 0 ? `fields: ${propertyFields.join(", ")}` : undefined,
+      editCount,
+    ),
+  };
+}
+
+function receiptBatchDetail(outcome: unknown): string | undefined {
+  const row = objectRecord(outcome);
+  const counts = [
+    typeof row.createdCount === "number" ? `created=${row.createdCount}` : "",
+    typeof row.duplicateCount === "number" ? `duplicates=${row.duplicateCount}` : "",
+    typeof row.failedCount === "number" ? `failed=${row.failedCount}` : "",
+  ].filter(Boolean);
+  const items = Array.isArray(row.items)
+    ? row.items.slice(0, 4).map((value, fallbackIndex) => {
+        const item = objectRecord(value);
+        const index = typeof item.index === "number" ? item.index : fallbackIndex;
+        const status = firstNonEmptyString(item.status) ?? "unknown";
+        const id = firstNonEmptyString(item.questionId, item.existingQuestionId, item.deckId, item.jobId, item.taskId);
+        const itemDetail = shortReceiptText(item.detail, 60);
+        return `item${index}=${status}${id ? `:${id}` : ""}${itemDetail ? ` (${itemDetail})` : ""}`;
+      })
+    : [];
+  const detail = [...counts, ...items].join(" ").trim();
+  return detail || undefined;
+}
+
+function receiptChangedFields(dto: AgentOperationProposalDTO): string[] {
+  const outcome = objectRecord(dto.outcome);
+  const outcomeHasChangedFields = Array.isArray(outcome.changedFields);
+  const fromOutcome = outcomeHasChangedFields
+    ? (outcome.changedFields as unknown[]).filter((field): field is string => typeof field === "string" && field.trim().length > 0)
+    : [];
+  const flags = receiptFlags(dto.outcome);
+  // Approval-time diffs describe what was proposed, not what persisted. They
+  // are only a fallback for a clean successful outcome that omitted its own
+  // field receipt — never for noChanges, partial/conflict or any failure.
+  const fromDiffs = !outcomeHasChangedFields &&
+    dto.outcomeStatus === AGENT_PROPOSAL_OUTCOME.SUCCEEDED &&
+    !flags.noChanges &&
+    !flags.partial &&
+    !flags.conflict &&
+    Array.isArray(dto.fieldDiffs)
+    ? dto.fieldDiffs.map((row) => row.field).filter((field) => typeof field === "string" && field.trim().length > 0)
+    : [];
+  return [...new Set([...fromOutcome, ...fromDiffs])].slice(0, 12);
+}
+
+function receiptFromDTO(dto: AgentOperationProposalDTO, terminalAt: string): OperationProposalReceipt {
+  const outcome = objectRecord(dto.outcome);
+  const flags = receiptFlags(dto.outcome);
+  const editedFields = Object.keys(dto.userEditedFields ?? {})
+    .filter((field) => field.trim().length > 0)
+    .slice(0, 12);
+  const detail = [
+    receiptBatchDetail(outcome),
+    shortReceiptText(outcome.detail, 100),
+    shortReceiptText(outcome.validationError, 100),
+    shortReceiptText(outcome.message, 100),
+    shortReceiptText(outcome.error, 100),
+    shortReceiptText(dto.decisionReason, 100),
+  ].filter((value): value is string => Boolean(value)).join(" | ") || undefined;
+  const targetContent = receiptTargetAndContent(dto);
+  return {
+    proposalId: dto.id,
+    revision: dto.revision,
+    toolName: dto.toolName,
+    decision: receiptDecisionOf(dto),
+    outcome: receiptOutcomeOf(dto),
+    outcomeStatus: dto.outcomeStatus,
+    edited: editedFields.length > 0,
+    editedFields,
+    noChanges: flags.noChanges,
+    partial: flags.partial,
+    conflict: flags.conflict,
+    conflictFields: Array.isArray(outcome.conflictFields)
+      ? outcome.conflictFields.filter((field): field is string => typeof field === "string" && field.trim().length > 0).slice(0, 12)
+      : [],
+    ...receiptEntityOf(dto),
+    ...(targetContent.target ? { target: targetContent.target } : {}),
+    ...(targetContent.contentSummary ? { contentSummary: targetContent.contentSummary } : {}),
+    changedFields: receiptChangedFields(dto),
+    ...(detail ? { detail } : {}),
+    terminalAt,
+  };
+}
+
+/** Select a bounded batch of terminal durable-proposal receipts not yet
+ * delivered on this execution path. Rows are ordered by their authoritative
+ * terminal watermark (`updatedAt,id`, or `expiresAt,id` for approved rows that
+ * expire before dispatch); keyed `(proposalId,revision,path)` dedupe is
+ * enforced independently so same-question repeated proposals never collapse
+ * into one entity watermark. */
+export async function listUndeliveredOperationProposalReceipts(
+  db: PrismaClient,
+  input: {
+    userId: string;
+    conversationId: string;
+    path: WorkspaceTruthPath;
+    receiptState?: OperationProposalReceiptStateV1 | unknown;
+    limit?: number;
+  },
+): Promise<OperationProposalReceipt[]> {
+  await expireStaleProposals(db, input.userId);
+  const state = normalizeOperationProposalReceiptState(input.receiptState);
+  const cursor = state?.cursors?.[input.path];
+  const cursorDate = cursor ? new Date(cursor.updatedAt) : null;
+  const hasCursor = Boolean(cursorDate && !Number.isNaN(cursorDate.getTime()));
+  const knownReceiptIds = Object.keys(state?.delivered ?? {});
+  const cursorAwareWhere = hasCursor
+    ? {
+        OR: [
+          {
+            OR: [
+              { updatedAt: { gt: cursorDate! } },
+              { updatedAt: cursorDate!, id: { gt: cursor!.proposalId } },
+            ],
+          },
+          { id: { in: knownReceiptIds } },
+        ],
+      }
+    : {};
+  const expiredCursorAwareWhere = hasCursor
+    ? {
+        OR: [
+          {
+            OR: [
+              { expiresAt: { gt: cursorDate! } },
+              { expiresAt: cursorDate!, id: { gt: cursor!.proposalId } },
+            ],
+          },
+          { id: { in: knownReceiptIds } },
+        ],
+      }
+    : {};
+  const limit = Math.max(1, Math.min(4, input.limit ?? 4));
+  // Ordinary terminal rows are watermarked by the update that made them
+  // terminal. Approved-but-undispatched expiry is time-derived instead, so it
+  // is queried in expiresAt order and merged below; neither row shape can
+  // crowd the other one out of the bounded candidate window.
+  const ordinaryRows = await db.agentOperationProposal.findMany({
+    where: {
+      userId: input.userId,
+      conversationId: input.conversationId,
+      AND: [
+        {
+          OR: [
+            {
+              status: {
+                in: [
+                  AGENT_PROPOSAL_STATUS.REJECTED,
+                  AGENT_PROPOSAL_STATUS.WITHDRAWN,
+                  AGENT_PROPOSAL_STATUS.SUPERSEDED,
+                  AGENT_PROPOSAL_STATUS.EXPIRED,
+                ],
+              },
+            },
+            {
+              status: AGENT_PROPOSAL_STATUS.APPROVED,
+              outcomeStatus: {
+                in: [
+                  AGENT_PROPOSAL_OUTCOME.SUCCEEDED,
+                  AGENT_PROPOSAL_OUTCOME.FAILED,
+                  AGENT_PROPOSAL_OUTCOME.UNCERTAIN,
+                  AGENT_PROPOSAL_OUTCOME.CANCELLED,
+                ],
+              },
+            },
+          ],
+        },
+        ...(hasCursor ? [cursorAwareWhere] : []),
+      ],
+    },
+    orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+    take: 100,
+  });
+  const nowMs = Date.now();
+  const expiredApprovedRows = await db.agentOperationProposal.findMany({
+    where: {
+      userId: input.userId,
+      conversationId: input.conversationId,
+      status: AGENT_PROPOSAL_STATUS.APPROVED,
+      outcomeStatus: null,
+      dispatchedAt: null,
+      expiresAt: { lte: new Date(nowMs) },
+      ...expiredCursorAwareWhere,
+    },
+    orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
+    take: 100,
+  });
+  const rowsById = new Map<string, (typeof ordinaryRows)[number]>();
+  for (const row of [...ordinaryRows, ...expiredApprovedRows]) rowsById.set(row.id, row);
+  const rows = [...rowsById.values()];
+  const terminalAtOfRow = (row: (typeof rows)[number]): Date =>
+    row.status === AGENT_PROPOSAL_STATUS.APPROVED &&
+    row.outcomeStatus === null &&
+    row.dispatchedAt === null &&
+    row.expiresAt.getTime() <= nowMs
+      ? row.expiresAt
+      : row.updatedAt;
+  const undelivered = rows
+    .map((row) => ({ row, terminalAt: terminalAtOfRow(row) }))
+    .filter(({ row, terminalAt }) => {
+      const delivered = state?.delivered[row.id];
+      if (delivered && delivered.revision !== row.revision) return true;
+      if (delivered) {
+        // A known identity is governed only by its exact per-path delivery
+        // set. The cursor is an eviction watermark for identities that have
+        // fallen out of the bounded set; it must not suppress a new revision
+        // or the first delivery of the same revision on the other path.
+        return !delivered.paths.includes(input.path);
+      }
+      if (cursor) {
+        const comparison = compareOperationProposalReceiptCursors(
+          { updatedAt: terminalAt.toISOString(), proposalId: row.id },
+          cursor,
+        );
+        if (comparison <= 0) return false;
+      }
+      return true;
+    })
+    .sort((left, right) => {
+      const byTime = left.terminalAt.getTime() - right.terminalAt.getTime();
+      return byTime !== 0 ? byTime : left.row.id.localeCompare(right.row.id);
+    });
+  const selected: OperationProposalReceipt[] = [];
+  for (const { row, terminalAt } of undelivered.slice(0, limit)) {
+    selected.push(receiptFromDTO(await toProposalDTO(db, row), terminalAt.toISOString()));
+  }
+  return selected;
 }
 
 export async function getOperationProposal(
@@ -1293,6 +1752,41 @@ export async function getOperationProposal(
     },
   });
   return row ? toProposalDTO(db, row) : null;
+}
+
+/** Batch hydrate the durable proposals visible in one transcript. Identity is
+ * always the row id; approval ids are only lookup aliases, and duplicate rows
+ * are returned once even when both aliases were requested. */
+export async function getOperationProposals(
+  db: PrismaClient,
+  input: {
+    userId: string;
+    proposalIds?: readonly string[];
+    approvalIds?: readonly string[];
+  },
+): Promise<AgentOperationProposalDTO[]> {
+  const proposalIds = [...new Set((input.proposalIds ?? []).filter((id) => typeof id === "string" && id.trim()))].slice(0, 50);
+  const approvalIds = [...new Set((input.approvalIds ?? []).filter((id) => typeof id === "string" && id.trim()))].slice(0, 50);
+  if (proposalIds.length === 0 && approvalIds.length === 0) return [];
+  await expireStaleProposals(db, input.userId);
+  const rows = await db.agentOperationProposal.findMany({
+    where: {
+      userId: input.userId,
+      OR: [
+        ...(proposalIds.length > 0 ? [{ id: { in: proposalIds } }] : []),
+        ...(approvalIds.length > 0 ? [{ approvalId: { in: approvalIds } }] : []),
+      ],
+    },
+    take: 100,
+  });
+  const seen = new Set<string>();
+  const dtos: AgentOperationProposalDTO[] = [];
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    dtos.push(await toProposalDTO(db, row));
+  }
+  return dtos;
 }
 
 /** Pending-decision + needs-attention entries for the chat surface. */

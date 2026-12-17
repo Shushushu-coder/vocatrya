@@ -1,10 +1,10 @@
 /**
  * AWR-S1.5: same-window signal that agent question writes changed persisted
- * question rows. This is the streaming-write coverage half of the page
- * linkage contract; the cross-context notification backbone (durable proposal
- * executions, writes driven from other surfaces) is S2's entity-change
- * mechanism and is deliberately not reinvented here. The consumer contract is
- * shaped so the S2 producer can feed the same event detail when it lands.
+ * question rows. Streaming writes publish from their terminal tool parts;
+ * durable proposal executions are republished into this same detail shape by
+ * the shared operation-proposal state layer, deduped by durable identity and
+ * revision. This module deliberately stays a narrow notification channel and
+ * never triggers or replays the write itself.
  */
 
 export const QUESTIONS_CHANGED_EVENT = "vocatrya:questions-changed";

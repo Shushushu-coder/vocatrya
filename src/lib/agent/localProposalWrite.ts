@@ -92,43 +92,13 @@ import {
 } from "./writeDiffPreview.server";
 import { stripFieldEvidence } from "./beforeWriteVerify";
 import type { AgentConversationContextV1 } from "./conversationContext";
+import {
+  isLocalProposalWriteTool,
+  type LocalProposalWriteToolName,
+} from "./operationProposalContract";
 
-/**
- * Local business write tools that can cross the durable AgentOperationProposal
- * boundary (e.g. from the Codex native MCP bridge when user approval is needed).
- *
- * Unlike Notion/Feishu detached writes, these mutate Vocatrya's own SQLite
- * tables, so they carry no external workspace/app binding — instead their
- * materialJson pins the runtime mode/context active at proposal time.
- */
-export const LOCAL_PROPOSAL_WRITE_TOOLS = [
-  "add_job",
-  "questions_write",
-  "update_job",
-  "update_application_status",
-  "today_plan",
-  "match_job",
-  "interview_write",
-  "task_write",
-  "job_note_write",
-  "reminder_write",
-  "save_contact",
-  "update_application_profile",
-  "resume_variant_write",
-  "automation_write",
-  "deck_write",
-] as const;
-
-export type LocalProposalWriteToolName =
-  (typeof LOCAL_PROPOSAL_WRITE_TOOLS)[number];
-
-const LOCAL_PROPOSAL_WRITE_SET = new Set<string>(LOCAL_PROPOSAL_WRITE_TOOLS);
-
-export function isLocalProposalWriteTool(
-  name: string,
-): name is LocalProposalWriteToolName {
-  return LOCAL_PROPOSAL_WRITE_SET.has(name);
-}
+export { isLocalProposalWriteTool, type LocalProposalWriteToolName };
+export { LOCAL_PROPOSAL_WRITE_TOOLS } from "./operationProposalContract";
 
 export function localProposalInputHash(input: Record<string, unknown>): string {
   return hashCanonical(input);

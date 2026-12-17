@@ -2791,12 +2791,14 @@
     "toolTraceDone": "已完成",
     "toolTraceDoneCount": "共 {count} 项",
     "toolTraceFailed": "有失败",
+    "toolTraceAttention": "需要关注",
     "toolTraceStopped": "已停止",
     "toolTraceDenied": "已拒绝",
     "toolState": {
       "running": "进行中",
       "completed": "已完成",
       "failed": "失败",
+      "attention": "需要关注",
       "stopped": "已停止",
       "approval": "待确认",
       "denied": "已拒绝"

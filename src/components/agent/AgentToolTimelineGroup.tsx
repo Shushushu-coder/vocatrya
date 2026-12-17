@@ -15,7 +15,10 @@ import { cn } from "@/lib/utils";
 export type AgentToolTimelineItem = {
   key: string;
   label: string;
-  state: "running" | "completed" | "failed" | "approval" | "denied" | "stopped";
+  state: "running" | "completed" | "failed" | "attention" | "approval" | "denied" | "stopped";
+  /** Exact durable-proposal derived label. When present it replaces the broad
+   * trace-state label so the row cannot disagree with the detail card. */
+  statusLabel?: string | null;
   inputSummary?: string | null;
   resultSummary?: string | null;
   durationMs?: number | null;
@@ -29,6 +32,8 @@ function statusIcon(state: AgentToolTimelineItem["state"]) {
       return <CheckCircle2Icon className="size-3.5" aria-hidden />;
     case "failed":
       return <CircleAlertIcon className="size-3.5" aria-hidden />;
+    case "attention":
+      return <ShieldAlert className="size-3.5" aria-hidden />;
     case "approval":
       return <ShieldAlert className="size-3.5" aria-hidden />;
     case "denied":
@@ -65,6 +70,7 @@ export function AgentToolTimelineGroup({
   if (items.length === 0) return null;
 
   const failed = items.some((item) => item.state === "failed");
+  const attention = items.some((item) => item.state === "attention");
   const stopped = items.some((item) => item.state === "stopped");
   const denied = items.some((item) => item.state === "denied");
   const completedCount = items.filter((item) => item.state === "completed").length;
@@ -79,7 +85,7 @@ export function AgentToolTimelineGroup({
   return (
     <section
       data-testid="agent-tool-trace"
-      data-state={active ? "active" : failed ? "failed" : stopped ? "stopped" : denied ? "denied" : "completed"}
+      data-state={active ? "active" : failed ? "failed" : attention ? "attention" : stopped ? "stopped" : denied ? "denied" : "completed"}
       className="overflow-hidden rounded-md border bg-muted/15 text-xs"
     >
       <button
@@ -94,16 +100,28 @@ export function AgentToolTimelineGroup({
         </span>
         <span className="shrink-0">
           {active
-            ? t("agent.toolTraceRunning")
+            ? items.length === 1 && items[0].statusLabel
+              ? items[0].statusLabel
+              : t("agent.toolTraceRunning")
             : failed
-              ? t("agent.toolTraceFailed")
-              : stopped
-                ? t("agent.toolTraceStopped")
-                : denied
-                  ? t("agent.toolTraceDenied")
-                  : items.length === 1
-                  ? t("agent.toolTraceDone")
-                  : t("agent.toolTraceDoneCount", { count: items.length })}
+              ? items.length === 1 && items[0].statusLabel
+                ? items[0].statusLabel
+                : t("agent.toolTraceFailed")
+              : attention
+                ? items.length === 1 && items[0].statusLabel
+                  ? items[0].statusLabel
+                  : t("agent.toolTraceAttention")
+                : stopped
+                  ? items.length === 1 && items[0].statusLabel
+                    ? items[0].statusLabel
+                    : t("agent.toolTraceStopped")
+                  : denied
+                    ? items.length === 1 && items[0].statusLabel
+                      ? items[0].statusLabel
+                      : t("agent.toolTraceDenied")
+                    : items.length === 1
+                      ? items[0].statusLabel ?? t("agent.toolTraceDone")
+                      : t("agent.toolTraceDoneCount", { count: items.length })}
         </span>
         <ChevronDownIcon
           className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-180")}
@@ -122,7 +140,7 @@ export function AgentToolTimelineGroup({
                     {statusIcon(item.state)}
                     <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
                     <span className="shrink-0 text-muted-foreground">
-                      {t(`agent.toolState.${item.state}`)}
+                      {item.statusLabel ?? t(`agent.toolState.${item.state}`)}
                       {duration ? ` · ${duration}` : ""}
                     </span>
                   </div>

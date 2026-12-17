@@ -2,6 +2,7 @@ import {
   AGENT_CHAT_PROMPT_SECTIONS,
   AGENT_CHAT_SYSTEM_PROMPT,
   AGENT_TOOL_DESCRIPTIONS,
+  buildAgentChatSystemPrompt,
   buildPasteContextMessage,
 } from "@/lib/agent/prompt";
 import { AgentAddJobSchema } from "@/models/agent.schema";
@@ -239,5 +240,18 @@ describe("agent chat system prompt", () => {
   it("strips the review clause from the get_resume description", () => {
     expect(AGENT_TOOL_DESCRIPTIONS.get_resume).not.toMatch(/review/i);
     expect(AGENT_TOOL_DESCRIPTIONS.review_resume).toMatch(/review/i);
+  });
+
+  it("instructs proactive receipt verification without permission to replay writes", () => {
+    for (const voca of [false, true] as const) {
+      const prompt = buildAgentChatSystemPrompt("en", { voca });
+      expect(prompt).toContain("<operation-proposal-receipt>");
+      expect(prompt).toContain("proposalId and revision");
+      expect(prompt).toContain("never permission to replay a write");
+      expect(prompt).toContain("list_questions with questionIds set to the exact receipt entityId/entityIds values and includeAnswers: true");
+      expect(prompt).toContain("Distinguish the operation-time receipt from the current database state");
+      expect(prompt).toContain("prepare a fresh proposal or preview");
+      expect(prompt).toContain("never execute or repeat it without a new explicit approval decision");
+    }
   });
 });

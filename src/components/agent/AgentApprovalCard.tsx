@@ -25,6 +25,10 @@ import {
 } from "@/lib/extensions/feishu/constants";
 import { feishuCopy, type FeishuCopyKey } from "@/lib/extensions/feishu/copy";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
+import {
+  operationProposalDerivedLabelKey,
+  useOperationProposal,
+} from "@/components/agent/operationProposalState";
 import { AgentWriteFieldDiffList } from "@/components/agent/AgentWriteFieldDiffs";
 import { readAgentWriteFieldDiffs, type AgentWriteFieldDiff } from "@/lib/agent/writeDiffs";
 
@@ -787,6 +791,17 @@ export function AgentApprovalCard({
     if (part.state === "approval-requested") cardRef.current?.focus();
   }, [part.state]);
 
+  const approvalId = part.approval?.id;
+  const approved = part.approval?.approved;
+  const toolName = getToolName(part);
+  const detachedWrite = isNotionAgentToolName(toolName) || isFeishuAgentToolName(toolName);
+  // Even when this static transcript part never changes after an inner durable
+  // decision, subscribe to the shared proposal row. The hook is unconditional
+  // because this card can enter/leave ownership as streaming states change.
+  const durableSnapshot = useOperationProposal({
+    approvalId: detachedWrite ? approvalId : undefined,
+  });
+
   // AWU-APPROVAL (D5): the card owns the whole approval lifecycle —
   // requested, responded, executed, denied and failed — so an approval-gated
   // tool reads as one card that settles, not a request that vanishes. Output
@@ -801,16 +816,18 @@ export function AgentApprovalCard({
         part.state === "output-error"));
   if (!owns) return null;
 
-  const approvalId = part.approval?.id;
-  const approved = part.approval?.approved;
-  const toolName = getToolName(part);
+  const durableProposal = detachedWrite ? durableSnapshot.proposal : null;
   const input = (part.input ?? {}) as Record<string, unknown>;
+  const durableTerminal = durableProposal
+    ? ["succeeded", "failed", "uncertain", "cancelled", "rejected", "withdrawn", "expired", "superseded", "unverified"].includes(durableProposal.derived)
+    : false;
   const settled =
     part.state === "output-available" ||
     part.state === "output-denied" ||
-    part.state === "output-error";
+    part.state === "output-error" ||
+    durableTerminal;
 
-  const statusLabel = (() => {
+  const transcriptStatusLabel = (() => {
     switch (part.state) {
       case "approval-requested":
         return t("agent.needsApproval");
@@ -828,10 +845,14 @@ export function AgentApprovalCard({
         return "";
     }
   })();
-  const statusDestructive =
-    part.state === "output-denied" ||
-    part.state === "output-error" ||
-    (part.state === "approval-responded" && approved === false);
+  const statusLabel = durableProposal
+    ? t(`agentProposal.${operationProposalDerivedLabelKey(durableProposal.toolName, durableProposal.derived)}`)
+    : transcriptStatusLabel;
+  const statusDestructive = durableProposal
+    ? ["failed", "rejected", "expired", "uncertain", "unverified"].includes(durableProposal.derived)
+    : part.state === "output-denied" ||
+      part.state === "output-error" ||
+      (part.state === "approval-responded" && approved === false);
 
   const body = (
     <>
@@ -859,6 +880,9 @@ export function AgentApprovalCard({
       ? ((part as { errorText?: string }).errorText as string)
       : undefined;
   const inputJson = JSON.stringify(input, null, 2);
+  const decisionControlsSuppressed = Boolean(
+    durableProposal && durableProposal.derived !== "pending",
+  );
   const canEditInput =
     part.state === "approval-requested" &&
     !isNotionAgentToolName(toolName) &&
@@ -934,7 +958,8 @@ export function AgentApprovalCard({
         <p className="text-xs text-destructive">{errorText}</p>
       ) : null}
 
-      {part.state === "approval-responded" && approved !== false && (
+      {part.state === "approval-responded" && approved !== false &&
+        (!durableProposal || ["queued", "running", "cancelling"].includes(durableProposal.derived)) && (
         <p className="text-xs text-muted-foreground">{t("agent.waiting")}</p>
       )}
 
@@ -944,7 +969,7 @@ export function AgentApprovalCard({
       {(isNotionAgentToolName(toolName) || isFeishuAgentToolName(toolName)) &&
         approvalId && <AgentProposalStatus approvalId={approvalId} />}
 
-      <ConfirmationRequest>
+      {!decisionControlsSuppressed && <ConfirmationRequest>
         {canEditInput ? (
           <div className="space-y-2">
             <ConfirmationAction
@@ -1003,9 +1028,9 @@ export function AgentApprovalCard({
             </div>
           </div>
         )}
-      </ConfirmationRequest>
+      </ConfirmationRequest>}
 
-      {!declining && (
+      {!declining && !decisionControlsSuppressed && (
         <ConfirmationActions>
           <ConfirmationAction
             onClick={confirmApproval}

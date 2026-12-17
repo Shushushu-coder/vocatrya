@@ -5,6 +5,10 @@ import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { AgentProposalInputBody } from "@/components/agent/AgentApprovalCard";
 import { AgentProposalStatus } from "@/components/agent/AgentProposalStatus";
+import {
+  operationProposalDerivedLabelKey,
+  useOperationProposal,
+} from "@/components/agent/operationProposalState";
 import { TodayPlanWriteResult } from "@/components/agent/AgentResultCard/TodayPlanResult";
 import {
   safeActionInputSummary,
@@ -49,6 +53,11 @@ export function AgentNativeToolCard({
   data: AgentNativeToolPartData;
 }) {
   const { t } = useI18n();
+  const proposalSnapshot = useOperationProposal({
+    proposalId: data.proposalId,
+    approvalId: data.approvalId,
+  });
+  const liveProposal = proposalSnapshot.proposal;
   const labelKey = NATIVE_TOOL_LABEL_KEYS[data.tool];
   const label = labelKey ? t(labelKey) : data.tool;
   const argumentsSummary = safeActionInputSummary(data.argumentsSummary);
@@ -59,27 +68,45 @@ export function AgentNativeToolCard({
   // so approve/reject/withdraw/poll/terminal receipt stay consistent with the
   // hosted AI approval flow across refreshes and restarts.
   if (data.status === "approval_required" || data.status === "queued") {
-    const isQueued = data.status === "queued";
+    // The outer badge is the same durable derived state rendered by the inner
+    // detail card. The frozen transcript status is only the pre-hydration
+    // fallback, so approval -> queued/running/terminal can never split here.
+    const derived = liveProposal?.derived ?? null;
+    const outerStatus = derived ?? data.status;
+    const pendingLike = derived === "pending" || (!derived && data.status === "approval_required");
+    const queuedLike = derived ? derived === "queued" : data.status === "queued";
+    const activeLike = derived === "running" || derived === "cancelling";
+    const failureLike = derived
+      ? ["failed", "rejected", "expired", "uncertain", "unverified"].includes(derived)
+      : false;
+    const outerLabel = derived
+      ? t(`agentProposal.${operationProposalDerivedLabelKey(data.tool, derived)}`)
+      : t(
+          queuedLike
+            ? "nativeSession.tool.queued"
+            : "nativeSession.tool.approvalRequired",
+        );
     return (
       <div
         data-testid="agent-native-tool-card"
-        data-status={data.status}
+        data-status={outerStatus}
         data-tool={data.tool}
         data-proposal-id={data.proposalId ?? ""}
+        data-proposal-derived={derived ?? ""}
         className="rounded-sm border bg-muted/20 p-3 text-xs text-muted-foreground"
       >
         <div className="flex items-center gap-2 font-medium text-foreground">
-          {isQueued ? (
+          {activeLike ? (
+            <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+          ) : queuedLike ? (
             <ClockIcon className="size-3.5 shrink-0" aria-hidden />
-          ) : (
+          ) : pendingLike ? (
             <ShieldAlert className="size-3.5 shrink-0" aria-hidden />
+          ) : (
+            <Wrench className="size-3.5 shrink-0" aria-hidden />
           )}
-          <Badge variant="secondary">
-            {t(
-              isQueued
-                ? "nativeSession.tool.queued"
-                : "nativeSession.tool.approvalRequired",
-            )}
+          <Badge variant={failureLike ? "destructive" : "secondary"}>
+            {outerLabel}
           </Badge>
           <span className="text-sm font-semibold">{label}</span>
         </div>

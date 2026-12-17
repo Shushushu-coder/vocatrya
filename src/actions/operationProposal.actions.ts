@@ -4,6 +4,7 @@ import prisma from "@/lib/db";
 import {
   decideOperationProposal,
   getOperationProposal,
+  getOperationProposals,
   listAttentionProposals,
   OperationProposalError,
   reproposeOperation,
@@ -45,6 +46,24 @@ export async function getOperationProposalAction(input: {
     return { success: true, data: dto };
   } catch (error) {
     return fail(error, "Failed to load the operation proposal.");
+  }
+}
+
+/** Bounded batch read used by the shared transcript proposal-state layer. */
+export async function getOperationProposalsAction(input: {
+  proposalIds?: string[];
+  approvalIds?: string[];
+}): Promise<Result<unknown[]>> {
+  try {
+    const user = await requireUser();
+    const rows = await getOperationProposals(prisma, {
+      userId: user.id,
+      proposalIds: Array.isArray(input.proposalIds) ? input.proposalIds.slice(0, 50) : [],
+      approvalIds: Array.isArray(input.approvalIds) ? input.approvalIds.slice(0, 50) : [],
+    });
+    return { success: true, data: rows };
+  } catch (error) {
+    return fail(error, "Failed to load operation proposals.");
   }
 }
 

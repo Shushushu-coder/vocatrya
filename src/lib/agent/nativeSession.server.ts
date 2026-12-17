@@ -12,7 +12,11 @@ import {
 } from "@/lib/ai/streaming-execution";
 import type { ConversationRequest } from "./conversationRequest";
 import { parseConversationContext } from "./conversationContext";
-import { prepareWorkspaceTruthDelta } from "./nativeContextBuilder";
+import {
+  markOperationProposalReceiptsDelivered,
+  prepareNativeTurnTailDelivery,
+} from "./nativeContextBuilder";
+import type { OperationProposalReceipt } from "./operationProposal";
 import type {
   AgentNativeSearchActionType,
   AgentNativeSearchSource,
@@ -632,6 +636,7 @@ export async function* executeNativeTurn(input: {
   stepId?: string | null;
   forceTodayPlanSuggestOnly?: boolean;
   lastSyncedMessageId?: string | null;
+  tailCanBeInjected?: boolean;
 }): AsyncGenerator<NativeTextEvent> {
   const { request, connectionId, model, prompt: basePrompt, instructions, signal } = input;
   const roleKey = input.roleKey ?? (input.unified && input.agentRole ? input.agentRole : LEGACY_NATIVE_ROLE_KEY);
@@ -643,16 +648,16 @@ export async function* executeNativeTurn(input: {
     select: { context: true },
   }).catch(() => null);
   const conversationContext = parseConversationContext(conversation?.context);
-  if (conversationContext.observedEntityState) {
-    const truthDelta = await prepareWorkspaceTruthDelta({
-      userId: request.userId,
-      conversationId: request.conversationId,
-      conversationContext,
-      path: "codex",
-      db: prisma,
-    }).catch(() => null);
-    if (truthDelta?.block) prompt = `${basePrompt}\n\n${truthDelta.block}`;
-  }
+  const tailDelivery = input.tailCanBeInjected === false
+    ? null
+    : await prepareNativeTurnTailDelivery({
+        userId: request.userId,
+        conversationId: request.conversationId,
+        conversationContext,
+        path: "codex",
+        db: prisma,
+      }).catch(() => null);
+  if (tailDelivery?.block) prompt = `${basePrompt}\n\n${tailDelivery.block}`;
   const base = process.env.VOCATRYA_DESKTOP_EXEC_URL;
   const token = process.env.VOCATRYA_DESKTOP_INTERNAL_TOKEN;
   if (!base || !token) throw unavailable();
@@ -771,6 +776,18 @@ export async function* executeNativeTurn(input: {
         } else if (event.type === "text-delta" && sawSession && typeof event.delta === "string") yield event;
         else if (event.type === "completed" && sawSession && currentThreadId && typeof event.text === "string") {
           yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, currentThreadId, null);
+          // AWR-S3: the native persistent turn advanced to completion with
+          // this exact tail in its submitted prompt. Mark only here; stream
+          // loss, aborts and pre-completion errors leave receipts resendable.
+          if (tailDelivery?.proposalReceipts.length) {
+            await markOperationProposalReceiptsDelivered({
+              userId: request.userId,
+              conversationId: request.conversationId,
+              path: "codex",
+              receipts: tailDelivery.proposalReceipts,
+              db: prisma,
+            }).catch(() => false);
+          }
           yield event;
           return;
         }
@@ -837,6 +854,9 @@ export async function* executeAccountBusinessTurn(input: {
   unified?: boolean;
   stepId?: string | null;
   forceTodayPlanSuggestOnly?: boolean;
+  /** Receipts already embedded in `prompt`; marked only after a completed
+   * single-turn response, never when the request errors or is aborted. */
+  proposalReceipts?: readonly OperationProposalReceipt[];
   deps?: StreamExecutionDeps;
 }): AsyncGenerator<AccountBusinessTurnEvent> {
   const { request, connectionId, model, prompt, signal } = input;
@@ -883,6 +903,7 @@ export async function* executeAccountBusinessTurn(input: {
     );
   }
 
+  let proposalReceiptsMarked = false;
   try {
     const events = executeAIConnectionTextStream({
       userId: request.userId,
@@ -906,6 +927,19 @@ export async function* executeAccountBusinessTurn(input: {
       }
       if (event.type === "completed") {
         yield* remainingTodayPlanReceipts(businessTicket.todayPlanReceipts, request.conversationId, sessionId, turnKey);
+        // AWR-S3: this single-turn CLI request has both carried the receipt
+        // tail and advanced to its terminal completion event. Errors/aborts
+        // before this point deliberately leave the batch unmarked.
+        if (!proposalReceiptsMarked && input.proposalReceipts?.length) {
+          proposalReceiptsMarked = true;
+          await markOperationProposalReceiptsDelivered({
+            userId: request.userId,
+            conversationId: request.conversationId,
+            path: "codex",
+            receipts: input.proposalReceipts,
+            db: prisma,
+          }).catch(() => false);
+        }
         yield { type: "completed", text: event.text ?? "" };
         continue;
       }

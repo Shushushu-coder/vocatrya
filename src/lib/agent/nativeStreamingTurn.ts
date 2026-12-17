@@ -43,7 +43,8 @@ import {
   applyAnthropicCacheBreakpoints,
   buildNativeModelMessages,
   buildNativeSystemPrompt,
-  prepareWorkspaceTruthDelta,
+  markOperationProposalReceiptsDelivered,
+  prepareNativeTurnTailDelivery,
   isAnthropicRoutedModel,
   sortToolsDeterministically,
 } from "./nativeContextBuilder";
@@ -310,16 +311,21 @@ export async function runNativeStreamingTurn(
     : input.executionPlan?.unlockedToolGroups ?? input.conversationContext?.unlockedToolGroups;
   const toolGroupUnlocks = createToolGroupUnlockState(initialUnlockGroups);
 
-  const workspaceTruthDelta = conversationId && input.conversationContext
-    ? await prepareWorkspaceTruthDelta({
+  // Tail deltas/receipts are appended only to a fresh user-turn tail by
+  // buildNativeModelMessages. Approval continuations end on the assistant
+  // message, so selecting them here would mark receipts delivered without
+  // ever putting them on the model wire.
+  const tailCanBeInjected = messages.at(-1)?.role === "user";
+  const turnTail = conversationId && input.conversationContext && tailCanBeInjected
+    ? await prepareNativeTurnTailDelivery({
         userId,
         conversationId,
         conversationContext: input.conversationContext,
         path: "api",
       })
-    : {};
-  if (workspaceTruthDelta.context && input.conversationContext) {
-    input.conversationContext.observedEntityState = workspaceTruthDelta.context.observedEntityState;
+    : { proposalReceipts: [] };
+  if (turnTail.context && input.conversationContext) {
+    input.conversationContext.observedEntityState = turnTail.context.observedEntityState;
   }
 
   const rawTools: ToolSet = toolsEnabled
@@ -404,8 +410,9 @@ export async function runNativeStreamingTurn(
     systemPrompt: system,
     messages,
     pageContext: input.pageContext,
-    conversationContext: workspaceTruthDelta.context ?? input.conversationContext,
-    workspaceTruthDeltaBlock: workspaceTruthDelta.block,
+    conversationContext: turnTail.context ?? input.conversationContext,
+    workspaceTruthDeltaBlock: turnTail.workspaceTruthDeltaBlock,
+    operationProposalReceiptBlock: turnTail.operationProposalReceiptBlock,
     previousPagePointerKey,
     pastedText: input.pastedText,
     fileTexts: input.fileTexts,
@@ -816,6 +823,19 @@ export async function runNativeStreamingTurn(
       );
     }
     throw capturedError;
+  }
+
+  // AWR-S3 two-phase delivery: the assembled receipt tail has now completed
+  // one real model request without an upstream/abort error. An approval pause
+  // still proves that request was submitted and consumed, so it is delivered;
+  // errors, aborts and marker-write failure leave the batch eligible to resend.
+  if (conversationId && turnTail.proposalReceipts.length > 0) {
+    await markOperationProposalReceiptsDelivered({
+      userId,
+      conversationId,
+      path: "api",
+      receipts: turnTail.proposalReceipts,
+    }).catch(() => false);
   }
 
   if (!paused && built.pointerKey) {
