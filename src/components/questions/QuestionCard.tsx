@@ -1,5 +1,6 @@
 "use client";
 import { useState, type ComponentProps, type CSSProperties } from "react";
+import { QuestionTagPicker, type TagEditor } from "./QuestionTagPicker";
 import { Question } from "@/models/question.model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ import { cn } from "@/lib/utils";
 
 type QuestionCardProps = {
   question: Question;
+  tagEditor?: TagEditor;
   onEdit: (question: Question) => void;
   onDelete: (questionId: string) => void;
   onMove: (question: Question) => void;
@@ -57,6 +59,7 @@ type QuestionCardProps = {
 
 export function QuestionCard({
   question,
+  tagEditor,
   onEdit,
   onDelete,
   onMove,
@@ -194,11 +197,12 @@ export function QuestionCard({
               </Collapsible>
             )}
 
-            {question.tags && question.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-3">
-                {question.tags.map((tag) => (
+            {(tagEditor || !!question.tags?.length) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {question.tags?.map((tag) => (
                   <QuestionTagBadge key={tag.id}>{tag.label}</QuestionTagBadge>
                 ))}
+                {tagEditor && <QuestionTagPicker question={question} editor={tagEditor} />}
               </div>
             )}
 

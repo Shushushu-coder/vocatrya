@@ -10,6 +10,7 @@ import {
   moveQuestionsToFolder,
   reorderQuestion,
 } from "@/actions/question.actions";
+import { removeQuestionTag, saveQuestionTags } from "@/actions/questionTag.actions";
 import type { Question } from "@/models/question.model";
 
 vi.mock("@/actions/question.actions", () => ({
@@ -27,7 +28,13 @@ vi.mock("@/actions/question.actions", () => ({
   reorderQuestion: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+vi.mock("@/actions/questionTag.actions", () => ({
+  saveQuestionTags: vi.fn(),
+  removeQuestionTag: vi.fn().mockResolvedValue({ retained: false }),
+}));
+
 vi.mock("@/actions/tag.actions", () => ({
+  getAllTags: vi.fn().mockResolvedValue([]),
   createTag: vi.fn().mockResolvedValue({ success: true }),
 }));
 
@@ -128,6 +135,55 @@ describe("QuestionsContainer folder workflows", () => {
         total: scoped.length,
       });
     });
+  });
+
+  it("confirms removal using bank-wide counts and supports the untagged filter", async () => {
+    const user = userEvent.setup();
+    const onFilterChange = vi.fn();
+    vi.mocked(getTagsWithQuestionCounts).mockResolvedValue({
+      success: true, totalQuestions: 3, untaggedCount: 1,
+      data: [{ id: "redis", label: "Redis", questionCount: 2 }],
+    });
+    renderContainer({ onFilterChange });
+    await user.click(await screen.findByTitle("Untagged"));
+    expect(onFilterChange).toHaveBeenCalledWith("__untagged__");
+    await user.click(screen.getByRole("button", { name: "Manage tags" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "Remove from question bank Redis" }));
+    expect(dialog.getByText(/2 questions tagged/)).toBeInTheDocument();
+    expect(removeQuestionTag).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("button", { name: "Remove from question bank" }));
+    expect(removeQuestionTag).toHaveBeenCalledWith({ source: "redis", label: "Redis", expectedCount: 2 });
+  });
+
+  it("saves only tag ids from the card and updates its badges", async () => {
+    const user = userEvent.setup();
+    const tag = { id: "redis", label: "Redis", value: "redis", createdBy: "user-1" };
+    vi.mocked(saveQuestionTags).mockResolvedValue({ ...rows[1], tags: [tag] } as never);
+    renderContainer({ availableTags: [tag] });
+    await user.click(await screen.findByText("System design"));
+    await user.click(await screen.findByRole("button", { name: "Edit skill tags" }));
+    await user.click(await screen.findByRole("button", { name: "Redis" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(saveQuestionTags).toHaveBeenCalledWith({ questionId: "q2", previous: [], selected: ["redis"] });
+    expect(await screen.findByText("Redis")).toBeInTheDocument();
+  });
+
+  it("keeps the existing badge if a quick edit fails", async () => {
+    const user = userEvent.setup();
+    const tag = { id: "redis", label: "Redis", value: "redis", createdBy: "user-1" };
+    rows[1].tags = [tag];
+    vi.mocked(saveQuestionTags).mockRejectedValueOnce(new Error("stale selection"));
+    renderContainer({ availableTags: [tag] });
+    await user.click(await screen.findByText("System design"));
+    await user.click(await screen.findByRole("button", { name: "Edit skill tags" }));
+    await user.click(await screen.findByRole("button", { name: "Redis" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(saveQuestionTags).toHaveBeenCalledWith({
+      questionId: "q2", previous: ["redis"], selected: [],
+    }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Edit skill tags" })).toBeEnabled());
+    expect(screen.getByText("Redis")).toBeInTheDocument();
   });
 
   it("shows the folder grid on the unfiltered home page and opens a scoped folder list", async () => {

@@ -1,5 +1,7 @@
 import { Tag } from "./job.model";
 
+export const UNTAGGED_QUESTIONS = "__untagged__";
+
 export interface Question {
   id: string;
   question: string;

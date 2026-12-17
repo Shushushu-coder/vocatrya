@@ -11,7 +11,7 @@ import { createQuestion, updateQuestion } from "@/actions/question.actions";
 import { Loader } from "lucide-react";
 import { Button } from "../ui/button";
 import { useForm } from "react-hook-form";
-import { useCallback, useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useTransition } from "react";
 import { AddQuestionFormSchema } from "@/models/addQuestionForm.schema";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Question } from "@/models/question.model";
@@ -54,8 +54,10 @@ export function QuestionForm({
 }: QuestionFormProps) {
   const { t } = useI18n();
   const [isPending, startTransition] = useTransition();
-  const [localAvailableTags, setLocalAvailableTags] =
-    useState<Tag[]>(availableTags);
+  const localAvailableTags = [
+    ...availableTags,
+    ...(editQuestion?.tags ?? []).filter(tag => !availableTags.some(item => item.id === tag.id)),
+  ];
   const form = useForm<z.infer<typeof AddQuestionFormSchema>>({
     resolver: zodResolver(AddQuestionFormSchema),
     defaultValues: {
@@ -83,18 +85,6 @@ export function QuestionForm({
         tagIds: editQuestion.tags?.map((t) => t.id) || [],
         folderId: editQuestion.folderId ?? null,
       });
-      // Merge the question's own tags into the local pool so they're
-      // selectable/visible even if they aren't in the availableTags prop yet
-      // (e.g. just created in the Add dialog earlier in this page session).
-      if (editQuestion.tags && editQuestion.tags.length > 0) {
-        setLocalAvailableTags((prev) => {
-          const existing = new Set(prev.map((t) => t.id));
-          const incoming = editQuestion.tags!.filter(
-            (t) => !existing.has(t.id),
-          );
-          return incoming.length > 0 ? [...prev, ...incoming] : prev;
-        });
-      }
     } else {
       reset(blankValues());
     }

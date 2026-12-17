@@ -13,7 +13,7 @@ export function QuestionTagBadge({
   children,
 }: QuestionTagBadgeProps) {
   return (
-    <Badge variant={variant} className={cn("text-xs", className)}>
+    <Badge variant={variant} className={cn("rounded-md bg-muted/60 px-2 text-xs font-normal text-muted-foreground", className)}>
       {children}
     </Badge>
   );

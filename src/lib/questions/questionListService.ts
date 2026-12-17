@@ -1,3 +1,4 @@
+import { UNTAGGED_QUESTIONS } from "@/models/question.model";
 import prisma from "@/lib/db";
 import type { Prisma } from "@prisma/client";
 import { orderQuestionRowsForDisplay } from "./questionOrder";
@@ -14,7 +15,7 @@ function applyQuestionFilters(
   search?: string,
 ) {
   if (filter) {
-    whereClause.tags = { some: { id: filter } };
+    whereClause.tags = filter === UNTAGGED_QUESTIONS ? { none: {} } : { some: { id: filter } };
   }
   if (search) {
     whereClause.OR = [
@@ -121,5 +122,8 @@ export async function listTagsWithQuestionCountsForUser(
     where: questionFilter,
   });
 
-  return { data, totalQuestions };
+  const untaggedCount = await prisma.question.count({
+    where: { ...questionFilter, tags: { none: {} } },
+  });
+  return { data, totalQuestions, untaggedCount };
 }

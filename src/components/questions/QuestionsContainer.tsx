@@ -25,7 +25,9 @@ import {
   reorderQuestion,
 } from "@/actions/question.actions";
 import { toastActionResult, toastError, toastSuccess } from "@/lib/toast";
-import { Question } from "@/models/question.model";
+import { QuestionTagManager } from "./QuestionTagManager";
+import { getAllTags } from "@/actions/tag.actions";
+import { Question, UNTAGGED_QUESTIONS } from "@/models/question.model";
 import { Tag } from "@/models/job.model";
 import { RecordsCount } from "../RecordsCount";
 import { APP_CONSTANTS } from "@/lib/constants";
@@ -114,6 +116,8 @@ function QuestionsContainer({
   const [tagCounts, setTagCounts] = useState<TagQuestionCount[]>(
     initialTagCounts ?? [],
   );
+  const [tagPool, setTagPool] = useState(availableTags);
+  const [untaggedCount, setUntaggedCount] = useState(0);
   const [tagTotal, setTagTotal] = useState(initialTotal ?? 0);
   const [folderOverview, setFolderOverview] = useState<QuestionFolderOverview>(EMPTY_OVERVIEW);
   const [scope, setScope] = useState<QuestionScope>({ kind: "home" });
@@ -256,6 +260,7 @@ function QuestionsContainer({
     const result = await getTagsWithQuestionCounts({ search, folderId });
     if (result?.success && request === countsRequest.current) {
       setTagCounts(result.data);
+      setUntaggedCount(result.untaggedCount ?? 0);
       setTagTotal(result.totalQuestions);
     }
   }, []);
@@ -693,6 +698,27 @@ function QuestionsContainer({
   }, [focusIndex]);
 
   const currentFolderSelectValue = baseScopeFolderId ?? null;
+  async function refreshPool() {
+    const tags = await getAllTags();
+    if (Array.isArray(tags)) setTagPool(tags);
+    else toastError(t("questions.failedToLoad"));
+  }
+
+  async function onTagsSaved(fresh?: Question) {
+    const current = listParamsRef.current;
+    const matches = current.filterKey === UNTAGGED_QUESTIONS
+      ? !fresh?.tags.length
+      : !current.filterKey || fresh?.tags.some(tag => tag.id === current.filterKey);
+    if (!fresh || !matches) {
+      setSelectedIds(new Set());
+      await Promise.all([refreshPool(), reloadQuestions()]);
+      return;
+    }
+    patchQuestionRows(fresh);
+    await Promise.all([refreshPool(), refreshTagCounts(current.searchQuery || undefined, current.effectiveScopeFolderId)]);
+    onQuestionsChanged?.();
+  }
+
   const currentNavScope: QuestionScope = searchAll || scope.kind === "home" ? { kind: "all" } : scope;
   const selectedCount = selectedIds.size;
   const showFolderBadge = effectiveScopeFolderId === undefined;
@@ -747,13 +773,30 @@ function QuestionsContainer({
         </ResponsiveCardHeader>
         <CardContent>
           <TagFilterStrip
-            className="mb-3"
+            subtle
+            className="mb-4 border-b pb-3"
+            action={<QuestionTagManager
+              onFilter={id => { selectScope({ kind: "all" }); setSearchTerm(""); onFilterChange?.(id); }}
+              onChanged={async (source, target) => {
+                setSelectedIds(new Set());
+                if (source && filterKey === source && onFilterChange) {
+                  onFilterChange(target);
+                  await refreshPool();
+                  onQuestionsChanged?.();
+                } else {
+                  await Promise.all([refreshPool(), reloadQuestions()]);
+                }
+              }}
+            />}
             title={t("questions.skillTags")}
-            items={tagCounts.map((tag) => ({
-              id: tag.id,
-              label: tag.label,
-              count: tag.questionCount,
-            }))}
+            items={[
+              { id: UNTAGGED_QUESTIONS, label: t("questions.untagged"), count: untaggedCount },
+              ...tagCounts.map((tag) => ({
+                id: tag.id,
+                label: tag.label,
+                count: tag.questionCount,
+              })),
+            ]}
             totalCount={tagTotal}
             selectedId={filterKey}
             onSelect={(id) => onFilterChange?.(id)}
@@ -843,6 +886,7 @@ function QuestionsContainer({
               {(!loading || questions.length > 0) && (
                 <div ref={listRegionRef} tabIndex={-1} className="outline-none" data-testid="question-list-container">
                   <QuestionList
+                    tagEditor={{ tags: tagPool, onSaved: onTagsSaved }}
                     questions={questions}
                     onEdit={onEditQuestion}
                     onDelete={onDeleteQuestion}
@@ -878,12 +922,12 @@ function QuestionsContainer({
         <CardFooter></CardFooter>
       </Card>
       <QuestionForm
-        availableTags={availableTags}
+        availableTags={tagPool}
         folders={folderOverview.folders}
         currentFolderId={currentFolderSelectValue}
         editQuestion={editQuestion}
         resetEditQuestion={() => setEditQuestion(null)}
-        onQuestionSaved={reloadQuestions}
+        onQuestionSaved={() => { void refreshPool(); void reloadQuestions(); }}
         dialogOpen={dialogOpen}
         setDialogOpen={setDialogOpen}
       />

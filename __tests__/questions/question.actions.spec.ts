@@ -781,7 +781,7 @@ describe("Question Actions", () => {
         },
       ];
       (prisma.tag.findMany as any).mockResolvedValue(mockTags);
-      (prisma.question.count as any).mockResolvedValue(8);
+      (prisma.question.count as any).mockResolvedValueOnce(8).mockResolvedValueOnce(0);
 
       const result = await getTagsWithQuestionCounts();
 
@@ -797,6 +797,7 @@ describe("Question Actions", () => {
           },
         ],
         totalQuestions: 8,
+        untaggedCount: 0,
       });
     });
 

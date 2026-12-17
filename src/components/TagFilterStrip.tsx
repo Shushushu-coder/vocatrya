@@ -12,6 +12,8 @@ export type TagFilterStripItem = {
 };
 
 type TagFilterStripProps = {
+  subtle?: boolean;
+  action?: React.ReactNode;
   title: string;
   items: TagFilterStripItem[];
   totalCount: number;
@@ -54,11 +56,13 @@ export function pinSelectedFirst(
 
 function StripChip({
   active,
+  subtle,
   label,
   count,
   onClick,
 }: {
   active: boolean;
+  subtle?: boolean;
   label: string;
   count: number;
   onClick: () => void;
@@ -77,6 +81,10 @@ function StripChip({
         className={cn(
           "h-6 cursor-pointer gap-1.5 whitespace-nowrap",
           !active && "font-normal",
+          subtle && "rounded-md font-normal",
+          subtle && (active
+            ? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
+            : "border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"),
         )}
       >
         <span
@@ -100,6 +108,8 @@ function StripChip({
 
 export function TagFilterStrip({
   title,
+  action,
+  subtle,
   items,
   totalCount,
   selectedId,
@@ -147,7 +157,8 @@ export function TagFilterStrip({
   return (
     <div className={className}>
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{title}</h3>
+        <h3 className={cn("text-sm font-semibold", action && "mr-auto")}>{title}</h3>
+        {action}
         {overflowing && (
           <button
             type="button"
@@ -180,6 +191,7 @@ export function TagFilterStrip({
           }}
         >
           <StripChip
+            subtle={subtle}
             active={!selectedId}
             label={t("common.all")}
             count={totalCount}
@@ -188,6 +200,7 @@ export function TagFilterStrip({
           {visibleItems.map((item) => (
             <StripChip
               key={item.id}
+              subtle={subtle}
               active={item.id === selectedId}
               label={item.label}
               count={item.count}

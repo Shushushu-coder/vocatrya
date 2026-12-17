@@ -1,4 +1,5 @@
 "use client";
+import type { TagEditor } from "./QuestionTagPicker";
 import { Question } from "@/models/question.model";
 import { QuestionCard } from "./QuestionCard";
 import {
@@ -10,6 +11,7 @@ import { useI18n } from "@/i18n";
 
 type QuestionListProps = {
   questions: Question[];
+  tagEditor?: TagEditor;
   onEdit: (question: Question) => void;
   onDelete: (questionId: string) => void;
   onMove: (question: Question) => void;
@@ -66,6 +68,7 @@ function MoveOnlyQuestionRow({ question, disabled, cardProps }: RowProps) {
 
 export function QuestionList({
   questions,
+  tagEditor,
   onEdit,
   onDelete,
   onMove,
@@ -89,6 +92,7 @@ export function QuestionList({
 
   const rows = questions.map((question) => {
     const cardProps = {
+      tagEditor,
       onEdit,
       onDelete,
       onMove,
