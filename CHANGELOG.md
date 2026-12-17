@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.3](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.2...v1.6.3) (2026-12-17)
+
+
+### Features
+
+* make analytics metrics inspectable
+* unify durable approval state, entity refresh events, and cross-turn receipts (AWR-S2/S3)
+
+### Other Changes
+
+* add bilingual release notes for 1.6.3
+
+
 ## [1.6.2](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.1...v1.6.2) (2026-12-17)
 
 
