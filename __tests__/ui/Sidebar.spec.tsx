@@ -122,7 +122,7 @@ describe("Sidebar", () => {
     const user = userEvent.setup();
     renderSidebar();
 
-    expect(screen.getByText(testUser.email)).toBeInTheDocument();
+    expect(screen.getByText("test")).toBeInTheDocument();
 
     // Settings is a real route entry in the footer, not a nested menu item.
     expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
@@ -131,6 +131,7 @@ describe("Sidebar", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "User menu" }));
+    expect(await screen.findByText(testUser.email)).toBeInTheDocument();
     expect(
       await screen.findByRole("menuitem", { name: "Logout" })
     ).toBeInTheDocument();
@@ -180,10 +181,10 @@ describe("Sidebar edge resize handle", () => {
   it("collapses when dragged below the threshold and re-expands from the rail", async () => {
     renderSidebar();
     const aside = screen.getByRole("complementary");
-    expect(aside).toHaveStyle({ width: "224px" });
+    expect(aside).toHaveStyle({ width: "192px" });
 
     // Dragging the edge left past the collapse threshold snaps to the rail.
-    fireEvent.mouseDown(handle(), { clientX: 224 });
+    fireEvent.mouseDown(handle(), { clientX: 192 });
     fireEvent.mouseMove(document, { clientX: 60 });
     fireEvent.mouseUp(document);
     expect(aside).toHaveStyle({ width: "56px" });
@@ -202,13 +203,13 @@ describe("Sidebar edge resize handle", () => {
 
     handle().focus();
     await user.keyboard("{ArrowLeft}");
-    expect(aside).toHaveStyle({ width: "208px" });
+    expect(aside).toHaveStyle({ width: "176px" });
 
     for (let i = 0; i < 8; i++) await user.keyboard("{ArrowLeft}");
     expect(aside).toHaveStyle({ width: "56px" });
 
     await user.keyboard("{ArrowRight}");
-    expect(aside).toHaveStyle({ width: "224px" });
+    expect(aside).toHaveStyle({ width: "192px" });
   });
 
   it("persists the width as a cookie after a keyboard resize", async () => {
@@ -219,7 +220,7 @@ describe("Sidebar edge resize handle", () => {
     await user.keyboard("{ArrowLeft}");
 
     expect(document.cookie).toContain(
-      `${APP_CONSTANTS.SIDEBAR_WIDTH_STORAGE_KEY}=208`
+      `${APP_CONSTANTS.SIDEBAR_WIDTH_STORAGE_KEY}=176`
     );
   });
 
@@ -231,6 +232,6 @@ describe("Sidebar edge resize handle", () => {
     await user.dblClick(handle());
     expect(aside).toHaveStyle({ width: "56px" });
     await user.dblClick(handle());
-    expect(aside).toHaveStyle({ width: "224px" });
+    expect(aside).toHaveStyle({ width: "192px" });
   });
 });

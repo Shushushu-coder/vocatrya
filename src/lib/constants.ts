@@ -65,7 +65,7 @@ export const APP_CONSTANTS = {
   // Sidebar geometry in px. `collapseBelow` is the drag threshold: releasing
   // (or dragging) under it snaps the sidebar to the icon rail.
   SIDEBAR_WIDTH_PX: {
-    default: 224,
+    default: 192,
     min: 168,
     max: 360,
     collapsed: 56,

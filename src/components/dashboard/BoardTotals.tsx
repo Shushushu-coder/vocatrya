@@ -183,10 +183,9 @@ export default function BoardTotals({
                   <DialogTrigger asChild>
                     <button
                       type="button"
-                      className="flex h-full w-full items-center justify-between rounded-xl pr-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
+                      className="flex h-full w-full cursor-pointer items-center rounded-xl text-left transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       {cardBody(item)}
-                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                     </button>
                   </DialogTrigger>
                   <DialogContent className="max-w-[min(36rem,94vw)] rounded-xl">

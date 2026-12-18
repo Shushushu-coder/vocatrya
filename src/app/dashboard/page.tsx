@@ -33,11 +33,15 @@ export default async function Dashboard() {
   return (
     <div className="col-span-3 mx-auto grid w-full max-w-[1400px] min-w-0 auto-rows-max gap-4">
       <JourneySection jobsAbRead={nextActionsData.jobsReadFamily === "ab"} />
-      <NextActions data={nextActionsData} />
-      <OverviewReminders
-        reminders={remindersData.reminders}
-        timeZone={remindersData.timeZone}
-      />
+      {(nextActionsData.items.length > 0 || remindersData.reminders.length > 0) && (
+        <div className="grid min-w-0 gap-4 xl:grid-cols-2 [&>*:only-child]:col-span-full">
+          <NextActions data={nextActionsData} />
+          <OverviewReminders
+            reminders={remindersData.reminders}
+            timeZone={remindersData.timeZone}
+          />
+        </div>
+      )}
       <OverviewMetrics stats={stats} />
       {/* The starter entries replace the empty feed only on a proven-empty
           account; "unknown" keeps the normal workbench (and its degraded

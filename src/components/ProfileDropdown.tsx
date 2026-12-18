@@ -29,6 +29,8 @@ export function ProfileDropdown({
   const { t } = useI18n();
   const label = user?.email ?? t("nav.userMenu");
 
+  const account = user?.email?.split("@")[0] || label;
+
   // Radix emits a useId-derived id on the trigger that can drift between the
   // SSR pass and hydration when a lazy module suspends mid-render
   // (radix-ui/primitives#3700). Render a static button until mounted — the
@@ -45,11 +47,11 @@ export function ProfileDropdown({
       </span>
       <span
         className={cn(
-          "truncate text-sm transition-opacity duration-200",
+          "min-w-0 truncate pr-3 text-sm transition-opacity duration-200",
           expanded ? "opacity-100 delay-100" : "opacity-0"
         )}
       >
-        {label}
+        {account}
       </span>
     </>
   );
@@ -70,10 +72,10 @@ export function ProfileDropdown({
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
-          {!expanded && <TooltipContent side="right">{label}</TooltipContent>}
+          <TooltipContent side="right" className="max-w-xs break-all">{label}</TooltipContent>
         </Tooltip>
         <DropdownMenuContent side="right" align="end">
-          <DropdownMenuLabel>{label}</DropdownMenuLabel>
+          <DropdownMenuLabel className="max-w-xs break-all">{label}</DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem asChild className="cursor-pointer">
             <form action={signOutAction}>

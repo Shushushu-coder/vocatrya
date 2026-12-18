@@ -109,6 +109,22 @@ describe("OverviewReminders", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("groups timed and date-only entries by account day", () => {
+    const { container } = render(
+      <OverviewReminders
+        timeZone="Asia/Shanghai"
+        reminders={[
+          { ...reminder, at: "2026-12-17T16:30:00.000Z", overdue: false },
+          { ...reminder, id: "task:2", dateOn: "2026-12-18", overdue: false },
+        ]}
+      />,
+    );
+    expect(container.querySelectorAll("time")).toHaveLength(1);
+    expect(container.querySelector("time")).toHaveAttribute("datetime", "2026-12-18");
+    expect(screen.getByText("00:30")).toBeInTheDocument();
+    expect(screen.getByText("All day")).toBeInTheDocument();
+  });
+
   it("lists due items and flags overdue ones", () => {
     render(
       <OverviewReminders reminders={[reminder]} timeZone="Asia/Shanghai" />,
