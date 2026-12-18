@@ -9,6 +9,13 @@ import {
   addJob,
 } from "@/actions/job.actions";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { toastError, toastSuccess } from "@/lib/toast";
+
+vi.mock("@/lib/toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/toast")>()),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+}));
 
 vi.mock("@/actions/job.actions", () => ({
   getJobsList: vi.fn(),
@@ -95,6 +102,7 @@ describe("JobsContainer Search Functionality", () => {
     { id: "2", label: "Interview", value: "interview" },
     { id: "3", label: "Draft", value: "draft" },
     { id: "4", label: "Rejected", value: "rejected" },
+    { id: "5", label: "Expired", value: "expired" },
   ];
 
   const mockCompanies = [
@@ -220,6 +228,38 @@ describe("JobsContainer Search Functionality", () => {
   );
 
   const renderComponent = () => render(jsx());
+
+  it("waits for the refreshed status before announcing an applied job has expired", async () => {
+    const expired = mockStatuses[4];
+    let finish!: (result: unknown) => void;
+    vi.mocked(getJobsList)
+      .mockResolvedValueOnce({ success: true, data: mockJobs, total: 2 })
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    vi.mocked(updateJobStatus).mockResolvedValueOnce({ success: true });
+    renderComponent();
+    await user.click(await screen.findByRole("button", { name: /currently Applied/i }));
+    await user.click(await screen.findByRole("menuitem", { name: "Expired" }));
+    expect(updateJobStatus).toHaveBeenCalledWith("1", expired);
+    await waitFor(() => expect(getJobsList).toHaveBeenCalledTimes(2));
+    expect(toastSuccess).not.toHaveBeenCalled();
+    await act(async () => finish({
+      success: true, data: [{ ...mockJobs[0], Status: expired }, mockJobs[1]], total: 2,
+    }));
+    expect(screen.getByRole("button", { name: /currently Expired/i })).toBeVisible();
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a mismatch when the refreshed job still says Applied", async () => {
+    vi.mocked(getJobsList).mockResolvedValue({ success: true, data: mockJobs, total: 2 });
+    vi.mocked(updateJobStatus).mockResolvedValueOnce({ success: true });
+    renderComponent();
+    await user.click(await screen.findByRole("button", { name: /currently Applied/i }));
+    await user.click(await screen.findByRole("menuitem", { name: "Expired" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(
+      expect.stringContaining("differs from your selection"),
+    ));
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
 
   it("continues row numbers when the next page is appended", async () => {
     const firstPage = Array.from({ length: 25 }, (_, i) => ({ ...mockJobs[0], id: `job-${i}` }));

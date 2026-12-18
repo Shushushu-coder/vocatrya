@@ -803,6 +803,7 @@
     "addSkill": "Add Skill",
     "createdSuccess": "Job has been created successfully",
     "updatedSuccess": "Job has been updated successfully",
+    "statusUnchanged": "The job status differs from your selection. Check the job details and try again.",
     "deletedSuccess": "Job has been deleted successfully",
     "archivedSuccess": "Job has been archived",
     "archiveConfirm": "Archive this job?",

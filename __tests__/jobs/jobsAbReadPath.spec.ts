@@ -133,6 +133,24 @@ async function createDraftOpportunity(description = "Role description") {
 }
 
 describe("PHASE 2 A+B jobs read layer", () => {
+  it("shows an applied job as expired in the list and detail while retaining submission history", async () => {
+    const { id } = await createDraftOpportunity();
+    const appliedDate = new Date("2026-12-14T08:00:00Z");
+    await syncApplicationFromUiStatus(prisma, userId, id, "applied", {
+      applied: true, appliedDate, env: FEATURE_ON,
+    });
+    await syncApplicationFromUiStatus(prisma, userId, id, "expired", {
+      applied: false, env: FEATURE_ON,
+    });
+    const listed = await listOpportunitiesAsJobs(prisma, userId, { orderBy: "custom" });
+    expect(listed.data[0]).toMatchObject({
+      id, Status: { value: "expired" }, applied: true, appliedDate,
+    });
+    expect(await getOpportunityAsJob(prisma, userId, id)).toMatchObject({
+      Status: { value: "expired" },
+    });
+  });
+
   it("Test A: Opportunity + 1 Attempt maps the DTO status from deriveUiStatus", async () => {
     const created = await createOpportunityFromJobForm(
       prisma,

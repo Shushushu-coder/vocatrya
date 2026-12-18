@@ -168,7 +168,7 @@ export function useJobsList({
   const jobsPerPage = APP_CONSTANTS.RECORDS_PER_PAGE;
 
   const loadJobs = useCallback(
-    async (page: number) => {
+    async (page: number): Promise<JobResponse[] | undefined> => {
       const isReset = page === 1;
       if (isReset) {
         generationRef.current += 1;
@@ -223,6 +223,7 @@ export function useJobsList({
       }
       setInitialLoading(false);
       setLoadingMore(false);
+      return success ? data : undefined;
     },
     [
       jobsPerPage,
@@ -238,7 +239,7 @@ export function useJobsList({
   );
 
   const reloadJobs = useCallback(async () => {
-    await loadJobs(1);
+    return loadJobs(1);
   }, [loadJobs]);
 
   const retryLoad = useCallback(async () => {

@@ -803,6 +803,7 @@
     "addSkill": "添加技能",
     "createdSuccess": "职位已创建",
     "updatedSuccess": "职位已更新",
+    "statusUnchanged": "刷新后的职位状态与所选状态不一致，请查看职位详情后重试。",
     "deletedSuccess": "职位已删除",
     "archivedSuccess": "职位已归档",
     "viewDetails": "查看详情",

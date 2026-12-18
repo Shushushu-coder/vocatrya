@@ -135,13 +135,21 @@ function JobsContainer({
 
   const onChangeJobStatus = async (jobId: string, jobStatus: JobStatus) => {
     const { success, message } = await updateJobStatus(jobId, jobStatus);
-    if (success) {
-      router.refresh();
-      toastSuccess(t("jobs.updatedSuccess"));
-    } else {
+    if (!success) {
       toastError(message);
+      await reloadJobs();
+      return;
     }
-    reloadJobs();
+    const rows = await reloadJobs();
+    if (!rows) return;
+    router.refresh();
+    // A status filter can legitimately remove the job from the refreshed page.
+    const updated = rows.find((job) => job.id === jobId);
+    if (updated && updated.Status.value !== jobStatus.value) {
+      toastError(t("jobs.statusUnchanged"));
+      return;
+    }
+    toastSuccess(t("jobs.updatedSuccess"));
   };
 
   const resetEditJob = () => {
