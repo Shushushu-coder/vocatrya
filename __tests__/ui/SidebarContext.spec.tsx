@@ -38,7 +38,7 @@ describe("SidebarContext", () => {
     act(() => first.result.current.toggle());
     expect(first.result.current.width).toBe(168);
     act(() => first.result.current.resizeByKey({
-      key: "ArrowRight", preventDefault: vi.fn(),
+      key: "ArrowRight", preventDefault: () => {},
     } as React.KeyboardEvent));
     first.unmount();
 
