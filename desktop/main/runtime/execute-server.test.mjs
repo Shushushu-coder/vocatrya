@@ -77,6 +77,26 @@ it("keeps native permissions separate and rejects caller runtime paths", async (
   expect((await post(base, "/internal/ai-connections/execute", body)).status).toBe(403);
 });
 
+it("forwards long native instructions intact and rejects overflow before execution", async () => {
+  const executeNativeSession = vi.fn(async () => ({ ok: true, text: "ok" }));
+  const base = await start({ executeNativeSession });
+  const send = (instructions) => post(base, "/internal/ai-connections/native-session-stream", {
+    ...VALID_BODY, permissionScope: "NATIVE_SESSION_V1", instructions,
+    nativeSession: { conversationId: "conv", threadId: null },
+    nativeBusinessMcp: { url: "http://127.0.0.1:3737/api/internal/native-business-mcp", bearerTokenEnvVar: "VOCATRYA_NATIVE_BUSINESS_MCP_TOKEN", token: "nbt_x", allowedTools: ["list_jobs"], unlockableTools: ["list_jobs"] },
+  });
+  for (const length of [16_238, 32_768]) {
+    const instructions = "文".repeat(length - 6) + "policy";
+    expect((await send(instructions)).status).toBe(200);
+    expect(executeNativeSession).toHaveBeenLastCalledWith(expect.objectContaining({ instructions }));
+  }
+  const overflow = await send("x".repeat(32_769));
+  expect(overflow.status).toBe(413);
+  expect(await overflow.json()).toEqual({ ok: false, code: "NATIVE_INSTRUCTIONS_TOO_LONG" });
+  expect((await send(42)).status).toBe(400);
+  expect(executeNativeSession).toHaveBeenCalledTimes(2);
+});
+
 describe("internal execution endpoint", () => {
   it("serves a valid TEXT_ONLY execution through the service", async () => {
     const executeText = vi.fn(async () => ({

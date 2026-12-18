@@ -535,6 +535,7 @@ export const AI_BUSINESS_ERROR_CODES = {
   // Step-4 1B: an attached image failed admission (format, magic bytes, or
   // budget) — fail-closed; nothing was sent to the native runtime.
   NATIVE_IMAGE_INPUT_INVALID: "NATIVE_IMAGE_INPUT_INVALID",
+  NATIVE_INSTRUCTIONS_TOO_LONG: "NATIVE_INSTRUCTIONS_TOO_LONG",
   // BYOK credential surface: the bound ApiKey row is gone or undecryptable.
   // Distinct from env-var/legacy resolution — an explicit BYOK connection
   // never falls through to another credential.

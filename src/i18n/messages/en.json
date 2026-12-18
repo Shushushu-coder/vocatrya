@@ -1,5 +1,6 @@
 {
   "nativeSession": {
+    "instructionsTooLong": "Native session instructions are too long. Your message was not sent. Shorten your personal instructions or disable unused integrations and try again.",
     "new": "New Codex native text conversation",
     "status": "Codex native session: native web search and controlled business tools (reads and approval-gated writes) are enabled; skills are not loaded.",
     "waiting": "Native context resumes only when you send a message.",

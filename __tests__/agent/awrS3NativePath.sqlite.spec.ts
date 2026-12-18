@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { seedAccount } from "../helpers/backupTestDb";
 import { executeNativeTurn } from "@/lib/agent/nativeSession.server";
+import { agentErrorCopy, categorizeAgentErrorCode } from "@/lib/agent/chatErrorUx";
 import { parseConversationContext } from "@/lib/agent/conversationContext";
 import type { ConversationRequest } from "@/lib/agent/conversationRequest";
 import db from "@/lib/db";
@@ -116,6 +117,21 @@ function mockNativeFetch(lines: Array<Record<string, unknown>>) {
 }
 
 describe("AWR-S3 native persistent-path receipt delivery", () => {
+  it("distinguishes instruction overflow from connection failures", async () => {
+    const { request } = await createConversationWithReceipt("overflow");
+    mockNativeFetch([]).mockResolvedValueOnce(Response.json(
+      { ok: false, code: "NATIVE_INSTRUCTIONS_TOO_LONG" }, { status: 413 },
+    ));
+    const turn = executeNativeTurn({
+      request, connectionId, model: "gpt-6.1-sol", prompt: "hello",
+      instructions: "x".repeat(32_769), signal: new AbortController().signal,
+      origin: "http://127.0.0.1:3000", allowedBusinessTools: ["list_jobs"],
+    });
+    await expect(turn.next()).rejects.toMatchObject({ code: "NATIVE_INSTRUCTIONS_TOO_LONG" });
+    expect(agentErrorCopy(categorizeAgentErrorCode("NATIVE_INSTRUCTIONS_TOO_LONG")))
+      .toMatchObject({ bodyKey: "nativeSession.instructionsTooLong", action: null });
+  });
+
   it("appends the receipt only to the submitted prompt tail and marks codex delivery after completion", async () => {
     const { row, proposal, request } = await createConversationWithReceipt("success");
     const fetchMock = mockNativeFetch([

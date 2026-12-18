@@ -32,6 +32,9 @@ const DEFAULT_MAX_BODY_BYTES = 512 * 1024;
 const NATIVE_STREAM_MAX_BODY_BYTES = 32 * 1024 * 1024;
 const NATIVE_IMAGE_MAX_PER_REQUEST = NATIVE_IMAGE_MAX_PER_TURN;
 const MAX_PROMPT_CHARS = 256 * 1024;
+// Includes tool catalogs, permission policy, personal preferences and memory.
+// Keep the full policy intact even when several integrations are enabled.
+const MAX_NATIVE_INSTRUCTION_CHARS = 32 * 1024;
 const MAX_SCHEMA_BYTES = 64 * 1024;
 const MAX_SCHEMA_NAME_CHARS = 128;
 
@@ -254,8 +257,11 @@ function createExecutionServer({ token, service, maxBodyBytes, diag } = {}) {
             Object.keys(item).length === 2 && item.type === "image" &&
             typeof item.url === "string" && item.url.length <= NATIVE_IMAGE_MAX_URL_CHARS));
         if (payload.permissionScope !== "NATIVE_SESSION_V1" || !valid || !mcpValid || !imagesValid || payload.structuredOutput !== undefined ||
-            typeof payload.instructions !== "string" || payload.instructions.length > 16000 || typeof service.executeNativeSession !== "function") {
+            typeof payload.instructions !== "string" || typeof service.executeNativeSession !== "function") {
           sendJson(res, 400, { ok: false, code: "INVALID_PAYLOAD" }); return;
+        }
+        if (payload.instructions.length > MAX_NATIVE_INSTRUCTION_CHARS) {
+          sendJson(res, 413, { ok: false, code: "NATIVE_INSTRUCTIONS_TOO_LONG" }); return;
         }
         const controller = new AbortController();
         res.on("close", () => { if (!res.writableEnded) controller.abort(); });

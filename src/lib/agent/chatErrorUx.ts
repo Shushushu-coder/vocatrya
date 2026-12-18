@@ -3,6 +3,7 @@ export type AgentErrorCategory =
   | "native-unavailable"
   | "native-text"
   | "native-image"
+  | "native-instructions"
   | "recovery"
   | "conversation"
   | "saved"
@@ -65,6 +66,7 @@ export function categorizeAgentErrorCode(
   if (code === "NATIVE_SESSION_UNAVAILABLE") return "native-unavailable";
   if (code === "NATIVE_TEXT_ONLY") return "native-text";
   if (code === "NATIVE_IMAGE_INPUT_INVALID") return "native-image";
+  if (code === "NATIVE_INSTRUCTIONS_TOO_LONG") return "native-instructions";
   if (code === "MANAGED_AUTH_REQUIRED") return "managed-auth";
   if (["MANAGED_AI_DISABLED", "MANAGED_RUNTIME_UNAVAILABLE", "GATEWAY_AUTH", "GATEWAY_NETWORK", "GATEWAY_RESPONSE"].includes(code)) return "managed-unavailable";
   if (code === "QUOTA_EXCEEDED") return "managed-quota";
@@ -91,6 +93,7 @@ export function agentErrorCopy(category: AgentErrorCategory): {
   action: "retry" | "settings" | "new-model" | null;
 } {
   switch (category) {
+    case "native-instructions": return { titleKey: "agent.errors.cannotSend", bodyKey: "nativeSession.instructionsTooLong", action: null };
     case "native-context": return { titleKey: "agent.errors.cannotSend", bodyKey: "nativeSession.contextLost", action: null };
     case "native-unavailable": return { titleKey: "agent.errors.cannotSend", bodyKey: "nativeSession.unavailable", action: "settings" };
     case "native-text": return { titleKey: "agent.errors.cannotSend", bodyKey: "nativeSession.textOnly", action: null };

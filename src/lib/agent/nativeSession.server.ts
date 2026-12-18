@@ -720,6 +720,12 @@ export async function* executeNativeTurn(input: {
   }
   if (!response.ok || !response.body) {
     revokeNativeBusinessTicket(businessTicket.token);
+    if (response.status === 413) {
+      const failure = await response.json().catch(() => null);
+      if (failure?.code === "NATIVE_INSTRUCTIONS_TOO_LONG") {
+        throw new AIBusinessError("NATIVE_INSTRUCTIONS_TOO_LONG", "Native session instructions exceed the desktop limit");
+      }
+    }
     throw unavailable();
   }
   const reader = response.body.getReader();
