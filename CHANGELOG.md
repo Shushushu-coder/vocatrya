@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.5](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.4...v1.6.5) (2026-12-18)
+
+
+### Bug Fixes
+
+* 核对刷新后的职位状态再提示更新成功
+
+### Other Changes
+
+* add bilingual notes for 1.6.5
+* 缩窄侧边栏默认宽度和最小宽度
+
+
 ## [1.6.4](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.3...v1.6.4) (2026-12-18)
 
 
