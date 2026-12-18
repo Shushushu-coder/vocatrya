@@ -181,10 +181,10 @@ describe("Sidebar edge resize handle", () => {
   it("collapses when dragged below the threshold and re-expands from the rail", async () => {
     renderSidebar();
     const aside = screen.getByRole("complementary");
-    expect(aside).toHaveStyle({ width: "192px" });
+    expect(aside).toHaveStyle({ width: "168px" });
 
     // Dragging the edge left past the collapse threshold snaps to the rail.
-    fireEvent.mouseDown(handle(), { clientX: 192 });
+    fireEvent.mouseDown(handle(), { clientX: 168 });
     fireEvent.mouseMove(document, { clientX: 60 });
     fireEvent.mouseUp(document);
     expect(aside).toHaveStyle({ width: "56px" });
@@ -203,13 +203,13 @@ describe("Sidebar edge resize handle", () => {
 
     handle().focus();
     await user.keyboard("{ArrowLeft}");
-    expect(aside).toHaveStyle({ width: "176px" });
+    expect(aside).toHaveStyle({ width: "152px" });
 
     for (let i = 0; i < 8; i++) await user.keyboard("{ArrowLeft}");
     expect(aside).toHaveStyle({ width: "56px" });
 
     await user.keyboard("{ArrowRight}");
-    expect(aside).toHaveStyle({ width: "192px" });
+    expect(aside).toHaveStyle({ width: "168px" });
   });
 
   it("persists the width as a cookie after a keyboard resize", async () => {
@@ -220,7 +220,7 @@ describe("Sidebar edge resize handle", () => {
     await user.keyboard("{ArrowLeft}");
 
     expect(document.cookie).toContain(
-      `${APP_CONSTANTS.SIDEBAR_WIDTH_STORAGE_KEY}=176`
+      `${APP_CONSTANTS.SIDEBAR_WIDTH_STORAGE_KEY}=152`
     );
   });
 
@@ -232,6 +232,6 @@ describe("Sidebar edge resize handle", () => {
     await user.dblClick(handle());
     expect(aside).toHaveStyle({ width: "56px" });
     await user.dblClick(handle());
-    expect(aside).toHaveStyle({ width: "192px" });
+    expect(aside).toHaveStyle({ width: "168px" });
   });
 });
