@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.6.6](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.5...v1.6.6) (2026-12-18)
+
+
+### Bug Fixes
+
+* 允许从已截止切回投递状态并同步详情页刷新
+* 升级后首次使用 168px 宽度并保留后续调整
+
+### Other Changes
+
+* use a compatible keyboard event stub for resize
+* add bilingual notes for 1.6.6
+
+
 ## [1.6.5](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.4...v1.6.5) (2026-12-18)
 
 
