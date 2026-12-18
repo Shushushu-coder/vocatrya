@@ -28,12 +28,12 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { NotesSection } from "./NotesSection";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { MatchDetails } from "../automations/MatchDetails";
 import type { JobMatchData } from "@/models/ai.schemas";
 import { DeleteAlertDialog } from "../DeleteAlertDialog";
 import { AddJob } from "./AddJob";
-import { deleteJobById, updateJobStatus } from "@/actions/job.actions";
+import { deleteJobById, getJobDetails, updateJobStatus } from "@/actions/job.actions";
 import { toastError, toastSuccess } from "@/lib/toast";
 import { JobDetailsHeader } from "./job-details/JobDetailsHeader";
 import { JobSummaryCard } from "./job-details/JobSummaryCard";
@@ -152,6 +152,9 @@ function JobDetails({
   const [showClearChatConfirm, setShowClearChatConfirm] = useState(false);
   const [pendingChatMessage, setPendingChatMessage] = useState("");
   const [currentStatus, setCurrentStatus] = useState(job.Status);
+  useEffect(() => {
+    setCurrentStatus(job.Status);
+  }, [job.Status]);
   const [editJobTarget, setEditJobTarget] = useState<JobResponse | null>(
     null,
   );
@@ -237,13 +240,23 @@ function JobDetails({
 
   const onChangeStatus = async (status: JobStatus) => {
     const { success, message } = await updateJobStatus(job.id, status);
-    if (success) {
-      setCurrentStatus(status);
-      setTimelineRefreshKey((prev) => prev + 1);
-      toastSuccess(t("jobs.updatedSuccess"));
-    } else {
+    if (!success) {
       toastError(message);
+      return;
     }
+    const refreshed = await getJobDetails(job.id);
+    router.refresh();
+    setTimelineRefreshKey((prev) => prev + 1);
+    if (refreshed?.success && refreshed.job) {
+      setCurrentStatus(refreshed.job.Status);
+      if (refreshed.job.Status.value !== status.value) {
+        toastError(t("jobs.statusUnchanged"));
+        return;
+      }
+    } else {
+      setCurrentStatus(status);
+    }
+    toastSuccess(t("jobs.updatedSuccess"));
   };
 
   const onDeleteJob = async () => {
@@ -448,7 +461,11 @@ function JobDetails({
         careerRuntimeMode={careerRuntimeMode}
         abRolloutScope={abRolloutScope}
         timeZone={timeZone}
-        redirectPath={`/dashboard/myjobs/${job.id}?tab=${activeTab}`}
+        onSaved={() => {
+          resetEditJob();
+          setTimelineRefreshKey((prev) => prev + 1);
+          router.refresh();
+        }}
       />
       <DeleteAlertDialog
         pageTitle="job"

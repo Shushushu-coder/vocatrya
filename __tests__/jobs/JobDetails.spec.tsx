@@ -7,10 +7,12 @@ import {
   getApplicationTimeline,
   getSubmittedResumeBindings,
 } from "@/actions/application.actions";
+import { getJobDetails, updateJobStatus } from "@/actions/job.actions";
+import { toastError, toastSuccess } from "@/lib/toast";
 
 // The active tab lives in the URL, so a click only calls router.replace —
 // what the user sees next comes from the re-render with the new params.
-const router = { back: vi.fn(), push: vi.fn(), replace: vi.fn() };
+const router = { back: vi.fn(), push: vi.fn(), replace: vi.fn(), refresh: vi.fn() };
 let searchParams = new URLSearchParams();
 const onTab = (tab: string) => {
   searchParams = new URLSearchParams(`tab=${tab}`);
@@ -47,6 +49,20 @@ vi.mock("@/components/automations/MatchDetails", () => ({
 
 vi.mock("@/components/profile/DownloadFileButton", () => ({
   DownloadFileButton: () => null,
+}));
+
+vi.mock("@/actions/job.actions", () => ({
+  deleteJobById: vi.fn(),
+  getJobDetails: vi.fn(),
+  updateJobStatus: vi.fn(),
+  addJob: vi.fn(),
+  updateJob: vi.fn(),
+}));
+
+vi.mock("@/lib/toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/toast")>()),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 vi.mock("@/actions/contact.actions", () => ({
@@ -937,5 +953,88 @@ describe("JobDetails – restricted submitted resume surface", () => {
     ).not.toBeInTheDocument();
     expect(await screen.findByText("No application timeline yet")).toBeInTheDocument();
     expect(getSubmittedResumeBindings).not.toHaveBeenCalled();
+  });
+});
+
+describe("JobDetails – status updates", () => {
+  const expiredStatus = { id: "s-expired", label: "Expired", value: "expired" };
+  const appliedStatus = { id: "s-applied", label: "Applied", value: "applied" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchParams = new URLSearchParams();
+  });
+
+  it("refreshes the detail page and syncs status when changing Expired to Applied", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    vi.mocked(updateJobStatus).mockResolvedValueOnce({ success: true });
+    vi.mocked(getJobDetails).mockResolvedValueOnce({
+      success: true,
+      job: makeJob({ Status: appliedStatus }),
+    });
+
+    const { rerender } = render(
+      <JobDetails
+        {...baseProps}
+        jobStatuses={[expiredStatus, appliedStatus]}
+        job={makeJob({ Status: expiredStatus })}
+      />,
+    );
+
+    expect(screen.getByText("Expired")).toBeInTheDocument();
+    await user.click(screen.getByTestId("job-details-actions-menu-btn"));
+    await user.hover(await screen.findByText("Change status"));
+    const appliedItem = await screen.findByRole("menuitem", { name: "Applied" });
+    appliedItem.focus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(updateJobStatus).toHaveBeenCalledWith("job-1", appliedStatus);
+      expect(getJobDetails).toHaveBeenCalledWith("job-1");
+      expect(router.refresh).toHaveBeenCalled();
+      expect(toastSuccess).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText("Applied")).toBeInTheDocument();
+
+    // Server prop updates also sync currentStatus (e.g. after saving the edit form).
+    rerender(
+      <JobDetails
+        {...baseProps}
+        jobStatuses={[expiredStatus, appliedStatus]}
+        job={makeJob({ Status: { id: "s-interview", label: "Interview", value: "interview" } })}
+      />,
+    );
+    expect(screen.getByText("Interview")).toBeInTheDocument();
+  });
+
+  it("reports a mismatch instead of claiming success if the refreshed status stays unchanged", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    vi.mocked(updateJobStatus).mockResolvedValueOnce({ success: true });
+    vi.mocked(getJobDetails).mockResolvedValueOnce({
+      success: true,
+      job: makeJob({ Status: expiredStatus }),
+    });
+
+    render(
+      <JobDetails
+        {...baseProps}
+        jobStatuses={[expiredStatus, appliedStatus]}
+        job={makeJob({ Status: expiredStatus })}
+      />,
+    );
+
+    await user.click(screen.getByTestId("job-details-actions-menu-btn"));
+    await user.hover(await screen.findByText("Change status"));
+    const appliedItem = await screen.findByRole("menuitem", { name: "Applied" });
+    appliedItem.focus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        expect.stringContaining("differs from your selection"),
+      );
+    });
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(screen.getByText("Expired")).toBeInTheDocument();
   });
 });

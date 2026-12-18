@@ -120,6 +120,30 @@ describe("canonical agent job and progress writes", () => {
     expect(await prisma.job.count()).toBe(0);
   });
 
+  it("reopens expired opportunities and moves interview back to applied", async () => {
+    const created = await createCanonicalOpportunity();
+    const expired = await prisma.$transaction((tx) =>
+      updateAgentApplicationStatusInTransaction(tx, created.id, { status: "expired" }, userId),
+    );
+    expect(expired).toMatchObject({ kind: "updated", status: "expired" });
+
+    const applied = await prisma.$transaction((tx) =>
+      updateAgentApplicationStatusInTransaction(tx, created.id, { status: "applied" }, userId),
+    );
+    expect(applied).toMatchObject({ kind: "updated", status: "applied" });
+    const opp = await prisma.jobOpportunity.findUniqueOrThrow({ where: { id: created.id } });
+    expect(opp.status).toBe("UNKNOWN");
+    expect(opp.closedAt).toBeNull();
+
+    await prisma.$transaction((tx) =>
+      updateAgentApplicationStatusInTransaction(tx, created.id, { status: "interview" }, userId),
+    );
+    const backToApplied = await prisma.$transaction((tx) =>
+      updateAgentApplicationStatusInTransaction(tx, created.id, { status: "applied" }, userId),
+    );
+    expect(backToApplied).toMatchObject({ kind: "updated", status: "applied" });
+  });
+
   it("rejects archived canonical writes and isolates other users", async () => {
     const created = await createCanonicalOpportunity();
     await prisma.jobOpportunity.update({ where: { id: created.id }, data: { archivedAt: new Date() } });

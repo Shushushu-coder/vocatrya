@@ -151,6 +151,82 @@ describe("PHASE 2 A+B jobs read layer", () => {
     });
   });
 
+  it("clears EXPIRED when changing an expired job to applied, draft, or another stage", async () => {
+    const appliedDate = new Date("2026-12-14T08:00:00Z");
+    const previouslyApplied = await createDraftOpportunity("Previously applied");
+    await syncApplicationFromUiStatus(prisma, userId, previouslyApplied.id, "applied", {
+      applied: true,
+      appliedDate,
+      env: FEATURE_ON,
+    });
+    await syncApplicationFromUiStatus(prisma, userId, previouslyApplied.id, "expired", {
+      applied: false,
+      env: FEATURE_ON,
+    });
+
+    await syncApplicationFromUiStatus(prisma, userId, previouslyApplied.id, "applied", {
+      applied: true,
+      env: FEATURE_ON,
+    });
+    const reopenedApplied = await getOpportunityAsJob(prisma, userId, previouslyApplied.id);
+    expect(reopenedApplied).toMatchObject({
+      Status: { value: "applied" },
+      applied: true,
+      appliedDate,
+    });
+    const reopenedRow = await prisma.jobOpportunity.findUniqueOrThrow({
+      where: { id: previouslyApplied.id },
+    });
+    expect(reopenedRow.status).toBe("UNKNOWN");
+    expect(reopenedRow.closedAt).toBeNull();
+
+    // Moving from interview back to applied also updates stage instead of staying at interview.
+    await syncApplicationFromUiStatus(prisma, userId, previouslyApplied.id, "interview", {
+      applied: true,
+      env: FEATURE_ON,
+    });
+    expect(await getOpportunityAsJob(prisma, userId, previouslyApplied.id)).toMatchObject({
+      Status: { value: "interview" },
+    });
+    await syncApplicationFromUiStatus(prisma, userId, previouslyApplied.id, "applied", {
+      applied: true,
+      env: FEATURE_ON,
+    });
+    expect(await getOpportunityAsJob(prisma, userId, previouslyApplied.id)).toMatchObject({
+      Status: { value: "applied" },
+    });
+
+    // Unapplied expired job can move to applied or reopen to draft.
+    const unappliedExpired = await createDraftOpportunity("Unapplied expired");
+    await syncApplicationFromUiStatus(prisma, userId, unappliedExpired.id, "expired", {
+      applied: false,
+      env: FEATURE_ON,
+    });
+    await syncApplicationFromUiStatus(prisma, userId, unappliedExpired.id, "draft", {
+      applied: false,
+      env: FEATURE_ON,
+    });
+    expect(await getOpportunityAsJob(prisma, userId, unappliedExpired.id)).toMatchObject({
+      Status: { value: "draft" },
+      applied: false,
+    });
+
+    await syncApplicationFromUiStatus(prisma, userId, unappliedExpired.id, "expired", {
+      applied: false,
+      env: FEATURE_ON,
+    });
+    await syncApplicationFromUiStatus(prisma, userId, unappliedExpired.id, "applied", {
+      applied: true,
+      env: FEATURE_ON,
+    });
+    const newlyApplied = await getOpportunityAsJob(prisma, userId, unappliedExpired.id);
+    expect(newlyApplied).toMatchObject({
+      Status: { value: "applied" },
+      applied: true,
+    });
+    expect(newlyApplied?.appliedDate).toBeInstanceOf(Date);
+  });
+
   it("Test A: Opportunity + 1 Attempt maps the DTO status from deriveUiStatus", async () => {
     const created = await createOpportunityFromJobForm(
       prisma,

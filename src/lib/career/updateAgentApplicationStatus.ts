@@ -95,6 +95,7 @@ export async function updateAgentApplicationStatusInTransaction(
   }
 
   const plan = input.status ? planUiStatusWrite(input.status) : { kind: "noop" as const };
+  const normalizedStatus = input.status?.trim().toLowerCase();
   let changed = false;
   const opportunities = new OpportunityService(db, userId);
   const applications = new ApplicationService(
@@ -107,6 +108,41 @@ export async function updateAgentApplicationStatusInTransaction(
       await opportunities.updateSafe(jobOpportunityId, {
         status: OPPORTUNITY_STATUS.EXPIRED,
         closedAt: new Date(),
+      });
+      changed = true;
+    }
+  } else if (
+    plan.kind === "attempt" &&
+    opportunity.status === OPPORTUNITY_STATUS.EXPIRED
+  ) {
+    await opportunities.updateSafe(jobOpportunityId, {
+      status: OPPORTUNITY_STATUS.UNKNOWN,
+      closedAt: null,
+    });
+    changed = true;
+  } else if (
+    normalizedStatus === "draft" &&
+    opportunity.status === OPPORTUNITY_STATUS.EXPIRED
+  ) {
+    const liveAttempts = await db.applicationAttempt.findMany({
+      where: { jobOpportunityId, userId, archivedAt: null },
+      select: {
+        id: true,
+        currentStageCategory: true,
+        outcome: true,
+        submittedAt: true,
+        createdAt: true,
+      },
+    });
+    const reopenedStatus = deriveUiStatus({
+      archivedAt: opportunity.archivedAt,
+      opportunityStatus: OPPORTUNITY_STATUS.UNKNOWN,
+      attempt: pickLatestAttempt(liveAttempts),
+    });
+    if (reopenedStatus === "draft") {
+      await opportunities.updateSafe(jobOpportunityId, {
+        status: OPPORTUNITY_STATUS.UNKNOWN,
+        closedAt: null,
       });
       changed = true;
     }
@@ -161,9 +197,7 @@ export async function updateAgentApplicationStatusInTransaction(
     const afterSubmit = await db.applicationAttempt.findUniqueOrThrow({
       where: { id: attempt.id },
     });
-    const alreadyAtStage =
-      plan.markSubmitted && plan.currentStageCategory === ATTEMPT_STAGE.SUBMITTED;
-    if (!alreadyAtStage && afterSubmit.currentStageCategory !== plan.currentStageCategory) {
+    if (afterSubmit.currentStageCategory !== plan.currentStageCategory) {
       await applications.updateStage(attempt.id, plan.currentStageCategory, db);
       changed = true;
     }

@@ -186,6 +186,7 @@ export async function syncApplicationFromUiStatus(
   const applications = new ApplicationService(db, userId, options.env);
   const opportunities = new OpportunityService(tx, userId, options.env);
   const plan = planUiStatusWrite(uiStatus);
+  const normalizedUiStatus = uiStatus.trim().toLowerCase();
 
   if (plan.kind === "expire-opportunity") {
     await opportunities.updateSafe(opportunityId, {
@@ -202,7 +203,43 @@ export async function syncApplicationFromUiStatus(
 
   const needsAttempt = plan.kind === "attempt" || options.applied === true;
   if (!needsAttempt) {
+    if (normalizedUiStatus === "draft") {
+      const existingOpportunity = await opportunities.get(opportunityId);
+      if (existingOpportunity && existingOpportunity.status === OPPORTUNITY_STATUS.EXPIRED) {
+        const attempts = await tx.applicationAttempt.findMany({
+          where: { jobOpportunityId: opportunityId, userId, archivedAt: null },
+          select: {
+            id: true,
+            currentStageCategory: true,
+            outcome: true,
+            submittedAt: true,
+            createdAt: true,
+          },
+        });
+        const reopenedStatus = deriveUiStatus({
+          archivedAt: existingOpportunity.archivedAt,
+          opportunityStatus: OPPORTUNITY_STATUS.UNKNOWN,
+          attempt: pickLatestAttempt(attempts),
+        });
+        if (reopenedStatus === "draft") {
+          await opportunities.updateSafe(opportunityId, {
+            status: OPPORTUNITY_STATUS.UNKNOWN,
+            closedAt: null,
+          });
+        }
+      }
+    }
     return;
+  }
+
+  // Moving an expired opportunity to an active/terminal application status must
+  // clear EXPIRED; otherwise deriveUiStatus keeps projecting "expired".
+  const existingOpportunity = await opportunities.get(opportunityId);
+  if (existingOpportunity && existingOpportunity.status === OPPORTUNITY_STATUS.EXPIRED) {
+    await opportunities.updateSafe(opportunityId, {
+      status: OPPORTUNITY_STATUS.UNKNOWN,
+      closedAt: null,
+    });
   }
 
   const attempt = await applications.ensureAttempt({
@@ -230,7 +267,7 @@ export async function syncApplicationFromUiStatus(
 
   if (plan.kind === "attempt") {
     const alreadyAtStage =
-      shouldMarkSubmitted &&
+      initialSubmission &&
       plan.currentStageCategory === ATTEMPT_STAGE.SUBMITTED;
     if (!alreadyAtStage) {
       await applications.updateStage(attempt.id, plan.currentStageCategory, tx);
