@@ -33,7 +33,8 @@ export const APP_CONSTANTS = {
   AI_SLOW_RESPONSE_THRESHOLD_MS: 15_000, // 15 seconds
   INTERSECTION_OBSERVER_THRESHOLD: 0.1,
   SIDEBAR_STORAGE_KEY: "sidebar-expanded",
-  SIDEBAR_WIDTH_STORAGE_KEY: "sidebar-width",
+  // Start existing profiles at 168px once, then remember subsequent resizes.
+  SIDEBAR_WIDTH_STORAGE_KEY: "sidebar-width-v2",
   DASHBOARD_WEEKLY_CHART_STORAGE_KEY: "dashboard-weekly-chart-tab",
   DASHBOARD_RECENT_CARD_STORAGE_KEY: "dashboard-recent-card-tab",
   DASHBOARD_ANALYTICS_TAB_STORAGE_KEY: "dashboard-analytics-tab",

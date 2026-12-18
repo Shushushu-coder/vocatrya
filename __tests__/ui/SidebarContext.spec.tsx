@@ -17,6 +17,37 @@ describe("SidebarContext", () => {
   beforeEach(() => {
     // Clear any cookie left over from a previous test's toggle().
     document.cookie = `${APP_CONSTANTS.SIDEBAR_STORAGE_KEY}=; path=/; max-age=0`;
+    document.cookie = `${APP_CONSTANTS.SIDEBAR_WIDTH_STORAGE_KEY}=; path=/; max-age=0`;
+  });
+
+  it("ignores the old width once and restores a resize after reopening", () => {
+    const cookies = new Map([["sidebar-width", "240"], ["sidebar-expanded", "false"]]);
+    function Wrapper({ children }: { children: React.ReactNode }) {
+      const width = cookies.get(APP_CONSTANTS.SIDEBAR_WIDTH_STORAGE_KEY);
+      return (
+        <SidebarProvider
+          initialExpanded={cookies.get(APP_CONSTANTS.SIDEBAR_STORAGE_KEY) === "true"}
+          initialWidth={width ? Number(width) : undefined}
+        >
+          {children}
+        </SidebarProvider>
+      );
+    }
+    const first = renderHook(() => useSidebar(), { wrapper: Wrapper });
+    expect(first.result.current).toMatchObject({ expanded: false, width: 168 });
+    act(() => first.result.current.toggle());
+    expect(first.result.current.width).toBe(168);
+    act(() => first.result.current.resizeByKey({
+      key: "ArrowRight", preventDefault: vi.fn(),
+    } as React.KeyboardEvent));
+    first.unmount();
+
+    for (const entry of document.cookie.split("; ")) {
+      const [key, value] = entry.split("=");
+      cookies.set(key, value);
+    }
+    const reopened = renderHook(() => useSidebar(), { wrapper: Wrapper });
+    expect(reopened.result.current).toMatchObject({ expanded: true, width: 184 });
   });
 
   it("uses the initialExpanded value passed in", () => {
