@@ -91,26 +91,35 @@ describe("OverviewMetrics", () => {
   });
 });
 
-describe("OverviewReminders", () => {
+describe("OverviewReminders (today mini agenda)", () => {
   const reminder: OverviewReminder = {
     id: "task:1",
     kind: "task",
     title: "Follow up",
-    at: new Date(Date.now() - 86_400_000).toISOString(),
+    at: "2026-12-17T03:00:00.000Z",
     dateOn: null,
     href: "/dashboard/tasks",
     overdue: true,
   };
 
-  it("renders nothing when there is nothing due", () => {
-    const { container } = render(
-      <OverviewReminders reminders={[]} timeZone="Asia/Shanghai" />,
+  beforeEach(() => {
+    // 10:00 on 2026-12-18 in Asia/Shanghai.
+    vi.useFakeTimers({ now: new Date("2026-12-18T02:00:00.000Z"), toFake: ["Date"] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps an empty state with the calendar entry when nothing is due today", () => {
+    render(<OverviewReminders reminders={[]} timeZone="Asia/Shanghai" />);
+    expect(screen.getByTestId("overview-reminders")).toBeInTheDocument();
+    expect(screen.getAllByText("Nothing scheduled today").length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: /Open calendar/ })).toHaveAttribute(
+      "href",
+      "/dashboard/analytics/calendar",
     );
-    expect(container.firstChild).toBeNull();
   });
 
-  it("groups timed and date-only entries by account day", () => {
-    const { container } = render(
+  it("buckets timed and date-only entries into the account-zone today", () => {
+    render(
       <OverviewReminders
         timeZone="Asia/Shanghai"
         reminders={[
@@ -119,19 +128,33 @@ describe("OverviewReminders", () => {
         ]}
       />,
     );
-    expect(container.querySelectorAll("time")).toHaveLength(1);
-    expect(container.querySelector("time")).toHaveAttribute("datetime", "2026-12-18");
     expect(screen.getByText("00:30")).toBeInTheDocument();
     expect(screen.getByText("All day")).toBeInTheDocument();
+    expect(screen.queryByText(/overdue/)).not.toBeInTheDocument();
   });
 
-  it("lists due items and flags overdue ones", () => {
+  it("folds earlier open items into an overdue group", () => {
     render(
       <OverviewReminders reminders={[reminder]} timeZone="Asia/Shanghai" />,
     );
-    expect(screen.getByTestId("overview-reminders")).toBeInTheDocument();
+    expect(screen.getByText("1 overdue")).toBeInTheDocument();
     expect(screen.getByText("Follow up")).toBeInTheDocument();
-    expect(screen.getByText(/Overdue/)).toBeInTheDocument();
+  });
+
+  it("collapses to a one-line summary and remembers it", async () => {
+    const user = userEvent.setup();
+    render(
+      <OverviewReminders
+        timeZone="Asia/Shanghai"
+        reminders={[{ ...reminder, at: "2026-12-18T03:00:00.000Z", overdue: false }]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Collapse" }));
+    expect(screen.getByTestId("overview-reminders")).toHaveAttribute("data-collapsed", "true");
+    expect(screen.getByText("1 today · next 11:00 Follow up")).toBeInTheDocument();
+    expect(
+      window.localStorage.getItem("vocatrya.dashboard.collapsed.today-agenda"),
+    ).toBe("1");
   });
 });
 

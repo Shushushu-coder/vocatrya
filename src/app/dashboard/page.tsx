@@ -1,8 +1,8 @@
 import {
   getOverviewDataState,
-  getOverviewReminders,
   getOverviewStats,
   getRecentJobs,
+  getTodayAgenda,
 } from "@/actions/dashboard.actions";
 import { getNextActions } from "@/actions/dashboard/nextActions";
 import GettingStarted from "@/components/dashboard/GettingStarted";
@@ -25,7 +25,7 @@ export default async function Dashboard() {
   const [stats, remindersData, recentJobs, dataState, nextActionsData] =
     await Promise.all([
       getOverviewStats(),
-      getOverviewReminders(),
+      getTodayAgenda(),
       getRecentJobs(),
       getOverviewDataState(),
       getNextActions(),
@@ -33,8 +33,10 @@ export default async function Dashboard() {
   return (
     <div className="col-span-3 mx-auto grid w-full max-w-[1400px] min-w-0 auto-rows-max gap-4">
       <JourneySection jobsAbRead={nextActionsData.jobsReadFamily === "ab"} />
+      {/* O3 next steps + O4 today's mini agenda. The agenda keeps an empty
+          state (with the calendar entry) whenever the row is shown. */}
       {(nextActionsData.items.length > 0 || remindersData.reminders.length > 0) && (
-        <div className="grid min-w-0 gap-4 xl:grid-cols-2 [&>*:only-child]:col-span-full">
+        <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2 [&>*:only-child]:col-span-full">
           <NextActions data={nextActionsData} />
           <OverviewReminders
             reminders={remindersData.reminders}

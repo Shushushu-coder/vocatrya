@@ -178,19 +178,68 @@ export const getOverviewReminders =
     const user = await requireUser();
     const now = new Date();
     const timeZone = await getUserTimeZone(user.id);
-    const next7EndIsoValue = next7EndIso(now, timeZone);
-    const next7End = new Date(next7EndIsoValue);
-    const next7EndOn = addDaysToDateOnly(todayDateOnly(timeZone, now), 7);
+    const endOn = addDaysToDateOnly(todayDateOnly(timeZone, now), 7);
+    const reminders = await loadReminderFeed(user.id, timeZone, now, {
+      endIso: next7EndIso(now, timeZone),
+      endOn,
+    });
+    return { reminders: reminders.slice(0, REMINDER_LIMIT), timeZone };
+  };
+
+/** Exclusive end of the account-zone "today" window. */
+function todayEndIso(now: Date, timeZone: string): string {
+  return dateOnlyUtcWindow(todayDateOnly(timeZone, now), timeZone)
+    .endIsoExclusive;
+}
+
+// Homepage mini agenda: everything due today plus still-open overdue items,
+// unlimited so a busy day is never silently truncated.
+export const getTodayAgenda = async (): Promise<OverviewRemindersData> => {
+  const user = await requireUser();
+  const now = new Date();
+  const timeZone = await getUserTimeZone(user.id);
+  const reminders = await loadReminderFeed(user.id, timeZone, now, {
+    endIso: todayEndIso(now, timeZone),
+    endOn: todayDateOnly(timeZone, now),
+  });
+  return { reminders, timeZone };
+};
+
+// Full calendar page (analytics board): every open dated task, deadline and
+// process step, with no horizon or limit. The client buckets by view.
+export const getCalendarEvents = async (): Promise<OverviewRemindersData> => {
+  const user = await requireUser();
+  const now = new Date();
+  const timeZone = await getUserTimeZone(user.id);
+  const reminders = await loadReminderFeed(user.id, timeZone, now, null);
+  return { reminders, timeZone };
+};
+
+const LEGACY_UNBOUNDED_DAYS = 3650;
+
+async function loadReminderFeed(
+  userId: string,
+  timeZone: string,
+  now: Date,
+  horizon: { endIso: string; endOn: string } | null,
+): Promise<OverviewReminder[]> {
+  const horizonEndIso = horizon?.endIso ?? null;
+  // Legacy deadlines need a bounded window; "unbounded" means ten years.
+  const horizonEnd = horizon
+    ? new Date(horizon.endIso)
+    : new Date(now.getTime() + LEGACY_UNBOUNDED_DAYS * 86_400_000);
 
     const [dueTasks, familyResult] = await Promise.all([
       prisma.task.findMany({
         where: {
-          userId: user.id,
+          userId,
           status: { notIn: OPEN_TASK_STATUSES },
-          OR: [
-            { dueDate: { not: null, lte: next7End } },
-            { dueOn: { not: null, lte: next7EndOn } },
-          ],
+          OR: horizon
+            ? [
+                { dueDate: { not: null, lte: horizonEnd } },
+                { dueOn: { not: null, lte: horizon.endOn } },
+              ]
+            : [{ dueDate: { not: null } }, { dueOn: { not: null } }],
         },
         select: {
           id: true,
@@ -230,11 +279,13 @@ export const getOverviewReminders =
     if (familyResult.family === "ab") {
       const { events } = await queryUpcomingApplicationEvents(
         prisma,
-        user.id,
+        userId,
         timeZone,
       );
       for (const event of events) {
-        if (event.attentionAt >= next7EndIsoValue) continue;
+        if (horizonEndIso !== null && event.attentionAt >= horizonEndIso) {
+          continue;
+        }
         reminders.push({
           id: `event:${event.processStepId ?? event.jobOpportunityId}`,
           kind:
@@ -257,9 +308,9 @@ export const getOverviewReminders =
         });
       }
     } else if (familyResult.family === "legacy") {
-      const deadlines = await loadUpcomingJobDeadlines(prisma, user.id, {
+      const deadlines = await loadUpcomingJobDeadlines(prisma, userId, {
         start: now,
-        end: next7End,
+        end: horizonEnd,
       });
       for (const job of deadlines) {
         reminders.push({
@@ -276,5 +327,5 @@ export const getOverviewReminders =
     }
 
     reminders.sort((a, b) => a.at.localeCompare(b.at));
-    return { reminders: reminders.slice(0, REMINDER_LIMIT), timeZone };
-  };
+    return reminders;
+}

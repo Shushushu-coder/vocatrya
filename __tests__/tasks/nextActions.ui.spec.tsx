@@ -247,6 +247,7 @@ describe("NextActions", () => {
     return {
       items: [],
       overflowCount: 0,
+      overflowItems: [],
       timeZone: "Asia/Shanghai",
       jobsReadFamily: "ab",
       resumeReadFamily: "ab",
@@ -385,6 +386,41 @@ describe("NextActions", () => {
     expect(
       screen.getByTestId("next-actions-overflow"),
     ).toHaveTextContent("+2 more suggestions");
+  });
+
+  it("expands the folded candidates and collapses them again", async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    render(
+      <NextActions
+        data={data({
+          items: [
+            item({
+              ruleId: NEXT_ACTION_RULE.R1,
+              entityKey: "account",
+              variant: "default",
+              href: "/dashboard/profile",
+            }),
+          ],
+          overflowCount: 1,
+          overflowItems: [
+            item({
+              ruleId: NEXT_ACTION_RULE.R4,
+              entityKey: "opp-9",
+              variant: "default",
+              href: "/dashboard/profile/resumes",
+              jobTitle: "Hidden Role",
+            }),
+          ],
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("next-action-R4:opp-9")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("next-actions-overflow"));
+    expect(screen.getByTestId("next-action-R4:opp-9")).toBeInTheDocument();
+    expect(screen.getByTestId("next-actions-overflow")).toHaveTextContent("Show less");
+    await user.click(screen.getByTestId("next-actions-overflow"));
+    expect(screen.queryByTestId("next-action-R4:opp-9")).not.toBeInTheDocument();
   });
 
   it("uses the noJobs and legacy R3 variants distinctly", () => {

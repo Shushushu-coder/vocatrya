@@ -2,6 +2,7 @@ import { getCareerInsights } from "@/actions/dashboard/insights";
 import type { DashboardJobsReadResult } from "@/actions/dashboard/shared";
 import JobsCalendar from "@/components/dashboard/JobsCalendar";
 import AnalyticsPanel from "@/components/dashboard/AnalyticsPanel";
+import AnalyticsTabs from "@/components/dashboard/AnalyticsTabs";
 import BoardTotals from "@/components/dashboard/BoardTotals";
 import JobsUnavailableNotice from "@/components/dashboard/JobsUnavailableNotice";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,6 +39,7 @@ export default async function AnalyticsPage() {
       : [new Date().getFullYear().toString()];
   return (
     <div className="col-span-3 grid min-w-0 auto-rows-max gap-4">
+      <AnalyticsTabs active="overview" />
       <BoardTotals insights={insights} />
       <AnalyticsPanel
         interviewTrend={insights.data?.interviewTrend}

@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   BriefcaseBusiness,
   CalendarClock,
+  ChevronDown,
   FileText,
   Link2,
   NotebookPen,
@@ -11,7 +12,8 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import CollapsibleCard from "@/components/dashboard/CollapsibleCard";
+import { usePersistentToggle } from "@/components/dashboard/usePersistentToggle";
 import { useI18n } from "@/i18n";
 import { formatDateOnly, formatInstant } from "@/lib/datetime";
 import {
@@ -123,17 +125,29 @@ function describe(
 // disappears on a clean read, matching OverviewReminders' empty contract.
 export default function NextActions({ data }: { data: NextActionsData }) {
   const { t, locale } = useI18n();
+  const [showAll, setShowAll] = usePersistentToggle(
+    "vocatrya.dashboard.nextActions.showAll",
+    false,
+  );
   if (data.items.length === 0) return null;
 
+  const overflowItems = data.overflowItems ?? [];
+  const visible = showAll ? [...data.items, ...overflowItems] : data.items;
+  const total = data.items.length + data.overflowCount;
+  const first = describe(data.items[0], t, locale, data.timeZone);
+
   return (
-    <Card data-testid="next-actions">
-      <CardHeader className="pb-2">
-        <CardTitle className="text-base text-foreground">
-          {t("dashboard.nextActionsTitle")}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-1 px-3 pb-3">
-        {data.items.map((item) => {
+    <CollapsibleCard
+      storageKey="next-actions"
+      testId="next-actions"
+      title={t("dashboard.nextActionsTitle")}
+      summary={t("dashboard.nextActionsCollapsedSummary", {
+        count: total,
+        first: first.title,
+      })}
+      contentClassName="grid gap-1 px-3 pb-3"
+    >
+        {visible.map((item) => {
           const copy = describe(item, t, locale, data.timeZone);
           const Icon = RULE_ICONS[item.ruleId];
           return (
@@ -156,16 +170,34 @@ export default function NextActions({ data }: { data: NextActionsData }) {
           );
         })}
         {data.overflowCount > 0 ? (
-          <p
-            data-testid="next-actions-overflow"
-            className="px-2 pt-1 text-xs text-muted-foreground"
-          >
-            {t("dashboard.nextActionsOverflow", {
-              count: data.overflowCount,
-            })}
-          </p>
+          overflowItems.length > 0 ? (
+            <button
+              type="button"
+              data-testid="next-actions-overflow"
+              aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}
+              className="flex items-center gap-1 justify-self-start rounded-md px-2 pt-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {showAll
+                ? t("dashboard.nextActionsShowLess")
+                : t("dashboard.nextActionsOverflow", {
+                    count: data.overflowCount,
+                  })}
+              <ChevronDown
+                className={`h-3 w-3 transition-transform ${showAll ? "rotate-180" : ""}`}
+              />
+            </button>
+          ) : (
+            <p
+              data-testid="next-actions-overflow"
+              className="px-2 pt-1 text-xs text-muted-foreground"
+            >
+              {t("dashboard.nextActionsOverflow", {
+                count: data.overflowCount,
+              })}
+            </p>
+          )
         ) : null}
-      </CardContent>
-    </Card>
+    </CollapsibleCard>
   );
 }

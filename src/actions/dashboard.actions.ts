@@ -15,6 +15,8 @@ export {
 export {
   getOverviewStats,
   getOverviewReminders,
+  getTodayAgenda,
+  getCalendarEvents,
   getOverviewDataState,
 } from "./dashboard/overview";
 export type {

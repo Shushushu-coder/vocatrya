@@ -26,6 +26,8 @@ export type NextActionsData = {
   items: NextActionItem[];
   /** Candidates cut by the 3-item cap — rendered as "+N" (frozen §9 D4). */
   overflowCount: number;
+  /** The folded candidates behind "+N", revealed when the card expands. */
+  overflowItems: NextActionItem[];
   timeZone: string;
   jobsReadFamily: JobsReadFamily;
   resumeReadFamily: ResumeReadFamily;
@@ -64,6 +66,7 @@ export const getNextActions = async (): Promise<NextActionsData> => {
   return {
     items,
     overflowCount,
+    overflowItems: candidates.slice(items.length),
     timeZone,
     jobsReadFamily: jobs.family,
     resumeReadFamily: resume.family,

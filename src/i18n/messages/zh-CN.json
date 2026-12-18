@@ -608,6 +608,16 @@
     "quickLaunchExtensionsDesc": "邮件识别、网申与文档连接",
     "nextActionsTitle": "下一步建议",
     "nextActionsOverflow": "+{count} 条其他建议",
+    "nextActionsShowLess": "收起",
+    "nextActionsCollapsedSummary": "{count} 条 · {first}",
+    "expandCard": "展开",
+    "collapseCard": "折叠",
+    "todayAgendaTitle": "今日日程",
+    "todayAgendaEmpty": "今天暂无安排",
+    "todayAgendaSummary": "今天 {count} 项",
+    "todayAgendaSummaryNext": "今天 {count} 项 · 下一项 {time} {title}",
+    "todayAgendaOverdue": "已逾期 {count} 项",
+    "openCalendar": "打开日历",
     "nextActionR1Title": "建立简历素材",
     "nextActionR1Detail": "还没有职业素材或简历版本，先建立或导入素材。",
     "nextActionR2Title": "可选：连接 AI 服务",
@@ -5223,5 +5233,20 @@
         "UNKNOWN": "生成 Deck 初稿失败，请稍后重试。"
       }
     }
+  },
+  "calendar": {
+    "tabOverview": "统计概览",
+    "tabCalendar": "日历",
+    "today": "今天",
+    "previous": "上一页",
+    "next": "下一页",
+    "viewSwitch": "日历视图",
+    "view_day": "日",
+    "view_week": "周",
+    "view_month": "月",
+    "more": "+{count} 更多",
+    "kind_step": "面试 / 流程节点",
+    "kind_deadline": "投递截止",
+    "kind_task": "待办"
   }
 }
