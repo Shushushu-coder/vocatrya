@@ -8,6 +8,7 @@ import {
   todayDateOnly,
 } from "@/lib/datetime";
 import { getUserTimeZone } from "@/lib/userSettings/timeZone.server";
+import { ATTEMPT_OUTCOME, PROCESS_STEP_CATEGORY, PROCESS_STEP_STATUS } from "@/lib/career/identities";
 import {
   loadJobsBoardTotals,
   loadJobsExistence,
@@ -151,6 +152,9 @@ export type OverviewReminder = {
   dateOn: string | null;
   href: string;
   overdue: boolean;
+  completed?: boolean;
+  interview?: boolean;
+  taskDate?: "planned" | "due";
 };
 
 export type OverviewRemindersData = {
@@ -205,8 +209,7 @@ export const getTodayAgenda = async (): Promise<OverviewRemindersData> => {
   return { reminders, timeZone };
 };
 
-// Full calendar page (analytics board): every open dated task, deadline and
-// process step, with no horizon or limit. The client buckets by view.
+// The calendar includes dated history. Reminder consumers keep their open-only windows.
 export const getCalendarEvents = async (): Promise<OverviewRemindersData> => {
   const user = await requireUser();
   const now = new Date();
@@ -216,6 +219,44 @@ export const getCalendarEvents = async (): Promise<OverviewRemindersData> => {
 };
 
 const LEGACY_UNBOUNDED_DAYS = 3650;
+
+async function calendarInterviews(userId: string, timeZone: string, now: Date) {
+  const steps = await prisma.applicationProcessStep.findMany({
+    where: {
+      category: PROCESS_STEP_CATEGORY.INTERVIEW,
+      status: { not: PROCESS_STEP_STATUS.CANCELLED },
+      applicationAttempt: { userId, archivedAt: null, jobOpportunity: { userId, archivedAt: null } },
+    },
+    select: {
+      id: true, label: true, status: true, scheduledAt: true, completedAt: true,
+      deadlineOn: true, deadlineAt: true, deadlinePrecision: true,
+      applicationAttempt: { select: {
+        outcome: true,
+        jobOpportunity: { select: { id: true, title: true, company: { select: { label: true } } } },
+      } },
+    },
+  });
+  return steps.flatMap((step): OverviewReminder[] => {
+    const { jobOpportunity: job, outcome } = step.applicationAttempt;
+    const completed = step.status === PROCESS_STEP_STATUS.COMPLETED || step.completedAt !== null;
+    const active = outcome === ATTEMPT_OUTCOME.ACTIVE || outcome === ATTEMPT_OUTCOME.OFFER;
+    // Calendar placement follows the interview itself, even if a preparation deadline was earlier.
+    const instant = step.scheduledAt ?? step.completedAt;
+    const deadline = businessTimeFromColumns({
+      dateOnly: step.deadlineOn, instant: step.deadlineAt, precision: step.deadlinePrecision,
+    });
+    const at = instant?.toISOString() ?? businessTimeAttentionIso(deadline, timeZone);
+    if (!at) return [];
+    return [{
+      id: `event:${step.id}`, kind: "step", interview: true, completed,
+      title: [job.company?.label, step.label].filter(Boolean).join(" · ") || job.title,
+      detail: job.title, at,
+      dateOn: !instant && deadline?.kind === "dateOnly" ? deadline.date : null,
+      href: `/dashboard/myjobs/${job.id}`,
+      overdue: active && !completed && (instant ? instant < now : isDeadlineOverdue(deadline, now, timeZone)),
+    }];
+  });
+}
 
 async function loadReminderFeed(
   userId: string,
@@ -233,13 +274,13 @@ async function loadReminderFeed(
       prisma.task.findMany({
         where: {
           userId,
-          status: { notIn: OPEN_TASK_STATUSES },
+          status: horizon ? { notIn: OPEN_TASK_STATUSES } : { not: "cancelled" },
           OR: horizon
             ? [
                 { dueDate: { not: null, lte: horizonEnd } },
                 { dueOn: { not: null, lte: horizon.endOn } },
               ]
-            : [{ dueDate: { not: null } }, { dueOn: { not: null } }],
+            : [{ dueDate: { not: null } }, { dueOn: { not: null } }, { todayPlanItems: { some: { userId } } }],
         },
         select: {
           id: true,
@@ -247,6 +288,8 @@ async function loadReminderFeed(
           dueDate: true,
           dueOn: true,
           duePrecision: true,
+          status: true,
+          todayPlanItems: horizon ? false : { where: { userId }, select: { plannedOn: true } },
         },
         // Both DateOnly and instant tasks must participate before the shared
         // attention sort and limit below; dueDate alone puts every DateOnly
@@ -262,27 +305,41 @@ async function loadReminderFeed(
         precision: task.duePrecision,
       });
       const attention = businessTimeAttentionIso(value, timeZone);
-      if (value === null || attention === null) return [];
-      return [
-        {
+      const completed = task.status === "complete";
+      const days = new Set(task.todayPlanItems?.map((item) => item.plannedOn));
+      const entries: OverviewReminder[] = [];
+      if (value && attention) {
+        days.delete(value.kind === "dateOnly" ? value.date : todayDateOnly(timeZone, new Date(attention)));
+        entries.push({
           id: `task:${task.id}`,
           kind: "task" as const,
           title: task.title,
           at: attention,
           dateOn: value.kind === "dateOnly" ? value.date : null,
           href: "/dashboard/tasks",
-          overdue: isDeadlineOverdue(value, now, timeZone),
-        },
-      ];
+          overdue: !completed && isDeadlineOverdue(value, now, timeZone),
+          ...(!horizon && { completed, taskDate: "due" as const }),
+        });
+      }
+      for (const day of days) {
+        entries.push({
+          id: `plan:${task.id}:${day}`, kind: "task", title: task.title,
+          taskDate: "planned", at: dateOnlyUtcWindow(day, timeZone).startIso, dateOn: day,
+          href: "/dashboard/tasks", completed, overdue: false,
+        });
+      }
+      return entries;
     });
 
     if (familyResult.family === "ab") {
+      if (!horizon) reminders.push(...await calendarInterviews(userId, timeZone, now));
       const { events } = await queryUpcomingApplicationEvents(
         prisma,
         userId,
         timeZone,
       );
       for (const event of events) {
+        if (!horizon && event.category === PROCESS_STEP_CATEGORY.INTERVIEW) continue;
         if (horizonEndIso !== null && event.attentionAt >= horizonEndIso) {
           continue;
         }

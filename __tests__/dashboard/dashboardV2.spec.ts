@@ -35,6 +35,8 @@ vi.mock("@/utils/user.utils", () => ({ getCurrentUser: vi.fn() }));
 
 import { getCurrentUser } from "@/utils/user.utils";
 import {
+  getCalendarEvents,
+  getTodayAgenda,
   getJobStatusDistribution,
   getJobsBoardTotals,
   getOverviewReminders,
@@ -249,6 +251,30 @@ describe("legacy read family", () => {
   });
 });
 
+it("places completed and plan-only tasks on their own dates without duplicating a due day", async () => {
+  const other = await seedAccount(prisma, "other-calendar@example.com");
+  await prisma.task.createMany({ data: [
+    { userId: other, title: "Private", dueOn: "2025-01-01", duePrecision: "dateOnly" },
+    { userId, title: "Cancelled", status: "cancelled", dueOn: "2025-01-01", duePrecision: "dateOnly" },
+  ] });
+  const task = await prisma.task.create({ data: {
+    userId, title: "Prepare", status: "complete", dueOn: "2025-01-03", duePrecision: "dateOnly",
+  } });
+  const plan = await prisma.task.create({ data: { userId, title: "Plan only" } });
+  await prisma.todayPlanItem.createMany({ data: [
+    { userId, taskId: task.id, plannedOn: "2025-01-02", position: 0 },
+    { userId, taskId: task.id, plannedOn: "2025-01-02", position: 1 },
+    { userId, taskId: task.id, plannedOn: "2025-01-03", position: 0 },
+    { userId, taskId: plan.id, plannedOn: "2025-01-04", position: 0 },
+  ] });
+  expect((await getCalendarEvents()).reminders).toMatchObject([
+    { title: "Prepare", dateOn: "2025-01-02", taskDate: "planned", completed: true, overdue: false },
+    { title: "Prepare", dateOn: "2025-01-03", taskDate: "due", completed: true, overdue: false },
+    { title: "Plan only", dateOn: "2025-01-04", completed: false, overdue: false },
+  ]);
+  expect((await getTodayAgenda()).reminders).toEqual([]);
+});
+
 describe("ab read family", () => {
   async function activate() {
     vi.stubEnv(AB_RUNTIME_FEATURE_ENV, "true");
@@ -303,6 +329,27 @@ describe("ab read family", () => {
     }
     return opportunity;
   }
+
+  it("keeps completed interviews after rejection and uses the schedule before the completion time", async () => {
+    await activate();
+    const scheduledAt = new Date("2025-01-02T16:30:00Z");
+    const completedAt = new Date("2025-01-03T08:00:00Z");
+    for (const archived of [false, true]) {
+      const job = await seedOpportunity({ archived, attempts: [{ stage: "CLOSED", outcome: "REJECTED" }] });
+      const attempt = await prisma.applicationAttempt.findFirstOrThrow({ where: { jobOpportunityId: job.id } });
+      const step = { applicationAttemptId: attempt.id, category: "INTERVIEW", label: "Round", status: "COMPLETED", completedAt };
+      await prisma.applicationProcessStep.createMany({ data: [
+        { ...step, sortOrder: 0, scheduledAt },
+        { ...step, sortOrder: 1 },
+        { ...step, sortOrder: 2, scheduledAt, status: "CANCELLED", completedAt: null },
+      ] });
+    }
+    expect((await getCalendarEvents()).reminders).toMatchObject([
+      { interview: true, completed: true, overdue: false, at: scheduledAt.toISOString() },
+      { interview: true, completed: true, overdue: false, at: completedAt.toISOString() },
+    ]);
+    expect((await getTodayAgenda()).reminders).toEqual([]);
+  });
 
   it("derives totals from attempts and process steps, deduped per position", async () => {
     await activate();
@@ -420,6 +467,14 @@ describe("ab read family", () => {
         at: deadlineStart,
         dateOn: deadlineOn,
       }),
+    ]);
+    expect((await getCalendarEvents()).reminders).toMatchObject([
+      {
+        id: `event:${step.id}`,
+        interview: true,
+        at: new Date(Date.parse(deadlineStart) + 3_600_000).toISOString(),
+        dateOn: null,
+      },
     ]);
   });
 });

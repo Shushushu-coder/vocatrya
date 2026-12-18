@@ -5247,6 +5247,14 @@
     "view_month": "Month",
     "more": "+{count} more",
     "kind_step": "Interview / process step",
+    "filter": "Filter by event type",
+    "kind_all": "All events",
+    "kind_interview": "Interview",
+    "otherSteps": "Other process steps",
+    "planned": "Planned",
+    "due": "Due",
+    "completed": "Completed",
+    "overdue": "Overdue",
     "kind_deadline": "Application deadline",
     "kind_task": "Task"
   }

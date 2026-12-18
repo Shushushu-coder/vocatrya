@@ -5247,6 +5247,14 @@
     "view_month": "月",
     "more": "+{count} 更多",
     "kind_step": "面试 / 流程节点",
+    "filter": "按日程类型筛选",
+    "kind_all": "全部日程",
+    "kind_interview": "面试",
+    "otherSteps": "其他流程节点",
+    "planned": "计划",
+    "due": "截止",
+    "completed": "已完成",
+    "overdue": "已逾期",
     "kind_deadline": "投递截止",
     "kind_task": "待办"
   }

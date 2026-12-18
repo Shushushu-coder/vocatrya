@@ -94,6 +94,28 @@ describe("CalendarView", () => {
     expect(screen.getAllByTestId("calendar-event")).toHaveLength(2);
   });
 
+  it("filters history across views and distinguishes completed from overdue events", async () => {
+    const user = userEvent.setup();
+    render(<CalendarView timeZone="Asia/Shanghai" events={[
+      { ...base, interview: true, completed: true },
+      { ...base, id: "task:2", kind: "task", title: "Prepare", dateOn: "2026-12-18", overdue: true },
+      { ...base, id: "deadline:3", kind: "deadline", title: "Apply" },
+      { ...base, id: "step:4", title: "Assessment" },
+    ]} />);
+    const filter = screen.getByRole("combobox", { name: "Filter by event type" });
+    await user.selectOptions(filter, "interview");
+    expect(screen.getByTestId("calendar-event")).toHaveClass("bg-muted");
+    expect(screen.getByLabelText("Completed")).toBeInTheDocument();
+    await user.click(screen.getByTestId("calendar-view-month"));
+    expect(screen.getByLabelText("Completed")).toBeInTheDocument();
+    await user.selectOptions(filter, "task");
+    expect(screen.getByTestId("calendar-event")).toHaveClass("text-destructive");
+    await user.selectOptions(filter, "deadline");
+    expect(screen.getByTestId("calendar-event")).toHaveTextContent("Apply");
+    await user.selectOptions(filter, "step");
+    expect(screen.getByTestId("calendar-event")).toHaveTextContent("Assessment");
+  });
+
   it("pages forward and back to today", async () => {
     const user = userEvent.setup();
     render(<CalendarView timeZone="Asia/Shanghai" events={[base]} />);

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useI18n } from "@/i18n";
@@ -48,14 +48,17 @@ export default function CalendarView({
   );
   const [now, setNow] = useState(() => nowInZone(timeZone));
   const [anchor, setAnchor] = useState(now.today);
+  const [filter, setFilter] = useState("all");
   useEffect(() => {
     const timer = window.setInterval(() => setNow(nowInZone(timeZone)), 60_000);
     return () => window.clearInterval(timer);
   }, [timeZone]);
 
   const byDate = useMemo(
-    () => groupByDate(events.map((item) => placeEvent(item, timeZone))),
-    [events, timeZone],
+    () => groupByDate(events
+      .filter((item) => filter === "all" || filter === (item.interview ? "interview" : item.kind))
+      .map((item) => placeEvent(item, timeZone))),
+    [events, timeZone, filter],
   );
 
   const title = (() => {
@@ -104,10 +107,22 @@ export default function CalendarView({
         <h2 className="min-w-0 truncate text-base font-semibold" data-testid="calendar-title">
           {title}
         </h2>
+        <select
+          aria-label={t("calendar.filter")}
+          className="ml-auto h-8 rounded-md border bg-background px-2 text-sm"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        >
+          {(["all", "interview", "task", "deadline", "step"] as const).map((kind) => (
+            <option key={kind} value={kind}>
+              {kind === "step" ? t("calendar.otherSteps") : t(`calendar.kind_${kind}`)}
+            </option>
+          ))}
+        </select>
         <div
           role="tablist"
           aria-label={t("calendar.viewSwitch")}
-          className="ml-auto inline-flex rounded-md border p-0.5"
+          className="inline-flex rounded-md border p-0.5"
         >
           {CALENDAR_VIEWS.map((mode) => (
             <button
@@ -159,6 +174,24 @@ export default function CalendarView({
   );
 }
 
+function eventStyle(event: PlacedEvent) {
+  if (event.completed) return "border-l-muted-foreground bg-muted text-muted-foreground";
+  if (event.overdue) return "border-l-destructive bg-destructive/10 text-destructive";
+  return KIND_STYLES[event.kind];
+}
+
+function EventTitle({ event }: { event: PlacedEvent }) {
+  const { t } = useI18n();
+  return (
+    <>
+      {event.completed && <Check className="mr-1 inline size-3" aria-label={t("calendar.completed")} />}
+      {event.overdue && <span className="sr-only">{t("calendar.overdue")}</span>}
+      {event.taskDate && <span className="mr-1">{t(`calendar.${event.taskDate}`)}</span>}
+      {event.title}
+    </>
+  );
+}
+
 function EventChip({ event, compact }: { event: PlacedEvent; compact?: boolean }) {
   const { t } = useI18n();
   const time = event.minutes === null ? t("dashboard.allDay") : formatClock(event.minutes);
@@ -169,14 +202,13 @@ function EventChip({ event, compact }: { event: PlacedEvent; compact?: boolean }
       data-testid="calendar-event"
       className={cn(
         "block truncate rounded border-l-2 px-1.5 py-0.5 text-xs hover:brightness-95 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
-        KIND_STYLES[event.kind],
-        event.overdue && "ring-1 ring-destructive/50",
+        eventStyle(event),
       )}
     >
       {!compact && event.minutes !== null && (
         <span className="mr-1 tabular-nums text-muted-foreground">{time}</span>
       )}
-      {event.title}
+      <EventTitle event={event} />
     </Link>
   );
 }
@@ -320,11 +352,10 @@ function TimeGrid({
                     title={[formatClock(event.minutes), event.title, event.detail].filter(Boolean).join(" · ")}
                     className={cn(
                       "flex h-full flex-col overflow-hidden rounded border-l-2 px-1.5 py-0.5 text-xs hover:brightness-95 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
-                      KIND_STYLES[event.kind],
-                      event.overdue && "ring-1 ring-destructive/50",
+                      eventStyle(event),
                     )}
                   >
-                    <span className="truncate font-medium">{event.title}</span>
+                    <span className="truncate font-medium"><EventTitle event={event} /></span>
                     <span className="truncate text-muted-foreground">
                       {formatClock(event.minutes)}
                       {event.detail ? ` · ${event.detail}` : ""}
