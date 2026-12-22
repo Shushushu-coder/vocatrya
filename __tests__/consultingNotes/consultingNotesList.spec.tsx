@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ConsultingNotesClient } from "@/components/consulting-notes/ConsultingNotesClient";
 import type { CareerConsultingNoteDTO } from "@/lib/consultingNotes/types";
@@ -48,28 +48,45 @@ beforeEach(() => {
 });
 
 describe("ConsultingNotesClient", () => {
-  it("renders the note wall with date, advisor pill, highlights and preview", () => {
+  it("renders structured highlights without body text when highlights exist, and falls back to body preview when empty", () => {
     render(
       <ConsultingNotesClient
-        initialNotes={[note({})]}
+        initialNotes={[
+          note({}),
+          note({
+            id: "note-no-hl",
+            title: "Raw transcript note",
+            highlights: [],
+            content: "只有正文没有高亮时的兜底摘要。",
+          }),
+        ]}
         advisorSuggestions={suggestions}
       />,
     );
 
     expect(screen.getByTestId("consulting-notes")).toBeInTheDocument();
-    const card = screen.getByTestId("consulting-note-card-note-1");
-    expect(card).toHaveTextContent("Coffee chat");
-    expect(card).toHaveTextContent("张学长 · 前大厂数据负责人");
-    expect(card).toHaveTextContent("看重业务 sense");
-    expect(card).toHaveTextContent("聊了转行路径。");
+
+    const cardWithHighlights = screen.getByTestId("consulting-note-card-note-1");
+    expect(cardWithHighlights).toHaveTextContent("Coffee chat");
+    expect(cardWithHighlights).toHaveTextContent("张学长 · 前大厂数据负责人");
+    expect(cardWithHighlights).toHaveTextContent("01");
+    expect(cardWithHighlights).toHaveTextContent("看重业务 sense");
+    expect(cardWithHighlights).toHaveTextContent("02");
+    expect(cardWithHighlights).toHaveTextContent("准备 STAR 故事");
+    expect(cardWithHighlights).not.toHaveTextContent("聊了转行路径。");
+    expect(cardWithHighlights).toHaveTextContent(/Full notes/);
+
+    const cardWithoutHighlights = screen.getByTestId("consulting-note-card-note-no-hl");
+    expect(cardWithoutHighlights).toHaveTextContent("只有正文没有高亮时的兜底摘要。");
   });
 
-  it("filters by archive tab and keyword search", async () => {
+  it("filters by archive tab, tag pills, and keyword search", async () => {
     const user = userEvent.setup();
     render(
       <ConsultingNotesClient
         initialNotes={[
-          note({ id: "active-1", title: "Active note" }),
+          note({ id: "active-1", title: "Active note", tags: ["Strategy"] }),
+          note({ id: "active-2", title: "Second note", tags: ["Resume"] }),
           note({
             id: "archived-1",
             title: "Archived note",
@@ -81,17 +98,28 @@ describe("ConsultingNotesClient", () => {
     );
 
     expect(screen.getByText("Active note")).toBeInTheDocument();
+    expect(screen.getByText("Second note")).toBeInTheDocument();
     expect(screen.queryByText("Archived note")).not.toBeInTheDocument();
+
+    // Filter by clicking a tag in the tag bar
+    const tagBar = screen.getByTestId("consulting-notes-tag-bar");
+    await user.click(within(tagBar).getByRole("button", { name: /#Strategy/ }));
+    expect(screen.getByText("Active note")).toBeInTheDocument();
+    expect(screen.queryByText("Second note")).not.toBeInTheDocument();
+
     await user.click(screen.getByTestId("consulting-notes-tab-archived"));
     expect(screen.queryByText("Active note")).not.toBeInTheDocument();
     expect(screen.getByText("Archived note")).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText(/Search notes/), "zzz-no-match");
     expect(screen.queryByText("Archived note")).not.toBeInTheDocument();
-    expect(screen.getByText("No consulting notes yet")).toBeInTheDocument();
+    expect(screen.getByText("No matching notes")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Archived note")).toBeInTheDocument();
   });
 
-  it("creates a note through the dialog and sends the full payload", async () => {
+  it("creates a note through the sheet and supports highlight keyboard shortcuts", async () => {
     const user = userEvent.setup();
     const created = note({ id: "note-new", title: "New note" });
     mocks.createConsultingNoteAction.mockResolvedValue({ success: true, data: created });
@@ -103,7 +131,15 @@ describe("ConsultingNotesClient", () => {
 
     await user.type(screen.getByLabelText("Title"), "New note");
     await user.click(screen.getByRole("button", { name: "Add highlight" }));
-    await user.type(screen.getByLabelText("Highlight 1"), "Key takeaway");
+    const hl1 = screen.getByLabelText("Highlight 1");
+    await user.type(hl1, "Key takeaway{Enter}");
+
+    // Enter creates and focuses Highlight 2; Backspace on empty removes it
+    const hl2 = screen.getByLabelText("Highlight 2");
+    expect(hl2).toHaveFocus();
+    await user.keyboard("{Backspace}");
+    expect(screen.queryByLabelText("Highlight 2")).not.toBeInTheDocument();
+
     await user.click(screen.getByTestId("consulting-note-save"));
 
     await waitFor(() =>
@@ -122,9 +158,18 @@ describe("ConsultingNotesClient", () => {
     ).toBeInTheDocument();
   });
 
-  it("edits an existing note and prefills the advisor background from history", async () => {
+  it("opens read-only viewer on card click, syncs pin state, and edits via Edit button", async () => {
     const user = userEvent.setup();
-    const updated = note({ title: "Updated title" });
+    const pinnedNote = note({
+      advisorName: "",
+      advisorBackground: "",
+      pinnedAt: "2026-12-22T00:00:00.000Z",
+    });
+    const updated = note({ title: "Updated title", pinnedAt: "2026-12-22T00:00:00.000Z" });
+    mocks.setConsultingNotePinnedAction.mockResolvedValue({
+      success: true,
+      data: pinnedNote,
+    });
     mocks.updateConsultingNoteAction.mockResolvedValue({ success: true, data: updated });
     render(
       <ConsultingNotesClient
@@ -133,7 +178,20 @@ describe("ConsultingNotesClient", () => {
       />,
     );
 
+    // Card click opens read-only viewer with rendered markdown body
     await user.click(screen.getByTestId("consulting-note-card-note-1"));
+    const viewer = await screen.findByTestId("consulting-note-viewer");
+    expect(viewer).toBeInTheDocument();
+    expect(within(viewer).getByTestId("md-preview")).toHaveTextContent("聊了转行路径。");
+
+    // Pinning inside viewer updates the viewer button to Unpin immediately
+    await user.click(within(viewer).getByRole("button", { name: "Pin" }));
+    await waitFor(() =>
+      expect(within(viewer).getByRole("button", { name: "Unpin" })).toBeInTheDocument(),
+    );
+
+    // Clicking Edit transitions to edit mode
+    await user.click(screen.getByTestId("consulting-note-edit-trigger"));
     const dialog = await screen.findByTestId("consulting-note-dialog");
     expect(dialog).toBeInTheDocument();
 
