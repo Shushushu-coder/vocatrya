@@ -98,10 +98,49 @@ function parseSavedShortcuts(raw: string | null): string[] {
   }
 }
 
+// The desktop backend binds an ephemeral loopback port each launch, so the
+// renderer origin — and with it localStorage — changes every run. The
+// Electron preload bridge keeps the pinned ids in the app-owned device
+// config file; localStorage remains the web/dev fallback and a one-time
+// migration source for the last reachable origin.
+function readRawQuickShortcutSnapshot(): string | null {
+  if (typeof window === "undefined") return null;
+  const bridge = window.vocatryaQuickShortcutsPreferences;
+  if (!bridge) return window.localStorage.getItem(STORAGE_KEY);
+  try {
+    const saved = bridge.read();
+    if (saved !== null) return saved;
+    const legacy = window.localStorage.getItem(STORAGE_KEY);
+    if (!legacy) return null;
+    const migrated = migrateLegacySnapshot(legacy);
+    return migrated === null ? null : bridge.write(migrated);
+  } catch {
+    return window.localStorage.getItem(STORAGE_KEY);
+  }
+}
+
+function migrateLegacySnapshot(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !Array.isArray((parsed as { items?: unknown }).items)
+    ) {
+      return null;
+    }
+    return JSON.stringify({
+      items: normalizeShortcutIds((parsed as { items: unknown[] }).items),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function readQuickShortcutIds(): string[] {
   if (typeof window === "undefined") return [...DEFAULT_QUICK_SHORTCUT_IDS];
   try {
-    return parseSavedShortcuts(window.localStorage.getItem(STORAGE_KEY));
+    return parseSavedShortcuts(readRawQuickShortcutSnapshot());
   } catch {
     return [...DEFAULT_QUICK_SHORTCUT_IDS];
   }
@@ -114,11 +153,16 @@ export function writeQuickShortcutIds(nextIds: readonly string[]): string[] {
       ? normalized
       : [...DEFAULT_QUICK_SHORTCUT_IDS];
   if (typeof window !== "undefined") {
+    const raw = JSON.stringify({ items: safe });
+    if (window.vocatryaQuickShortcutsPreferences) {
+      try {
+        window.vocatryaQuickShortcutsPreferences.write(raw);
+      } catch {
+        // Fall through to the localStorage mirror; the event still updates live UI.
+      }
+    }
     try {
-      window.localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ items: safe }),
-      );
+      window.localStorage.setItem(STORAGE_KEY, raw);
     } catch {
       // Ignore quota / private-mode storage failures; live event still fires.
     }
@@ -129,6 +173,15 @@ export function writeQuickShortcutIds(nextIds: readonly string[]): string[] {
 
 export function resetQuickShortcutsPreference(): string[] {
   if (typeof window !== "undefined") {
+    if (window.vocatryaQuickShortcutsPreferences) {
+      try {
+        window.vocatryaQuickShortcutsPreferences.write(
+          JSON.stringify({ items: DEFAULT_QUICK_SHORTCUT_IDS }),
+        );
+      } catch {
+        // ignore
+      }
+    }
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
