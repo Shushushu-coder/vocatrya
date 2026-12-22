@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.8](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.7...v1.6.8) (2026-12-22)
+
+
+### Features
+
+* add interviewed companies metric to board totals
+* polish card hierarchy, tag filter and read-only sheet
+
+### Other Changes
+
+* add bilingual notes for 1.6.8
+
+
 ## [1.6.7](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.6...v1.6.7) (2026-12-22)
 
 
