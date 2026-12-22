@@ -7,6 +7,7 @@ import {
   Award,
   BellRing,
   BriefcaseBusiness,
+  Building2,
   CalendarClock,
   ListTodo,
   MessagesSquare,
@@ -90,6 +91,12 @@ export default function BoardTotals({
         icon: MessagesSquare,
         label: t("dashboard.statInterviewRoundsDone"),
         value: board.interview.completedRounds,
+      },
+      {
+        key: "interviewedCompanies",
+        icon: Building2,
+        label: t("dashboard.statInterviewedCompanies"),
+        value: board.interview.interviewedCompanies,
       },
       {
         key: "interviewScheduled",
@@ -258,7 +265,16 @@ function MetricRows({
                     {[row.company, row.title].filter(Boolean).join(" · ")}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {row.label || status || (!row.jobId && t("nav.tasks"))}
+                    {row.roundCount != null
+                      ? [
+                          t("dashboard.interviewedCompanyRounds", {
+                            count: row.roundCount,
+                          }),
+                          status,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : row.label || status || (!row.jobId && t("nav.tasks"))}
                   </span>
                 </span>
                 {row.date && (

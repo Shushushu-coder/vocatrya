@@ -71,6 +71,8 @@ export type InsightInterviewMetric =
       /** M4a: INTERVIEW steps at status COMPLETED. EVIDENCED migration rows
        *  are not COMPLETED and therefore never counted (D2). */
       completedRounds: number;
+      /** Distinct companies with at least one COMPLETED interview round. */
+      interviewedCompanies: number;
       /** M4b: INTERVIEW steps at PENDING/IN_PROGRESS — scheduled or in flight. */
       scheduledRounds: number;
     }
@@ -129,6 +131,7 @@ export type InsightRow = {
   label?: string;
   status?: string;
   date?: string | null;
+  roundCount?: number;
 };
 
 export type InsightDetails = Record<
@@ -137,6 +140,7 @@ export type InsightDetails = Record<
   | "applied"
   | "offers"
   | "interviews"
+  | "interviewedCompanies"
   | "interviewScheduled"
   | "awaitingReflection"
   | "followUps"
@@ -342,6 +346,7 @@ export async function loadCareerInsights(
     applied: [],
     offers: [],
     interviews: [],
+    interviewedCompanies: [],
     interviewScheduled: [],
     awaitingReflection: [],
     followUps: tasks.followUps,
@@ -409,12 +414,23 @@ export async function loadCareerInsights(
     ]);
     appliedAttempts = attemptCount;
     const jobs = new Map(positions.map((row) => [row.jobId, row]));
+    const companyMap = new Map<
+      string,
+      {
+        company: string;
+        jobId: string;
+        titles: Set<string>;
+        status: string;
+        date: string | null;
+        roundCount: number;
+      }
+    >();
     for (const step of steps) {
       const job = jobs.get(step.applicationAttempt.jobOpportunityId);
       if (!job) continue;
       const done = step.status === PROCESS_STEP_STATUS.COMPLETED;
       const at = step.scheduledAt ?? (done ? step.completedAt : null);
-      const date = at && dayOf(at);
+      const date = at ? dayOf(at) : null;
       const row = {
         jobId: job.jobId,
         title: job.title,
@@ -423,11 +439,44 @@ export async function loadCareerInsights(
         date,
       };
       if (done && date) rounds.set(date, (rounds.get(date) ?? 0) + 1);
+      if (done) {
+        const key = job.company.trim().toLowerCase() || job.companyId;
+        const existing = companyMap.get(key);
+        if (!existing) {
+          companyMap.set(key, {
+            company: job.company,
+            jobId: job.jobId,
+            titles: new Set([job.title]),
+            status: job.status,
+            date,
+            roundCount: 1,
+          });
+        } else {
+          existing.roundCount += 1;
+          existing.titles.add(job.title);
+          if (date && (!existing.date || date > existing.date)) {
+            existing.date = date;
+            existing.jobId = job.jobId;
+            existing.status = job.status;
+          }
+        }
+      }
       (done ? details.interviews : details.interviewScheduled).push(row);
+    }
+    for (const entry of companyMap.values()) {
+      details.interviewedCompanies.push({
+        jobId: entry.jobId,
+        company: entry.company,
+        title: entry.titles.size === 1 ? [...entry.titles][0] : "",
+        status: entry.status,
+        date: entry.date,
+        roundCount: entry.roundCount,
+      });
     }
     interview = {
       scope: "rounds",
       completedRounds: details.interviews.length,
+      interviewedCompanies: details.interviewedCompanies.length,
       scheduledRounds: details.interviewScheduled.length,
     };
     if (awaiting) {
@@ -489,6 +538,11 @@ export async function loadCareerInsights(
   details.followUps.sort(byDate);
   details.interviewScheduled.sort(byDate);
   details.interviews.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  details.interviewedCompanies.sort(
+    (a, b) =>
+      (b.date ?? "").localeCompare(a.date ?? "") ||
+      (b.roundCount ?? 0) - (a.roundCount ?? 0),
+  );
   details.awaitingReflection.sort((a, b) =>
     (b.date ?? "").localeCompare(a.date ?? ""),
   );

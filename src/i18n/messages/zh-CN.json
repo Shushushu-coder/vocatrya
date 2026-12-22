@@ -524,6 +524,8 @@
     "statAppliedAttemptsUnavailable": "无独立申请次数记录",
     "appliedAttemptsLine": "共 {count} 次投递",
     "statInterviewRoundsDone": "已进行面试轮次",
+    "statInterviewedCompanies": "已面试公司",
+    "interviewedCompanyRounds": "已进行 {count} 轮",
     "statInterviewRoundsScheduled": "待进行面试轮次",
     "statInterviewingPositions": "面试中职位",
     "statInterviewingPositionsNote": "按职位计，无面试轮次记录",

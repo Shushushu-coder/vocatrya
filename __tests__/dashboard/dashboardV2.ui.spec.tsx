@@ -202,7 +202,12 @@ describe("BoardTotals", () => {
         inProgress: 6,
         appliedPositions: 5,
         appliedAttempts: 7,
-        interview: { scope: "rounds", completedRounds: 2, scheduledRounds: 1 },
+        interview: {
+          scope: "rounds",
+          completedRounds: 2,
+          interviewedCompanies: 1,
+          scheduledRounds: 1,
+        },
         offersCurrent: 1,
       },
       statusDistribution: [],
@@ -219,6 +224,9 @@ describe("BoardTotals", () => {
     expect(screen.getByTestId("board-total-applied")).toHaveTextContent("5");
     expect(screen.getByTestId("board-total-interviews")).toHaveTextContent("2");
     expect(
+      screen.getByTestId("board-total-interviewedCompanies"),
+    ).toHaveTextContent("1");
+    expect(
       screen.getByTestId("board-total-interviewScheduled"),
     ).toHaveTextContent("1");
     expect(screen.getByTestId("board-total-offers")).toHaveTextContent("1");
@@ -234,6 +242,9 @@ describe("BoardTotals", () => {
         { jobId: "j1", title: "Engineer", label: "Round one" },
         { jobId: "j1", title: "Engineer", label: "Round two" },
       ],
+      interviewedCompanies: [
+        { jobId: "j1", company: "Acme", title: "Engineer", roundCount: 2 },
+      ],
       interviewScheduled: [{ jobId: "j2", title: "Designer" }],
     };
     render(<BoardTotals insights={payload} />);
@@ -242,6 +253,15 @@ describe("BoardTotals", () => {
     expect(dialog.getAllByRole("link")).toHaveLength(2);
     expect(dialog.getAllByRole("link")[0]).toHaveAttribute("href", "/dashboard/myjobs/j1");
     expect(dialog.queryByText("Designer")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(
+      within(screen.getByTestId("board-total-interviewedCompanies")).getByRole(
+        "button",
+      ),
+    );
+    const companyDialog = within(screen.getByRole("dialog"));
+    expect(companyDialog.getByText("Acme · Engineer")).toBeInTheDocument();
+    expect(companyDialog.getByText("2 rounds completed")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     await user.click(within(screen.getByTestId("board-total-interviewScheduled")).getByRole("button"));
     expect(within(screen.getByRole("dialog")).getByText("Designer")).toBeInTheDocument();

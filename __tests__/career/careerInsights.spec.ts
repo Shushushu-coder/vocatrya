@@ -389,8 +389,75 @@ describe("ab interview rounds (M4a/M4b, D2)", () => {
     expect(result.board.interview).toEqual({
       scope: "rounds",
       completedRounds: 2,
+      interviewedCompanies: 1,
       scheduledRounds: 2,
     });
+    expect(result.details.interviewedCompanies).toEqual([
+      expect.objectContaining({
+        company: "Acme",
+        title: "Interviewing",
+        roundCount: 2,
+      }),
+    ]);
+  });
+
+  it("counts distinct companies with completed interview rounds separately from round count", async () => {
+    const beta = await prisma.company.create({
+      data: { label: "Beta Corp", value: `co-${randomUUID()}`, createdBy: userId },
+    });
+    const gamma = await prisma.company.create({
+      data: { label: "Gamma Pending", value: `co-${randomUUID()}`, createdBy: userId },
+    });
+
+    // Two different roles at Acme with 3 completed rounds total -> 1 company
+    const acmeRole1 = await createOpportunity({ title: "PM" });
+    const acmeAttempt1 = await createAttempt(acmeRole1.id, {
+      stage: ATTEMPT_STAGE.INTERVIEW,
+    });
+    await createStep(acmeAttempt1.id, { status: PROCESS_STEP_STATUS.COMPLETED });
+    await createStep(acmeAttempt1.id, { status: PROCESS_STEP_STATUS.COMPLETED });
+
+    const acmeRole2 = await createOpportunity({ title: "Ops" });
+    const acmeAttempt2 = await createAttempt(acmeRole2.id, {
+      stage: ATTEMPT_STAGE.INTERVIEW,
+    });
+    await createStep(acmeAttempt2.id, { status: PROCESS_STEP_STATUS.COMPLETED });
+
+    // One role at Beta Corp with 1 completed round -> 2nd company
+    const betaRole = await prisma.jobOpportunity.create({
+      data: { userId, companyId: beta.id, title: "Engineer" },
+    });
+    const betaAttempt = await createAttempt(betaRole.id, {
+      stage: ATTEMPT_STAGE.INTERVIEW,
+    });
+    await createStep(betaAttempt.id, { status: PROCESS_STEP_STATUS.COMPLETED });
+
+    // Gamma only has a PENDING round -> does NOT count as interviewed company
+    const gammaRole = await prisma.jobOpportunity.create({
+      data: { userId, companyId: gamma.id, title: "Designer" },
+    });
+    const gammaAttempt = await createAttempt(gammaRole.id, {
+      stage: ATTEMPT_STAGE.INTERVIEW,
+    });
+    await createStep(gammaAttempt.id, { status: PROCESS_STEP_STATUS.PENDING });
+
+    const result = await insights(FEATURE_ON);
+    expect(result.board.interview).toEqual({
+      scope: "rounds",
+      completedRounds: 4,
+      interviewedCompanies: 2,
+      scheduledRounds: 1,
+    });
+    expect(result.details.interviewedCompanies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ company: "Acme", title: "", roundCount: 3 }),
+        expect.objectContaining({
+          company: "Beta Corp",
+          title: "Engineer",
+          roundCount: 1,
+        }),
+      ]),
+    );
   });
 });
 
@@ -589,6 +656,7 @@ describe("empty account", () => {
     expect(result.board.interview).toEqual({
       scope: "rounds",
       completedRounds: 0,
+      interviewedCompanies: 0,
       scheduledRounds: 0,
     });
     expect(result.firstAppliedByDay).toEqual([]);
