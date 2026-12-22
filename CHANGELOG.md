@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.7](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.6...v1.6.7) (2026-12-22)
+
+
+### Features
+
+* add ServerChan WeChat push and ICS calendar export
+
+### Other Changes
+
+* add bilingual notes for 1.6.7
+
+
 ## [1.6.6](https://github.com/Shushushu-coder/vocatrya/compare/v1.6.5...v1.6.6) (2026-12-18)
 
 
