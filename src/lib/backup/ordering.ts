@@ -92,6 +92,7 @@ export type BackupModel =
   | "AbMigrationState"
   | "JobSearchPreference"
   | "PresentationDeck"
+  | "CareerConsultingNote"
   | "RecruitmentCampaign"
   | "JobOpportunity"
   | "PatrolSource"
@@ -529,6 +530,14 @@ export const MODEL_SPECS: Record<BackupModel, ModelSpec> = {
   // when the referenced source row is present in the same backup.
   PresentationDeck: {
     delegate: "presentationDeck",
+    owner: "userId",
+    fks: {},
+    scope: byUser,
+  },
+  // Consulting notes are standalone user content: no foreign keys, the
+  // embedded advisor fields are intentionally not a relation.
+  CareerConsultingNote: {
+    delegate: "careerConsultingNote",
     owner: "userId",
     fks: {},
     scope: byUser,
@@ -1035,6 +1044,7 @@ export const INSERT_ORDER: BackupModel[] = [
   "AbMigrationState",
   "JobSearchPreference",
   "PresentationDeck",
+  "CareerConsultingNote",
   "RecruitmentCampaign",
   "JobOpportunity",
   "JobDescriptionVersion",
@@ -1241,6 +1251,7 @@ export const EMPTINESS_MODELS: BackupModel[] = [
   "CandidateProfile",
   "JobSearchPreference",
   "PresentationDeck",
+  "CareerConsultingNote",
   "MatchAnalysis",
   "ApplicationAttempt",
   "InterviewSession",

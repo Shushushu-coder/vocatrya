@@ -4371,6 +4371,12 @@
       "description": "用于项目、SOP 与复盘的结构化可编辑演示文稿。",
       "available": "可用",
       "cta": "打开 Deck"
+    },
+    "consultingNotes": {
+      "name": "职业咨询笔记",
+      "description": "用笔记卡片记录职业咨询、前辈 Coffee Chat 的人物背景、核心 Highlight 与完整正文。",
+      "available": "可用",
+      "cta": "打开笔记"
     }
   },
   "careerProfileTabs": {
@@ -5033,6 +5039,55 @@
       "HTTP_429": "官网限制了请求频率。请稍后刷新此源。",
       "PATROL_PROBE_FAILED": "无法探测该页面",
       "PATROL_RUN_FAILED": "巡检执行失败"
+    }
+  },
+  "consultingNotes": {
+    "title": "职业咨询笔记",
+    "description": "记录与前辈、行业人士的咨询：人物背景、核心要点与完整笔记。",
+    "newNote": "新建笔记",
+    "searchPlaceholder": "搜索笔记、人物、标签、要点…",
+    "active": "活跃",
+    "archivedFilter": "已归档",
+    "archived": "已归档",
+    "restored": "已恢复",
+    "empty": "还没有咨询笔记",
+    "emptyHint": "把下一次 Coffee Chat 里的人物、要点和想法记下来。",
+    "createFirst": "写第一条笔记",
+    "untitled": "未命名笔记",
+    "moreHighlights": "还有 {count} 条高亮",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "archive": "归档",
+    "restore": "恢复",
+    "saved": "笔记已保存",
+    "saving": "保存中…",
+    "save": "保存",
+    "editNote": "编辑笔记",
+    "formHint": "标题、高亮或正文，任意一项即可保存。",
+    "form": {
+      "title": "标题",
+      "titlePlaceholder": "例如：与数据方向学长的交流",
+      "consultedOn": "咨询日期",
+      "today": "今天",
+      "advisorName": "咨询对象 / 称呼",
+      "advisorNamePlaceholder": "例如：某大厂 P8 面试官",
+      "advisorBackground": "人物背景",
+      "advisorBackgroundPlaceholder": "例如：前一线大厂数据负责人",
+      "tags": "标签",
+      "tagsPlaceholder": "输入标签后回车",
+      "removeTag": "移除标签 {tag}",
+      "highlights": "高亮要点",
+      "highlightPlaceholder": "每条一行关键收获",
+      "highlightLabel": "第 {index} 条高亮",
+      "addHighlight": "添加高亮",
+      "moveHighlightUp": "上移高亮",
+      "moveHighlightDown": "下移高亮",
+      "removeHighlight": "删除高亮",
+      "content": "正文",
+      "contentPlaceholder": "完整问答与复盘（支持轻量 Markdown）…",
+      "edit": "编辑",
+      "preview": "预览",
+      "previewEmpty": "暂无内容可预览。"
     }
   },
   "decks": {

@@ -14,6 +14,7 @@ import {
   FolderOpen,
   ListTodo,
   MessageSquare,
+  NotebookPen,
   Plus,
   Presentation,
   Puzzle,
@@ -269,6 +270,15 @@ export default function JourneySection({
       pathKeys: ["extensions.title", "extensions.tabs.companion"],
       href: "/dashboard/extensions/auto-apply",
       icon: ListTodo,
+    },
+    {
+      id: "consultingNotes",
+      labelKey: "consultingNotes.title",
+      descriptionKey: "consultingNotes.description",
+      pathKeys: ["extensions.title", "extensions.tabs.companion"],
+      keywords: "职业咨询 咨询笔记 前辈 师兄 coffee chat mentor consulting notes highlight",
+      href: "/dashboard/extensions/consulting-notes",
+      icon: NotebookPen,
     },
     {
       id: "interview",

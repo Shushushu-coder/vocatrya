@@ -4371,6 +4371,12 @@
       "description": "Structured editable presentations for projects, SOPs, and retrospectives.",
       "available": "Available",
       "cta": "Open decks"
+    },
+    "consultingNotes": {
+      "name": "Career Consulting Notes",
+      "description": "Jot down career consultations, mentor coffee chats, key highlights and full notes.",
+      "available": "Available",
+      "cta": "Open notes"
     }
   },
   "careerProfileTabs": {
@@ -5033,6 +5039,55 @@
       "HTTP_429": "The site is limiting requests. Refresh this source later.",
       "PATROL_PROBE_FAILED": "Could not probe this page",
       "PATROL_RUN_FAILED": "Patrol execution failed"
+    }
+  },
+  "consultingNotes": {
+    "title": "Career Consulting Notes",
+    "description": "Record consultations with mentors and professionals — who they are, the key takeaways, and the full notes.",
+    "newNote": "New note",
+    "searchPlaceholder": "Search notes, people, tags, highlights…",
+    "active": "Active",
+    "archivedFilter": "Archived",
+    "archived": "Archived",
+    "restored": "Restored",
+    "empty": "No consulting notes yet",
+    "emptyHint": "Save the people, highlights and thoughts from your next coffee chat.",
+    "createFirst": "Write your first note",
+    "untitled": "Untitled note",
+    "moreHighlights": "+{count} more highlights",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "archive": "Archive",
+    "restore": "Restore",
+    "saved": "Note saved",
+    "saving": "Saving…",
+    "save": "Save",
+    "editNote": "Edit note",
+    "formHint": "Title, highlights or body — any one is enough to save.",
+    "form": {
+      "title": "Title",
+      "titlePlaceholder": "e.g. Chat with a senior data lead",
+      "consultedOn": "Consulted on",
+      "today": "Today",
+      "advisorName": "Person / alias",
+      "advisorNamePlaceholder": "e.g. senior brother, P8 interviewer",
+      "advisorBackground": "Background",
+      "advisorBackgroundPlaceholder": "e.g. former big-tech data lead",
+      "tags": "Tags",
+      "tagsPlaceholder": "Type a tag, press Enter",
+      "removeTag": "Remove tag {tag}",
+      "highlights": "Highlights",
+      "highlightPlaceholder": "One key takeaway per line",
+      "highlightLabel": "Highlight {index}",
+      "addHighlight": "Add highlight",
+      "moveHighlightUp": "Move highlight up",
+      "moveHighlightDown": "Move highlight down",
+      "removeHighlight": "Remove highlight",
+      "content": "Notes",
+      "contentPlaceholder": "Full questions, answers and reflections (lightweight Markdown supported)…",
+      "edit": "Edit",
+      "preview": "Preview",
+      "previewEmpty": "Nothing to preview yet."
     }
   },
   "decks": {

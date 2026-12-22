@@ -115,6 +115,9 @@ model User {
 
   // DECK-STUDIO user-owned presentation decks (additive backrelation only).
   presentationDecks       PresentationDeck[]
+
+  // CONSULTING-NOTES user-owned career consulting notes (additive backrelation only).
+  careerConsultingNotes   CareerConsultingNote[]
 }
 
 /// Instance-level A+B readiness marker. Runtime enablement reads this row
@@ -1421,6 +1424,39 @@ model PresentationDeck {
 
   @@index([userId, category, archivedAt])
   @@index([userId, pinnedAt])
+}
+
+/// CONSULTING-NOTES user-owned career consulting note. highlightsJson and
+/// tagsJson are Zod-validated serialized string[] payloads; consultedOn is a
+/// DateOnly carrier (YYYY-MM-DD text), never a timestamp.
+model CareerConsultingNote {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// 笔记标题（可选，1-120 字符；留空时卡片展示人物/日期或正文首行回退标题）
+  title             String    @default("")
+  /// 咨询日期，纯日期 YYYY-MM-DD（DateOnly，可选）
+  consultedOn       String?
+
+  /// 人物背景（轻量内嵌，不建独立人物表）
+  advisorName       String    @default("")
+  advisorBackground String    @default("")
+  /// 轻量标签 JSON 数组（string[]，如 ["Coffee Chat", "转行", "谈薪"]，最多 8 个）
+  tagsJson          String    @default("[]")
+
+  /// 核心高亮要点 JSON 数组（string[]，最多 20 条，单条 <= 500 字）
+  highlightsJson    String    @default("[]")
+  /// 笔记正文（纯文本 / Markdown，<= 50,000 字）
+  content           String    @default("")
+
+  pinnedAt          DateTime?
+  archivedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([userId, archivedAt, pinnedAt, updatedAt])
+  @@index([userId, consultedOn])
 }
 
 /// Unified career-fact parent. Service-layer invariant: exactly one type-detail

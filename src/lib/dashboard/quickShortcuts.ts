@@ -32,6 +32,7 @@ export const STATIC_QUICK_SHORTCUT_IDS = [
   "extensionFeishu",
   "extensionEmail",
   "extensionAutoApply",
+  "consultingNotes",
   "interview",
   "startInterview",
 ] as const;

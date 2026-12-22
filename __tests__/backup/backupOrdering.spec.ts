@@ -207,6 +207,7 @@ describe("emptiness models", () => {
       "CandidateAttachment",
       "CandidateProfile",
       "CandidateReferee",
+      "CareerConsultingNote",
       "CareerMaterialItem",
       "Contact",
       "CoverLetter",

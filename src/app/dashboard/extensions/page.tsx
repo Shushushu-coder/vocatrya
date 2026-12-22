@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BookOpen, ClipboardList, ExternalLink, Mail, Mic, Notebook, Presentation } from "lucide-react";
+import { BookOpen, ClipboardList, ExternalLink, Mail, Mic, Notebook, NotebookPen, Presentation } from "lucide-react";
 import { getServerI18n } from "@/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -270,6 +270,37 @@ export default async function ExtensionsPage({
                 data-testid="extensions-decks-cta"
               >
                 {t("extensions.decks.cta")}
+              </Link>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card data-testid="extensions-card-consulting-notes" className="h-full">
+        <CardContent className="flex h-full flex-col gap-3 px-4 py-4">
+          <div className="flex items-center gap-2">
+            <NotebookPen className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">
+              {t("extensions.consultingNotes.name")}
+            </h2>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("extensions.consultingNotes.description")}
+          </p>
+          <Badge
+            variant="secondary"
+            className="w-fit"
+            data-testid="extensions-consulting-notes-status"
+          >
+            {t("extensions.consultingNotes.available")}
+          </Badge>
+          <div className="mt-auto">
+            <Button asChild>
+              <Link
+                href="/dashboard/extensions/consulting-notes"
+                data-testid="extensions-consulting-notes-cta"
+              >
+                {t("extensions.consultingNotes.cta")}
               </Link>
             </Button>
           </div>

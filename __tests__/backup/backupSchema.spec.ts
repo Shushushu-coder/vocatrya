@@ -15,8 +15,8 @@ const validManifest = {
 };
 
 describe("manifest schema", () => {
-  it("pins new backups at format version 20", () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(20);
+  it("pins new backups at format version 21", () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(21);
   });
 
   it("accepts a well-formed v3 manifest", () => {
@@ -241,5 +241,43 @@ describe("data schema", () => {
     expect(parsed.PresentationDeck[0].slidesJson).toBe("[]");
     expect(parsed.PresentationDeck[0].pinnedAt).toBeInstanceOf(Date);
     expect(parsed.PresentationDeck[0].sourceId).toBe("material-1");
+  });
+
+  it("carries v21 consulting note rows and rejects a non-DateOnly consultedOn", () => {
+    const parsed = BackupDataSchema.parse({
+      CareerConsultingNote: [{
+        id: "note-1",
+        title: "Coffee chat",
+        consultedOn: "2026-12-20",
+        advisorName: "张学长",
+        advisorBackground: "前大厂数据负责人",
+        tagsJson: "[\"Coffee Chat\"]",
+        highlightsJson: "[\"看重业务 sense\"]",
+        content: "正文",
+        pinnedAt: null,
+        archivedAt: null,
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      }],
+    });
+    expect(parsed.CareerConsultingNote[0].consultedOn).toBe("2026-12-20");
+    expect(parsed.CareerConsultingNote[0].tagsJson).toBe("[\"Coffee Chat\"]");
+
+    expect(() => BackupDataSchema.parse({
+      CareerConsultingNote: [{
+        id: "note-2",
+        title: "Bad date",
+        consultedOn: "2026-02-30",
+        advisorName: "",
+        advisorBackground: "",
+        tagsJson: "[]",
+        highlightsJson: "[]",
+        content: "x",
+        pinnedAt: null,
+        archivedAt: null,
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      }],
+    })).toThrow();
   });
 });

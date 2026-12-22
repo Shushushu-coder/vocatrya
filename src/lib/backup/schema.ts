@@ -18,8 +18,8 @@ export class BackupError extends Error {
   }
 }
 
-export const BACKUP_FORMAT_VERSION = 20;
-export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] as const;
+export const BACKUP_FORMAT_VERSION = 21;
+export const SUPPORTED_BACKUP_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] as const;
 export type SupportedBackupFormatVersion =
   (typeof SUPPORTED_BACKUP_FORMAT_VERSIONS)[number];
 
@@ -47,6 +47,7 @@ export const ManifestSchema = z.object({
     z.literal(18),
     z.literal(19),
     z.literal(20),
+    z.literal(21),
   ]),
   appVersion: z.string(),
   appName: z.string().optional(),
@@ -842,6 +843,29 @@ const PresentationDeck = z.object({
   slidesJson: str,
   sourceType: optStr,
   sourceId: optStr,
+  pinnedAt: optDt,
+  archivedAt: optDt,
+  createdAt: dt,
+  updatedAt: dt,
+});
+
+// CONSULTING-NOTES user content (format 21). consultedOn is a DateOnly
+// carrier — a plain YYYY-MM-DD string, never a coerced instant. tagsJson and
+// highlightsJson travel verbatim as the service-validated string[] payloads.
+const CareerConsultingNote = z.object({
+  id,
+  title: str,
+  consultedOn: z
+    .string()
+    .nullable()
+    .refine((value) => value === null || parseDateOnly(value) !== null, {
+      message: "Invalid consulting note date",
+    }),
+  advisorName: str,
+  advisorBackground: str,
+  tagsJson: str,
+  highlightsJson: str,
+  content: str,
   pinnedAt: optDt,
   archivedAt: optDt,
   createdAt: dt,
@@ -1677,6 +1701,7 @@ export const BackupDataSchema = z.object({
   AbMigrationState: group(AbMigrationState),
   JobSearchPreference: group(JobSearchPreference),
   PresentationDeck: group(PresentationDeck),
+  CareerConsultingNote: group(CareerConsultingNote),
   RecruitmentCampaign: group(RecruitmentCampaign),
   JobOpportunity: group(JobOpportunity),
   JobDescriptionVersion: group(JobDescriptionVersion),
