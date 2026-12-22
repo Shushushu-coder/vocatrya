@@ -30,6 +30,7 @@ import {
   useSaveStatus,
 } from "@/context/SaveStatusContext";
 import { SaveStatusIndicator } from "@/components/SaveStatusIndicator";
+import { NotificationChannels } from "./NotificationChannels";
 
 // INT-01 owns the shared message bundles; until the declared keys land,
 // t() echoes the key and the paired fallback keeps the page readable.
@@ -422,6 +423,7 @@ function NotificationsSettingsPanel() {
         />
       </div>
 
+      <NotificationChannels />
       <p className="text-sm text-muted-foreground break-words">
         {copy("settings.notificationsFootnote", {
           "zh-CN":

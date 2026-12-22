@@ -31,6 +31,10 @@ export type ReminderSourceType =
 export const REMINDER_OVERDUE_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const REMINDER_CLAIM_BATCH_SIZE = 50;
 
+export function validSendKey(key: unknown): key is string {
+  return typeof key === "string" && /^SCT[A-Za-z0-9_-]{8,200}$/.test(key);
+}
+
 export const NOTIFICATION_LEAD_MINUTES_OPTIONS = [
   0, 15, 30, 60, 120, 1440,
 ] as const;

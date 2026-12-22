@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
+import { useI18n } from "@/i18n";
+import { toastError } from "@/lib/toast";
 import { tickReminders } from "@/actions/reminder.actions";
 import type { ReminderDelivery } from "@/lib/reminders/shared";
 
@@ -12,6 +14,7 @@ const TICK_MS = 60_000;
 // catches up: anchors overdue <24h still fire, older ones are marked EXPIRED
 // server-side.
 export default function ReminderScheduler() {
+  const { locale } = useI18n();
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,6 +51,9 @@ export default function ReminderScheduler() {
           for (const delivery of result.data?.deliveries ?? []) {
             deliver(delivery);
           }
+          if (result.data?.wechatFailed) {
+            toastError(locale === "en" ? "WeChat push failed. Check notification settings." : "微信推送失败，请检查通知设置和 Server酱额度。");
+          }
         }
       } catch {
         // A failed tick is retried on the next interval — nothing is lost.
@@ -82,7 +88,7 @@ export default function ReminderScheduler() {
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
+  }, [locale]);
 
   return null;
 }

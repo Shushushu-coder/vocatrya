@@ -27,6 +27,13 @@ const notificationActions = vi.hoisted(() => ({
   updateNotificationSettings: vi.fn(),
 }));
 vi.mock("@/actions/userSettings.actions", () => notificationActions);
+const channels = vi.hoisted(() => ({
+  getWechatSettings: vi.fn(async () => ({ enabled: false, configured: false, details: false })),
+  updateWechatSettings: vi.fn(),
+  testWechatNotification: vi.fn(async () => true),
+  exportCalendar: vi.fn(async () => ({ count: 0, content: "" })),
+}));
+vi.mock("@/actions/notificationChannels.actions", () => channels);
 
 // DictationSettingsControls loads its config through a server action; the
 // real one depends on the database, so the spec pins a deterministic
@@ -89,6 +96,22 @@ function expectNoInteractiveControls(container: HTMLElement) {
 }
 
 describe("NotificationsSettings — real reminder controls", () => {
+  it("saves private WeChat defaults, clears the secret and handles an empty export", async () => {
+    render(<NotificationsSettings />);
+    const input = await screen.findByLabelText("ServerChan SendKey");
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: "SCT12345678test" } });
+    fireEvent.click(screen.getByLabelText("WeChat reminders"));
+    fireEvent.click(screen.getByText("Save WeChat settings"));
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(channels.updateWechatSettings).toHaveBeenCalledWith({
+      enabled: true, details: false, key: "SCT12345678test",
+    });
+    fireEvent.click(screen.getByText("Test WeChat"));
+    expect(await screen.findByText(/Accepted by ServerChan/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/Export calendar/));
+    expect(await screen.findByText("No upcoming events to export.")).toBeInTheDocument();
+  });
   it("lists the in-app toast feedback as built-in, not configurable", async () => {
     render(<NotificationsSettings />);
     const page = screen.getByTestId("notifications-settings");

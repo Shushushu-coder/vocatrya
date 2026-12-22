@@ -116,3 +116,6 @@ evals/*/_investigate-*
 /BYOK_WINDOWS_SECURE_STORAGE_MIGRATION_DESIGN.md
 /RESUME_EXPORT_CORE_REPORT.md
 /wiki/
+
+# Local encrypted WeChat notification credentials and atomic writes
+*.serverchan-*
