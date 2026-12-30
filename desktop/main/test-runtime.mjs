@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanExcludedPrismaRuntimeArtifacts } from "../scripts/prisma-runtime-filter.cjs";
 
+import { nativeRuntime, packagedResources } from "./native-runtime.js";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 
@@ -12,7 +14,7 @@ export function repoRoot() {
 
 export function assembledBackendRoot() {
   if (process.env.VOCATRYA_PACKAGED_TEST_APP_DIR) {
-    return path.resolve(process.env.VOCATRYA_PACKAGED_TEST_APP_DIR, "resources", "backend");
+    return path.resolve(packagedResources(process.env.VOCATRYA_PACKAGED_TEST_APP_DIR), "backend");
   }
   // Concurrent Vitest files must not delete/reassemble each other's runtime.
   const worker = `${process.pid}-${process.env.VITEST_WORKER_ID || "main"}`;
@@ -46,7 +48,8 @@ export async function ensureAssembledRuntime() {
       inventory.prismaVersion === expectedVersion &&
       JSON.stringify(inventory.migrationNames) === JSON.stringify(expectedNames) &&
       scanExcludedPrismaRuntimeArtifacts(path.join(backendRoot, "prisma-runtime")).length === 0 &&
-      fs.existsSync(path.join(backendRoot, "db-tool.cjs"));
+      fs.existsSync(path.join(backendRoot, "db-tool.cjs")) &&
+      (process.platform !== "darwin" || fs.existsSync(path.join(backendRoot, "node_modules", ".prisma", "client", nativeRuntime().queryEngine)));
   } catch {
     fresh = false;
   }
@@ -56,6 +59,11 @@ export async function ensureAssembledRuntime() {
     }
     const { assemblePrismaRuntime } = await import("../scripts/assemble.mjs");
     assemblePrismaRuntime({ repoRoot: REPO_ROOT, backendRoot });
+    if (process.platform === "darwin") {
+      const engine = path.join("node_modules", ".prisma", "client", nativeRuntime().queryEngine);
+      fs.mkdirSync(path.join(backendRoot, path.dirname(engine)), { recursive: true });
+      fs.copyFileSync(path.join(REPO_ROOT, engine), path.join(backendRoot, engine));
+    }
   }
   const { resolveMigrationRuntime } = await import("./database-migration.js");
   const runtime = resolveMigrationRuntime({ backendRoot });
@@ -64,7 +72,7 @@ export async function ensureAssembledRuntime() {
 
 export function nodeExecutable() {
   if (process.env.VOCATRYA_PACKAGED_TEST_APP_DIR) {
-    return path.resolve(process.env.VOCATRYA_PACKAGED_TEST_APP_DIR, "resources", "runtime", "win32-x64", "node.exe");
+    return path.resolve(packagedResources(process.env.VOCATRYA_PACKAGED_TEST_APP_DIR), nativeRuntime().node);
   }
   return process.execPath;
 }

@@ -12,10 +12,11 @@ function registerWindowThemeIpc({ ipcMain, nativeTheme, window, origin, assetsRo
     }
     if (theme !== "light" && theme !== "dark") throw new Error("Invalid resolved theme");
     if (preference !== "system" && preference !== theme) throw new Error("Invalid theme preference");
-    if (platform !== "win32") return;
+    if (platform !== "win32" && platform !== "darwin") return;
     // Match native chrome for explicit overrides, but leave the OS media query
     // live in System mode so next-themes can keep following system changes.
     nativeTheme.themeSource = preference;
+    if (platform === "darwin") return;
     window.setIcon(path.join(assetsRoot, theme === "dark"
       ? "native-window-light-symbol.ico" : "native-window-dark-symbol.ico"));
     // The caption-button overlay must match the renderer-drawn titlebar,

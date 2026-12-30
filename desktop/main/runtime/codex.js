@@ -132,6 +132,9 @@ function resolveCodexExecutable(
 
 function codexEnv({ profileDir, baseEnv, proxyEnvOptions }) {
   const source = baseEnv || process.env;
+  if (process.platform === "darwin" && profileDir.startsWith("/")) {
+    return buildRuntimeProcessEnvironment({ baseEnv: source, definition: codexDefinition(), profileDir });
+  }
   return applyCodexProxyEnv(
     buildRuntimeProcessEnvironment({
       baseEnv: source,
@@ -155,6 +158,14 @@ function codexArgs({ profileDir, commandArgs }) {
 // it with timeoutMs and cancels through the AbortSignal.
 function buildCodexLoginInvocation({ executablePath, profileDir, baseEnv }) {
   const definition = codexDefinition();
+  if (process.platform === "darwin" && profileDir.startsWith("/") && fs.existsSync(profileDir)) {
+    // An app-specific CODEX_HOME must never share the host Keychain entry.
+    try {
+      fs.writeFileSync(path.join(profileDir, "config.toml"), 'cli_auth_credentials_store = "file"\n', {
+        flag: "wx", mode: 0o600,
+      });
+    } catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
   return {
     executable: executablePath,
     args: codexArgs({ profileDir, commandArgs: definition.commands.login }),

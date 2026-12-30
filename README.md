@@ -18,13 +18,17 @@
   中文 · <a href="./README.en.md">English</a>
 </p>
 
-> **当前版本持续迭代中**：核心求职、简历、AI 助手与桌面更新链路已可用，部分扩展与增量功能仍在持续验收。版本变更见 [更新摘要](release-notes/)。
+<p align="center">
+  <strong><a href="https://github.com/Shushushu-coder/vocatrya/releases/download/v1.6.8/Vocatrya-1.6.8-mac-arm64.zip">下载 Mac 预览版（Apple 芯片，v1.6.8）</a></strong>
+  · <a href="https://github.com/Shushushu-coder/vocatrya/releases/latest">下载 Windows 版（x64）</a>
+  · <a href="./release-notes/">更新摘要</a>
+</p>
 
 ---
 
 ## 这个项目是什么
 
-Vocatrya 是面向中国求职市场的免费开源 Windows 桌面应用，把散落在简历文档、表格和聊天记录里的职业资料、投递进展与面试复盘放到同一条工作流中。业务数据默认保存在本机，需要 AI 帮助时再连接模型服务。
+Vocatrya 是面向中国求职市场的免费开源桌面应用，把散落在简历文档、表格和聊天记录里的职业资料、投递进展与面试复盘放到同一条工作流中。业务数据默认保存在本机，需要 AI 帮助时再连接模型服务。
 
 ## 目录
 
@@ -39,13 +43,23 @@ Vocatrya 是面向中国求职市场的免费开源 Windows 桌面应用，把�
 
 ## 快速开始
 
-系统要求：64 位 Windows 10 或更高版本。
+### macOS 预览版
 
-1. 打开 [GitHub Releases](https://github.com/Shushushu-coder/vocatrya/releases)，选择要安装的版本。
-2. 在该版本的 **Assets** 中下载 `Vocatrya-Setup-<版本>-x64.exe` 安装包。
-3. 双击安装包，按提示完成安装，然后启动 Vocatrya。
+目前提供 **Apple 芯片（M 系列）** 安装包。可在苹果菜单 →「关于本机」查看芯片型号。Intel Mac 尚无可下载的安装包。
 
-安装后，可通过标题栏右上角版本入口检查新版本并执行应用内一键覆盖更新（主进程统一检查、兼容 Windows 系统代理，强制校验同版本 `SHA256SUMS.txt`）；也可以在「设置 → 关于」中按需开启接收内测版（RC）。
+1. 从 [v1.6.8 发布页](https://github.com/Shushushu-coder/vocatrya/releases/tag/v1.6.8) 下载 `Vocatrya-1.6.8-mac-arm64.zip`，解压后将 `Vocatrya.app` 拖到「应用程序」，双击打开。
+2. 预览版使用本地临时签名，未经 Apple 公证。如果 macOS 提示无法验证开发者，请先确认下载来源可信，再按 [Apple 指引](https://support.apple.com/zh-cn/102445) 前往「系统设置 → 隐私与安全性 → 仍要打开」。更新后可能需要再次确认。
+3. 首次启动时创建本机账号。数据默认保存在 `~/Library/Application Support/Vocatrya/`。如需用 AI 账号登录，先安装对应厂商的 CLI，再到「设置 → AI 服务 → Agent 账号登录」连接。也可直接配置 API Key。
+
+**从源码构建**时，请使用 [Mac 预览版源码](https://github.com/Shushushu-coder/vocatrya/tree/3f7a3672c08352b73616fdb4bcf1d9cac34a59c3) 或 `main` 分支。GitHub 按 `v1.6.8` 标签自动生成的 Source code 压缩包早于 Mac 移植。构建命令、CLI 支持范围和测试步骤见 [Mac 指南](desktop/MACOS.md)。
+
+### Windows
+
+支持 64 位 Windows 10 及以上版本。从 [GitHub Releases](https://github.com/Shushushu-coder/vocatrya/releases) 的 **Assets** 下载 `Vocatrya-Setup-<版本>-x64.exe`，双击安装并按提示启动。
+
+### 应用内更新
+
+点击标题栏版本号即可检查更新，下载完成后按提示安装并重启。Mac 版会校验更新包的 Ed25519 签名和 SHA-256 摘要，请将应用放在当前用户可写的目录中。Windows 版会核对同版本的 `SHA256SUMS.txt`。可在「设置 → 关于」中选择接收内测版（RC）。
 
 ## 概览：从准备简历到面试复盘
 

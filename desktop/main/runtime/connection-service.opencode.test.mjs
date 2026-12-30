@@ -160,10 +160,10 @@ afterEach(() => {
 function assertManagedEnv(inv, expectedProfileDir) {
   // All four XDG roots isolate the profile — never OPENCODE_CONFIG_DIR
   // alone, and never a host path.
-  expect(inv.env.XDG_DATA_HOME).toBe(`${expectedProfileDir}\\data`);
-  expect(inv.env.XDG_CONFIG_HOME).toBe(`${expectedProfileDir}\\config`);
-  expect(inv.env.XDG_CACHE_HOME).toBe(`${expectedProfileDir}\\cache`);
-  expect(inv.env.XDG_STATE_HOME).toBe(`${expectedProfileDir}\\state`);
+  expect(inv.env.XDG_DATA_HOME).toBe(path.join(expectedProfileDir, "data"));
+  expect(inv.env.XDG_CONFIG_HOME).toBe(path.join(expectedProfileDir, "config"));
+  expect(inv.env.XDG_CACHE_HOME).toBe(path.join(expectedProfileDir, "cache"));
+  expect(inv.env.XDG_STATE_HOME).toBe(path.join(expectedProfileDir, "state"));
   expect(inv.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
   expect(inv.env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe("1");
   for (const key of [

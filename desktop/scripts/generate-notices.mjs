@@ -78,10 +78,13 @@ export function generateNotices({
   copyLicense(path.join(root, "node_modules", "electron", "LICENSE"), path.join(outputDir, "ELECTRON-LICENSE.txt"), "Electron");
   copyLicense(path.join(root, "node_modules", "prisma", "LICENSE"), path.join(outputDir, "PRISMA-LICENSE.txt"), "Prisma");
   copyLicense(path.join(root, "node_modules", "sharp", "LICENSE"), path.join(outputDir, "SHARP-LICENSE.txt"), "sharp");
-  const sharpWinLicense = path.join(root, "node_modules", "@img", "sharp-win32-x64", "LICENSE");
-  if (fs.existsSync(sharpWinLicense)) {
-    copyLicense(sharpWinLicense, path.join(outputDir, "SHARP-WIN32-LICENSE.txt"), "sharp-win32-x64");
-  }
+  const mac = process.platform === "darwin";
+  const sharpPackage = mac ? `sharp-darwin-${process.arch}` : "sharp-win32-x64";
+  const sharpLicense = path.join(root, "node_modules", "@img", sharpPackage, "LICENSE");
+  const sharpNotice = mac ? "SHARP-DARWIN-LICENSE.txt" : "SHARP-WIN32-LICENSE.txt";
+  if (fs.existsSync(sharpLicense)) copyLicense(sharpLicense, path.join(outputDir, sharpNotice), sharpPackage);
+  const chromium = path.join(root, "node_modules", "electron", "dist", "LICENSES.chromium.html");
+  if (mac && fs.existsSync(chromium)) copyLicense(chromium, path.join(outputDir, "LICENSES.chromium.html"), "Chromium");
   // Bundled fonts (Inter, Noto Sans SC / "Vocatrya Han") are both SIL OFL 1.1;
   // the unmodified license text ships with the font files in public/fonts/.
   copyLicense(path.join(root, "public", "fonts", "OFL.txt"), path.join(outputDir, "FONT-OFL.txt"), "font OFL");
@@ -125,16 +128,16 @@ export function generateNotices({
     projectLicenseText.trim(),
     "",
     "=== Node.js ===",
-    "See NODE-LICENSE.txt (official Node.js Windows x64 archive).",
+    "See NODE-LICENSE.txt (official Node.js archive).",
     "",
     "=== Electron (includes Chromium and Node components redistributed by Electron) ===",
-    "See ELECTRON-LICENSE.txt and LICENSES.chromium.html next to Vocatrya.exe when packaged.",
+    "See ELECTRON-LICENSE.txt and LICENSES.chromium.html.",
     "",
     "=== Prisma ===",
     "See PRISMA-LICENSE.txt.",
     "",
-    "=== sharp / libvips (Windows x64 native runtime) ===",
-    "See SHARP-LICENSE.txt and SHARP-WIN32-LICENSE.txt when present.",
+    "=== sharp / libvips (native runtime) ===",
+    `See SHARP-LICENSE.txt and ${sharpNotice} when present.`,
     "",
     "=== Inter (bundled UI font, Inter-Variable.woff2) ===",
     "Copyright 2016 The Inter Project Authors (https://rsms.me/inter/).",

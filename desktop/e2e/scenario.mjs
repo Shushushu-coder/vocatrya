@@ -10,6 +10,14 @@ export async function assertDesktopSurface(page) {
   await expect(page.getByTestId("desktop-titlebar")).toBeVisible();
 }
 
+async function checkAccount(page, email) {
+  // The collapsed account label shows just the local part. The menu
+  // contains the complete address, including the domain.
+  await page.getByRole("complementary").getByRole("button", { name: "用户菜单", exact: true }).click();
+  await expect(page.getByRole("menu").getByText(email, { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+}
+
 export async function register(page, origin, identity) {
   await page
     .context()
@@ -27,11 +35,7 @@ export async function register(page, origin, identity) {
     .fill(identity.password);
   await page.getByRole("button", { name: "创建账户", exact: true }).click();
   await expect(page).toHaveURL(`${origin}/dashboard`);
-  await expect(
-    page
-      .getByRole("complementary")
-      .getByRole("button", { name: "用户菜单", exact: true }),
-  ).toContainText(identity.email);
+  await checkAccount(page, identity.email);
   console.log("PASS Chinese signup and automatic login");
 }
 
@@ -125,11 +129,7 @@ export async function checkReopen(page, origin, identity) {
   await page.goto(`${origin}/dashboard/settings`);
   await assertDesktopSurface(page);
   await expect(page).toHaveURL(`${origin}/dashboard/settings`);
-  await expect(
-    page
-      .getByRole("complementary")
-      .getByRole("button", { name: "用户菜单", exact: true }),
-  ).toContainText(identity.email);
+  await checkAccount(page, identity.email);
   await expect(page.getByRole("main")).toContainText("显示语言");
   console.log(
     "PASS authenticated account/settings after real application restart",

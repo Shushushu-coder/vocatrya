@@ -83,8 +83,8 @@ const NEW_KEYS: Record<string, [string, string]> = {
     "通知"
   ],
   "settings.notificationsDescription": [
-    "Schedule reminders arrive as Windows system notifications; in-app feedback messages are built in.",
-    "日程提醒以 Windows 系统通知送达；应用内消息反馈为内置机制。"
+    "Schedule reminders appear as system notifications. The app also shows feedback on your actions.",
+    "日程提醒通过系统通知送达。应用内也会显示操作反馈。"
   ],
   "settings.notificationsInAppTitle": [
     "In-app feedback messages",
@@ -103,8 +103,8 @@ const NEW_KEYS: Record<string, [string, string]> = {
     "系统通知"
   ],
   "settings.notificationsSystemDescription": [
-    "Process-step schedules and job deadlines raise a Windows system notification when due. Delivered while the app is running (including minimized or hidden to tray); not delivered after a full quit.",
-    "流程步骤排期与岗位截止在到期时通过 Windows 系统通知提醒。应用运行（含最小化或托盘隐藏）时送达；完全退出后不再送达。"
+    "System notifications remind you when a process step or job deadline is due. Reminders continue when the window is minimized or hidden and stop when you quit the app.",
+    "应用运行期间，系统会在流程步骤和岗位截止时间到达时发送通知。最小化或隐藏窗口不影响提醒，退出应用后提醒停止。"
   ],
   "settings.capabilityNotProvided": [
     "Not provided",

@@ -87,8 +87,8 @@ export function NotificationChannels() {
             onCheckedChange={enabled => { setMessage(""); setDraft({ ...draft, enabled }); }} />
         </div>
         <p className="text-sm text-muted-foreground">
-          {zh ? "在 sct.ftqq.com 绑定微信，填写 Turbo SendKey 并保存。启用后，应用运行时会通过 Server酱发送到期提醒的时间和时区，与 Windows 通知独立。推送失败不会自动重发。"
-            : "Bind WeChat at sct.ftqq.com and save your Turbo SendKey. While running, the app sends reminder times and time zone via ServerChan independently of Windows notifications. Failed pushes are not retried."}
+          {zh ? "在 sct.ftqq.com 绑定微信，填写 Turbo SendKey 并保存。启用后，应用运行时会通过 Server酱发送到期提醒的时间和时区，与系统通知独立。推送失败不会自动重发。"
+            : "Bind WeChat at sct.ftqq.com and save your Turbo SendKey. While running, the app sends reminder times and time zone via ServerChan independently of system notifications. Failed pushes are not retried."}
         </p>
         {error && <p role="alert">{zh ? "无法读取配置，请重新配置或移除。" : "Cannot read settings. Replace or remove the key."}</p>}
         <Input type="password" aria-label="ServerChan SendKey" autoComplete="new-password" disabled={busy}

@@ -4,7 +4,8 @@ const path = require("node:path");
 const { DESKTOP_APP_ID, PRODUCT_NAME } = require("./installer-identity");
 
 const appUserModelId = app.isPackaged ? DESKTOP_APP_ID : `${DESKTOP_APP_ID}.development`;
-app.setAppUserModelId(appUserModelId);
+const isMac = process.platform === "darwin";
+if (process.platform === "win32") app.setAppUserModelId(appUserModelId);
 const {
   DEFAULT_PORT_ATTEMPTS,
   allocateLoopbackPort,
@@ -59,11 +60,11 @@ const { resolveColdStartEntry } = require("./cold-start");
 const { isNavigationAbortError, waitForAllowedNavigation } = require("./navigation-settle");
 const { createQuitCoordinator, flushDefaultSession, runRegisteredReleaseHooks } = require("./shutdown");
 
-// Windows desktop local-data foundation. This resolves BEFORE the
+// Desktop local-data foundation. This resolves BEFORE the
 // single-instance lock and before app ready so the Chromium singleton lock,
 // session state, and os_crypt all live inside the stable local-first root
 // instead of roaming %APPDATA%\Electron (whose stale locks/keys fail closed).
-// Packaged runtime always uses %LOCALAPPDATA%\Vocatrya. Development/POC uses
+// Packaged runtime uses the platform data root. Development/POC uses
 // the foundation only when the internal VOCATRYA_DESKTOP_DATA_ROOT override is
 // set; otherwise the legacy disposable .codex-tmp/desktop-poc layout is kept
 // so the real user profile is never touched during ordinary development.
@@ -332,7 +333,7 @@ if (!singleInstance) {
     if (foundationConfig) {
       fs.mkdirSync(foundationConfig.logDirectory, { recursive: true });
       logDirectory = foundationConfig.logDirectory;
-      // Secrets resolve only after app ready with DPAPI-backed safeStorage.
+      // Secrets resolve only after app ready with OS-backed safeStorage.
       // Fail-closed: corruption or unavailable encryption aborts startup
       // without regenerating, deleting, or logging secret values.
       const secrets = loadOrCreateDesktopSecrets({
@@ -460,6 +461,11 @@ if (!singleInstance) {
   }
 
   function desktopIconPath() {
+    if (isMac) {
+      return app.isPackaged
+        ? path.join(process.resourcesPath, "icon.png")
+        : path.join(stateRoot(), "icon.png");
+    }
     return app.isPackaged
       ? path.join(process.resourcesPath, "icon.ico")
       : path.join(__dirname, "..", "assets", "icon.ico");
@@ -538,6 +544,7 @@ if (!singleInstance) {
       // (preload marks documents data-desktop, DesktopTitleBar fills the
       // strip), while the OS keeps the native caption buttons so Snap
       // layouts, hover states, and system hit-testing keep working.
+      ...(isMac ? { titleBarStyle: "hidden", trafficLightPosition: { x: 14, y: 11 } } : {}),
       ...(process.platform === "win32"
         ? {
             titleBarStyle: "hidden",
@@ -625,6 +632,12 @@ if (!singleInstance) {
     void desktopLifecycle.showMainWindow();
   });
 
+  if (isMac) {
+    app.on("activate", () => {
+      if (backendReady && !desktopLifecycle.isQuitting()) void desktopLifecycle.showMainWindow();
+    });
+  }
+
   function readBuildInfo() {
     try {
       const infoPath = path.join(process.resourcesPath, "build-info.json");
@@ -636,13 +649,16 @@ if (!singleInstance) {
 
   app.whenReady().then(async () => {
     try {
-      // The app has no menu-driven features: dropping the default
-      // File/Edit/View/Window menu frees the top of the window for the
-      // custom titlebar. Text-editing accelerators (Ctrl+C/V/X/A/Z/Y) are
-      // native to Chromium edit controls and keep working without it.
-      // Page zoom (Ctrl +/-/0) is not: those accelerators lived on the
-      // View menu, so the shell owns them through webContents.setZoomFactor.
-      Menu.setApplicationMenu(null);
+      // Native macOS menus provide Cmd+Q, Cmd+W and text editing. The
+      // existing zoom controller owns page zoom on both platforms.
+      Menu.setApplicationMenu(isMac ? Menu.buildFromTemplate([
+        { role: "appMenu" },
+        { role: "editMenu" },
+        { role: "windowMenu", submenu: [
+          { role: "minimize" }, { role: "zoom" }, { role: "close" },
+          { type: "separator" }, { role: "front" },
+        ] },
+      ]) : null);
       const startupWindow = createMainWindow();
       const logo = nativeImage.createFromPath(desktopIconPath()).toDataURL();
       splashLoad = startupWindow.loadURL(startupPageUrl(logo)).catch((error) => {
@@ -704,90 +720,94 @@ if (!singleInstance) {
         getWindow: () => mainWindow,
         getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
       });
-      // Self-update (Route A): release resolution, whitelisted HTTPS
-      // download, mandatory SHA256SUMS verification, and the NSIS handoff
-      // all live in the main process. The renderer's bridge can only pick
-      // a channel and start/cancel/install — no paths or URLs cross it.
-      const updateLogPath = path.join(
-        foundationLayout ? foundationLayout.logsDir : path.join(stateRoot(), "logs"),
-        "app-update.log",
-      );
-      appUpdateService = createAppUpdateService({
-        app,
-        electronNet: net,
-        cacheDir: path.join(foundationLayout ? foundationLayout.tmpDir : path.join(stateRoot(), "tmp"), "updates"),
-        channelStore: createUpdateChannelStore({
-          filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), UPDATE_CHANNEL_FILE_NAME),
-        }),
-        logFilePath: updateLogPath,
-        emitState: (snapshot) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("appUpdate:progress", snapshot);
-          }
-        },
-        // The verified handoff quits through the shared lifecycle path so
-        // the quit coordinator drains hooks and kills the backend tree
-        // before the staged NSIS process takes over.
-        requestQuit: () => desktopLifecycle.quit(),
-        logger: console,
-      });
-      registerAppUpdateIpc(ipcMain, {
-        service: appUpdateService,
-        getWindow: () => mainWindow,
-        getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
-      });
-      appUpdateStartupTimer = setTimeout(() => {
-        appUpdateStartupTimer = null;
-        triggerAutomaticUpdateCheck("startup");
-      }, APP_UPDATE_STARTUP_DELAY_MS);
-      if (typeof appUpdateStartupTimer.unref === "function") appUpdateStartupTimer.unref();
-      appUpdateCheckTimer = setInterval(() => {
-        triggerAutomaticUpdateCheck("interval");
-      }, APP_UPDATE_CHECK_INTERVAL_MS);
-      if (typeof appUpdateCheckTimer.unref === "function") appUpdateCheckTimer.unref();
-      if (powerMonitor && typeof powerMonitor.on === "function") {
-        onPowerResume = () => triggerAutomaticUpdateCheck("power-resume");
-        powerMonitor.on("resume", onPowerResume);
+      if (process.platform === "win32" || isMac) {
+        // Self-update (Route A): release resolution, whitelisted HTTPS
+        // download, verification and platform-specific installation handoff
+        // all live in the main process. The renderer's bridge can only pick
+        // a channel and start/cancel/install — no paths or URLs cross it.
+        const updateLogPath = path.join(
+          foundationLayout ? foundationLayout.logsDir : path.join(stateRoot(), "logs"),
+          "app-update.log",
+        );
+        appUpdateService = createAppUpdateService({
+          app,
+          electronNet: net,
+          cacheDir: path.join(foundationLayout ? foundationLayout.tmpDir : path.join(stateRoot(), "tmp"), "updates"),
+          channelStore: createUpdateChannelStore({
+            filePath: path.join(foundationLayout ? foundationLayout.configDir : path.join(stateRoot(), "config"), UPDATE_CHANNEL_FILE_NAME),
+          }),
+          logFilePath: updateLogPath,
+          emitState: (snapshot) => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send("appUpdate:progress", snapshot);
+            }
+          },
+          // The verified handoff quits through the shared lifecycle path so
+          // the quit coordinator drains hooks and kills the backend tree
+          // before the staged NSIS process takes over.
+          requestQuit: () => desktopLifecycle.quit(),
+          logger: console,
+        });
+        registerAppUpdateIpc(ipcMain, {
+          service: appUpdateService,
+          getWindow: () => mainWindow,
+          getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
+        });
+        appUpdateStartupTimer = setTimeout(() => {
+          appUpdateStartupTimer = null;
+          triggerAutomaticUpdateCheck("startup");
+        }, APP_UPDATE_STARTUP_DELAY_MS);
+        if (typeof appUpdateStartupTimer.unref === "function") appUpdateStartupTimer.unref();
+        appUpdateCheckTimer = setInterval(() => {
+          triggerAutomaticUpdateCheck("interval");
+        }, APP_UPDATE_CHECK_INTERVAL_MS);
+        if (typeof appUpdateCheckTimer.unref === "function") appUpdateCheckTimer.unref();
+        if (powerMonitor && typeof powerMonitor.on === "function") {
+          onPowerResume = () => triggerAutomaticUpdateCheck("power-resume");
+          powerMonitor.on("resume", onPowerResume);
+        }
       }
       hostedSessionBroker = await startHostedSessionBroker({ token: internalToken,
         store: createHostedSessionStore({ directory: resolveHostedSessionDirectory({ isPackaged: app.isPackaged, foundationLayout, stateRoot: stateRoot() }), safeStorage, logger: console }),
         logger: console,
       });
-      // Registry-keyed runtime IPC: detection/version/status only. No
-      // arbitrary command execution crosses this boundary.
-      registerRuntimeIpcHandlers(
-        ipcMain,
-        createRuntimeStatusService({ profilesRoot: runtimeProfilesRoot() }),
-      );
-      // Account-login IPC: connection lifecycle operations keyed by
-      // backend-minted tickets. backendPort is read lazily at call time, so
-      // registering before the backend starts is safe. One shared service
-      // instance also backs the internal execution endpoint below.
-      connectionOps = createConnectionOpsService();
-      registerConnectionIpcHandlers(ipcMain, connectionOps, {
-        getWindow: () => mainWindow,
-        getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
-      });
-      // Business TEXT_ONLY execution channel: loopback HTTP endpoint the
-      // backend reaches with the shared internal bearer. Binds before the
-      // backend spawns so its URL can be injected into the backend env.
-      // A bind failure is degradable — business AI reports
-      // RUNTIME_NOT_AVAILABLE instead of aborting app startup.
-      try {
-        const started = await startExecutionServer({
-          token: internalToken,
-          service: connectionOps,
-          diag: (event) => {
-            console.error("[execute-server]", JSON.stringify(event));
-          },
-        });
-        execServer = started.server;
-        execServerUrl = `http://127.0.0.1:${started.port}`;
-      } catch (error) {
-        console.error(
-          "AI execution channel failed to bind; business AI execution is unavailable",
-          error,
+      if (process.platform === "win32" || isMac) {
+        // Registry-keyed runtime IPC: detection/version/status only. No
+        // arbitrary command execution crosses this boundary.
+        registerRuntimeIpcHandlers(
+          ipcMain,
+          createRuntimeStatusService({ profilesRoot: runtimeProfilesRoot() }),
         );
+        // Account-login IPC: connection lifecycle operations keyed by
+        // backend-minted tickets. backendPort is read lazily at call time, so
+        // registering before the backend starts is safe. One shared service
+        // instance also backs the internal execution endpoint below.
+        connectionOps = createConnectionOpsService();
+        registerConnectionIpcHandlers(ipcMain, connectionOps, {
+          getWindow: () => mainWindow,
+          getOrigin: () => backendPort ? `http://127.0.0.1:${backendPort}` : null,
+        });
+        // Business TEXT_ONLY execution channel: loopback HTTP endpoint the
+        // backend reaches with the shared internal bearer. Binds before the
+        // backend spawns so its URL can be injected into the backend env.
+        // A bind failure is degradable — business AI reports
+        // RUNTIME_NOT_AVAILABLE instead of aborting app startup.
+        try {
+          const started = await startExecutionServer({
+            token: internalToken,
+            service: connectionOps,
+            diag: (event) => {
+              console.error("[execute-server]", JSON.stringify(event));
+            },
+          });
+          execServer = started.server;
+          execServerUrl = `http://127.0.0.1:${started.port}`;
+        } catch (error) {
+          console.error(
+            "AI execution channel failed to bind; business AI execution is unavailable",
+            error,
+          );
+        }
       }
       // BYOK credential broker: the backend's safeStorage seal/unseal
       // oracle for OS-protected API keys. A bind failure is degradable —

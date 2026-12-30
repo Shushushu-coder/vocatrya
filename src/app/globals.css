@@ -22,6 +22,15 @@
 html[data-desktop="true"] .desktop-titlebar {
   display: flex;
 }
+/* Window controls on macOS have a fixed size in screen points. */
+html[data-desktop="true"][data-platform="darwin"] {
+  --desktop-titlebar-height: max(2.25rem, calc(36px / var(--desktop-zoom, 1)));
+}
+html[data-platform="darwin"] .desktop-titlebar {
+  height: var(--desktop-titlebar-height);
+  padding-left: calc(88px / var(--desktop-zoom, 1));
+  padding-right: 0.5rem;
+}
 /* The Electron shell presents the global actions inside DesktopTitleBar
    (portaled by TitleBarActions), so the in-header fallback row must not
    render a second toolbar there. Same data-desktop gate as the titlebar. */

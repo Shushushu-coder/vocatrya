@@ -812,6 +812,12 @@ function AiConnectionsCard() {
               </span>
             </div>
 
+            {runtimeState?.state === "READY" && (
+              <p className="hidden text-sm text-muted-foreground [html[data-platform=darwin]_&]:block">
+                {t("settings.aiConnMacLogin")}
+              </p>
+            )}
+
             {/* Unified install/update UX: NOT_INSTALLED and BROKEN surface
                 the registry's install metadata; UPDATE_AVAILABLE surfaces
                 update metadata. Install/update never runs implicitly — the

@@ -186,6 +186,10 @@ describe("managed profile skeleton + config", () => {
 
   it("materializes the AppData skeleton the CLI canonicalizes", () => {
     ensureDevinProfileSkeleton(dir);
+    if (process.platform === "darwin") {
+      expect(fs.statSync(path.join(dir, "home", "Library", "Application Support", "devin")).isDirectory()).toBe(true);
+      return;
+    }
     expect(
       fs.statSync(path.join(dir, "home", "AppData", "Roaming")).isDirectory(),
     ).toBe(true);

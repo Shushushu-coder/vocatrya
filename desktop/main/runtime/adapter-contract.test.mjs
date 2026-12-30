@@ -425,7 +425,7 @@ describe("adapter contract — smoke invariants", () => {
         GITHUB_TOKEN: "ghp_poison",
       };
       const inv = adapter.buildSmokeInvocation({
-        executable: "C:\\fake\\rt.exe",
+        executablePath: "C:\\fake\\rt.exe",
         profileDir,
         workingDirectory,
         model: "test-model",
@@ -469,7 +469,7 @@ describe("adapter contract — smoke invariants", () => {
         GITHUB_TOKEN: "ghp_poison",
       };
       const inv = adapter.buildTextInvocation({
-        executable: "C:\\fake\\rt.exe",
+        executablePath: "C:\\fake\\rt.exe",
         profileDir,
         workingDirectory,
         model: "test-model",
@@ -504,7 +504,7 @@ describe("adapter contract — smoke invariants", () => {
         path.join(os.tmpdir(), "vocatrya-contract-profile-"),
       );
       const inv = adapter.buildTextInvocation({
-        executable: "C:\\fake\\rt.exe",
+        executablePath: "C:\\fake\\rt.exe",
         profileDir,
         workingDirectory,
         model: "test-model",

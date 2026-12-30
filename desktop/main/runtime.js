@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { nativeRuntime } = require("./native-runtime");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
@@ -90,7 +91,7 @@ function buildBackendEnvironment({ port, dataDir, baseEnv = process.env, secret 
   for (const key of ["OLLAMA_BASE_URL", "OTEL_SERVICE_NAME", "VOCATRYA_HOSTED_ENDPOINT", "VOCATRYA_INTERVIEW_PRACTICE_URL"]) {
     if (baseEnv[key]) env[key] = baseEnv[key];
   }
-  for (const key of ["PATH", "Path", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"]) {
+  for (const key of ["PATH", "Path", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA"]) {
     if (baseEnv[key]) env[key] = baseEnv[key];
   }
   // Desktop foundation injection: stable uploads root + persistent encryption
@@ -155,14 +156,11 @@ function buildBackendEnvironment({ port, dataDir, baseEnv = process.env, secret 
   return env;
 }
 
-function resolveNodeExecutable({ isPackaged, appPath, env = process.env, platform = process.platform }) {
+function resolveNodeExecutable({ isPackaged, appPath, env = process.env, platform = process.platform, arch = process.arch }) {
   if (isPackaged) {
-    const packaged = path.join(appPath, "runtime", "win32-x64", "node.exe");
-    if (platform === "win32") {
-      if (!fs.existsSync(packaged)) throw new Error(`Bundled Node runtime is missing: ${packaged}`);
-      return packaged;
-    }
-    throw new Error("Packaged desktop runtime is only prepared for Windows x64");
+    const packaged = path.join(appPath, nativeRuntime(platform, arch).node);
+    if (!fs.existsSync(packaged)) throw new Error(`Bundled Node runtime is missing: ${packaged}`);
+    return packaged;
   }
   const explicit = env.DESKTOP_NODE_RUNTIME || env.NODE_EXECUTABLE;
   if (explicit) {
@@ -170,8 +168,10 @@ function resolveNodeExecutable({ isPackaged, appPath, env = process.env, platfor
     if (!fs.existsSync(resolved)) throw new Error(`Configured Node runtime does not exist: ${resolved}`);
     return resolved;
   }
-  const prepared = path.join(appPath, ".codex-tmp", "desktop-poc", "runtime", "win32-x64", "node.exe");
-  if (platform === "win32" && fs.existsSync(prepared)) return prepared;
+  if (platform === "win32" || platform === "darwin") {
+    const prepared = path.join(appPath, ".codex-tmp", "desktop-poc", nativeRuntime(platform, arch).node);
+    if (fs.existsSync(prepared)) return prepared;
+  }
   if (env.npm_node_execpath && fs.existsSync(env.npm_node_execpath)) return env.npm_node_execpath;
   const command = platform === "win32" ? "where.exe" : "which";
   const result = spawnSync(command, ["node"], { encoding: "utf8", windowsHide: true });

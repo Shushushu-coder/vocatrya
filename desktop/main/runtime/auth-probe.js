@@ -141,7 +141,7 @@ async function probeRuntimeAuthState({
   const args = [
     // Bundle runtimes spawn the interpreter, so the bundle entrypoint
     // heads argv (e.g. node.exe index.js status --format json).
-    ...bundleEntrypointArgs(definition, executablePath),
+    ...(require("./mac-terminal").isMacCli(executablePath) ? [] : bundleEntrypointArgs(definition, executablePath)),
     ...buildRuntimeInvocationArgs({ definition, profileDir }),
     ...probe.args,
   ];

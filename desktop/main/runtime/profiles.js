@@ -85,14 +85,14 @@ class RuntimeProfileManager {
   // — persist the ref, never the path.
   createProfile() {
     const runtimeProfileRef = this.newProfileRef();
-    const profileDir = this.resolveProfileDir(runtimeProfileRef);
-    fs.mkdirSync(profileDir, { recursive: true });
+    const profileDir = this.ensureProfile(runtimeProfileRef);
     return { runtimeProfileRef, profileDir };
   }
 
   ensureProfile(runtimeProfileRef) {
     const profileDir = this.resolveProfileDir(runtimeProfileRef);
-    fs.mkdirSync(profileDir, { recursive: true });
+    fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    if (process.platform === "darwin") fs.mkdirSync(path.join(profileDir, "home"), { recursive: true, mode: 0o700 });
     return profileDir;
   }
 

@@ -1,10 +1,11 @@
+import { updateSigningKey, signedManifest, signBackend, notarize } from "./mac-signing.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { assembleDesktopBackend } from "./assemble.mjs";
+import { assembleDesktopBackend, prepareMacIcon } from "./assemble.mjs";
 import { generateNotices } from "./generate-notices.mjs";
 import { prepareBundledNode } from "./node-runtime.mjs";
 import { verifyInstalledLayout } from "./verify-installer.mjs";
@@ -16,7 +17,10 @@ const identity = require("../main/installer-identity.js");
 const { scanInstallerForbiddenArtifacts: scanForbidden } = require("../main/artifacts.js");
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const installerRoot = path.join(repoRoot, ".codex-tmp", "windows-installer");
+const isMac = process.platform === "darwin";
+const { nativeRuntime } = require("../main/native-runtime.js");
+const target = nativeRuntime();
+const installerRoot = path.join(repoRoot, ".codex-tmp", isMac ? "mac-installer" : "windows-installer");
 const stageRoot = path.join(installerRoot, "stage");
 const distRoot = path.join(installerRoot, "dist");
 
@@ -70,6 +74,16 @@ function packageVersion() {
 }
 
 const args = parseArgs(process.argv.slice(2));
+const developerId = isMac && process.env.VOCATRYA_MAC_IDENTITY;
+const submitToApple = isMac && process.argv.includes("--notarize");
+const profile = process.env.VOCATRYA_NOTARY_PROFILE;
+if (submitToApple && (!profile || !developerId)) {
+  throw new Error("--notarize requires VOCATRYA_MAC_IDENTITY and VOCATRYA_NOTARY_PROFILE");
+}
+if (developerId && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(developerId)) {
+  throw new Error("Set VOCATRYA_MAC_IDENTITY to the full Developer ID Application certificate name");
+}
+const updateKey = isMac && updateSigningKey();
 fs.rmSync(stageRoot, { recursive: true, force: true });
 fs.rmSync(distRoot, { recursive: true, force: true });
 fs.mkdirSync(stageRoot, { recursive: true });
@@ -92,14 +106,31 @@ if (!fs.existsSync(releaseNotesPath)) {
 }
 
 if (!args.skipNextBuild) {
-  run("npm", ["run", "build"], { shell: true });
+  if (isMac) {
+    run(process.execPath, [require.resolve("prisma/build/index.js"), "generate"]);
+    run(process.execPath, [require.resolve("next/dist/bin/next"), "build"], {
+      env: { ...process.env, NODE_OPTIONS: process.env.NODE_OPTIONS || "--max-old-space-size=8192" },
+    });
+  } else {
+    run("npm", ["run", "build"], { shell: true });
+  }
 }
 
 const assembly = assembleDesktopBackend({ repoRoot, outputRoot: stageRoot });
+if (isMac) {
+  // Resolve the pinned local Electron distribution before the builder runs.
+  require("electron");
+  const resources = path.join(stageRoot, "resources");
+  await prepareMacIcon(resources);
+  fs.writeFileSync(path.join(resources, "update-public.pem"),
+    crypto.createPublicKey(updateKey).export({ type: "spki", format: "pem" }));
+  fs.copyFileSync(path.join(repoRoot, "desktop/main/mac-apply.cjs"), path.join(resources, "mac-apply.cjs"));
+  if (developerId) signBackend(path.join(resources, "backend"), developerId, run);
+}
 const nodeLicensePath = path.join(stageRoot, "resources", "licenses", "NODE-LICENSE.txt");
 const nodeResult = prepareBundledNode({
   root: repoRoot,
-  destinations: [path.join(stageRoot, "resources", "runtime", "win32-x64", "node.exe")],
+  destinations: [path.join(stageRoot, "resources", target.node)],
   env: process.env,
   extractLicenseTo: nodeLicensePath,
 });
@@ -117,19 +148,19 @@ const buildInfo = {
   builtAt: new Date().toISOString(),
   desktopAppId: identity.DESKTOP_APP_ID,
   productName: identity.PRODUCT_NAME,
-  nodeVersion: identity.NODE_VERSION,
-  nodeExeSha256: identity.NODE_EXE_SHA256,
+  nodeVersion: nodeResult.nodeVersion,
+  nodeExeSha256: nodeResult.nodeExeSha256,
   electronVersion: installedPackageVersion("electron"),
   prismaVersion: installedPackageVersion("prisma"),
-  architecture: identity.TARGET_ARCH,
+  architecture: isMac ? process.arch : identity.TARGET_ARCH,
   migrationCount: assembly.prismaRuntime.migrationCount,
   migrationNamesSha256: migrationNamesSha256(assembly.prismaRuntime.migrationNames || []),
-  codeSigning: "NOT_IMPLEMENTED",
+  codeSigning: developerId ? "DEVELOPER_ID" : isMac ? "AD_HOC" : "NOT_IMPLEMENTED",
   // Route A in-app update (desktop/main/app-update.js): whitelisted HTTPS
   // download + mandatory SHA256SUMS verification + NSIS /S handoff.
   // Installer binaries remain unsigned — the status names the mechanism,
   // not a signing guarantee.
-  autoUpdate: "SELF_UPDATE_SHA256_VERIFIED",
+  autoUpdate: isMac ? "ED25519_SHA256" : "SELF_UPDATE_SHA256_VERIFIED",
 };
 fs.writeFileSync(
   path.join(stageRoot, "resources", "build-info.json"),
@@ -145,33 +176,47 @@ if (stagedForbidden.length > 0) {
 const builderArgs = [
   path.join(repoRoot, "node_modules", "electron-builder", "cli.js"),
   "--config",
-  "desktop/electron-builder.yml",
-  "--win",
-  "--x64",
+  isMac ? "desktop/electron-builder.mac.yml" : "desktop/electron-builder.yml",
+  isMac ? "--mac" : "--win",
+  isMac ? `--${process.arch}` : "--x64",
   "--publish",
   "never",
 ];
-if (args.dirOnly) builderArgs.push("--dir");
+if (developerId) builderArgs.push(
+  "--config.mac.identity=" + developerId.slice("Developer ID Application: ".length),
+  "--config.mac.hardenedRuntime=true", "--config.forceCodeSigning=true",
+);
+if (isMac || args.dirOnly) builderArgs.push("--dir");
 
 run(process.execPath, builderArgs, {
   env: {
     ...process.env,
-    CSC_IDENTITY_AUTO_DISCOVERY: "false",
+    CSC_IDENTITY_AUTO_DISCOVERY: developerId ? "true" : "false",
   },
 });
 
-const unpackedDir = path.join(distRoot, "win-unpacked");
+const unpackedDir = isMac
+  ? path.join(distRoot, process.arch === "x64" ? "mac" : "mac-arm64", "Vocatrya.app")
+  : path.join(distRoot, "win-unpacked");
+if (isMac) run("/usr/bin/codesign", ["--verify", "--deep", "--strict", unpackedDir]);
+if (developerId) run("/usr/bin/codesign", [
+  "--verify", "--strict", "-R=anchor apple generic and certificate leaf[subject.OU] = " +
+    JSON.stringify(developerId.slice(-11, -1)), unpackedDir,
+]);
+if (submitToApple) notarize(unpackedDir, profile, run);
 const managedSecretFailures = scanManagedSecrets(unpackedDir);
 if (managedSecretFailures.length) throw new Error(`Hosted secret isolation failed in package: ${managedSecretFailures.join(", ")}`);
 const unpackedReport = verifyInstalledLayout(unpackedDir);
-const artifactName = `Vocatrya-Setup-${version}-x64.exe`;
+const artifactName = isMac ? `Vocatrya-${version}-mac-${process.arch}.zip` : `Vocatrya-Setup-${version}-x64.exe`;
 const artifactPath = path.join(distRoot, artifactName);
 let installerSha256 = null;
 if (!args.dirOnly) {
+  if (isMac) run("/usr/bin/ditto", ["-c", "-k", "--keepParent", unpackedDir, artifactPath]);
   if (!fs.existsSync(artifactPath)) {
     throw new Error(`Installer artifact missing: ${artifactPath}`);
   }
   installerSha256 = sha256File(artifactPath);
+  if (isMac) fs.writeFileSync(artifactPath + ".sha256", signedManifest(updateKey, installerSha256, artifactName));
   fs.writeFileSync(path.join(distRoot, "SHA256SUMS.txt"), `${installerSha256}  ${artifactName}\n`, "utf8");
   for (const leftover of fs.readdirSync(distRoot)) {
     if (leftover.endsWith(".blockmap") || leftover === "latest.yml" || leftover === "builder-debug.yml") {
@@ -185,7 +230,7 @@ const summary = {
   buildInfo,
   assembly: {
     prismaQueryEngine: assembly.prismaQueryEngine,
-    sharpWindowsRuntime: assembly.sharpWindowsRuntime,
+    ...(isMac ? { sharpRuntime: assembly.sharpRuntime } : { sharpWindowsRuntime: assembly.sharpWindowsRuntime }),
     migrationCount: assembly.prismaRuntime.migrationCount,
   },
   node: nodeResult,

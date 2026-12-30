@@ -135,20 +135,13 @@ function buildAntigravityLoginInvocation({
   ensureAntigravityHome(profileDir);
   const geminiDir = path.join(profileDir, "home", ".gemini");
   return {
-    executable: "cmd.exe",
-    args: [
-      "/d",
-      "/c",
-      "start",
-      "",
-      "/wait",
-      executablePath,
+    ...require("./mac-terminal").consoleInvocation(executablePath, [
       ...antigravityDefinition().commands.login,
       "--gemini-dir",
       geminiDir,
       "--app-data-dir",
       "antigravity-cli",
-    ],
+    ]),
     cwd: profileDir,
     env: antigravityEnv({ profileDir, baseEnv, browserLogin: true }),
   };

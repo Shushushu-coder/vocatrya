@@ -35,6 +35,7 @@ const { spawnSync } = require("node:child_process");
 const { getRuntimeDefinition } = require("./registry");
 const {
   bundleEntrypointArgs,
+  detectRuntime,
   findRuntimeExecutable,
   probeRuntimeVersion,
 } = require("./detector");
@@ -461,6 +462,12 @@ function createConnectionService({
   // (streaming + structured exec, pinned to the capability-verified version).
   function resolveRuntime(adapter, purpose = "default") {
     const definition = getRuntimeDefinition(adapter.backendKind);
+    if ((deps.platform || process.platform) === "darwin") {
+      const status = detectRuntime(adapter.backendKind, deps);
+      if (!status.installed) return { error: fail(CONNECTION_OP_CODES.RUNTIME_NOT_INSTALLED) };
+      if (status.state !== "READY") return { error: fail(CONNECTION_OP_CODES.RUNTIME_BROKEN) };
+      return { executable: status.executablePath, version: status.version };
+    }
     let executable = null;
     if (definition.bundle) {
       // Bundle runtimes (cursor-agent) resolve authoritatively from the
@@ -693,6 +700,11 @@ function createConnectionService({
           ? "waiting_console"
           : "waiting_browser",
     });
+    if (invocation.terminal && !deps.runner) {
+      return require("./mac-terminal").runTerminalLogin(invocation, {
+        signal: controller.signal, timeoutMs: loginTimeoutMs,
+      });
+    }
     let loginOutputBuffer = "";
     let urlSent = false;
     // Some CLIs print the authorize URL on stdout, others on stderr

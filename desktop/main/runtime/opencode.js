@@ -584,19 +584,12 @@ function createOpencodeAdapter(providerConfig) {
     // cmd.exe is killed; the detached console window may linger for the
     // user to close (the TUI supports Esc-cancel itself).
     return {
-      executable: "cmd.exe",
-      args: [
-        "/d",
-        "/c",
-        "start",
-        "",
-        "/wait",
-        executablePath,
+      ...require("./mac-terminal").consoleInvocation(executablePath, [
         ...definition().commands.login,
         "--pure",
         "-p",
         providerConfig.providerId,
-      ],
+      ]),
       cwd: profileDir,
       env: opencodeEnv({ profileDir, baseEnv }),
     };

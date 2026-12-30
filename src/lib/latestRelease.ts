@@ -65,6 +65,9 @@ export interface FetchLatestReleaseOptions {
 export async function fetchLatestRelease(
   options: FetchLatestReleaseOptions = {},
 ): Promise<LatestRelease | null> {
+  // On macOS the desktop update service selects signed, architecture-specific
+  // assets. Do not also advertise Windows-only releases via the web fallback.
+  if (process.platform === "darwin" && process.env.VOCATRYA_DESKTOP_INTERNAL_TOKEN) return null;
   const channel = normalizeUpdateChannel(options.channel);
   const init: RequestInit & { next?: { revalidate: number } } = {
     headers: {

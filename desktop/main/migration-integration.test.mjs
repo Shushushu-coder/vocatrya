@@ -147,7 +147,7 @@ describe("bundled migration integration", () => {
         databaseUrl: config.databaseUrl,
         tmpDir: config.tmpDir,
         baseEnv: {},
-        schemaEnginePath: runtime.schemaEnginePath,
+        schemaEnginePath: runtime.schemaEnginePath, queryEnginePath: runtime.queryEnginePath,
       });
       const fixtureResult = spawnSync(
         nodeExecutable(),

@@ -1,4 +1,4 @@
-// Route A self-update engine for the packaged Windows desktop install.
+// Route A self-update engine for packaged Windows and macOS installs.
 //
 // The renderer never supplies URLs, paths, or commands across the bridge:
 // it can only ask for state, pick the release channel, start/cancel the
@@ -216,6 +216,9 @@ function createAppUpdateService({
   // exists so isolated tests can exercise the full pipeline on 127.0.0.1.
   allowedHttpHosts = [],
   platform = process.platform,
+  arch = process.arch,
+  macPublicKey,
+  macHandoff = require("./mac-update").prepareMacUpdate,
   execPath = process.execPath,
   pid = process.pid,
   isPackaged = undefined,
@@ -224,6 +227,7 @@ function createAppUpdateService({
   logger = console,
 } = {}) {
   if (!cacheDir) throw new Error("update cacheDir is required");
+  const mac = platform === "darwin" && ["x64", "arm64"].includes(arch);
   const packaged = typeof isPackaged === "boolean" ? isPackaged : Boolean(app && app.isPackaged);
   const currentVersion =
     typeof appVersion === "string" && appVersion.trim()
@@ -295,12 +299,12 @@ function createAppUpdateService({
   }
 
   function isSupported() {
-    return packaged && platform === "win32";
+    return packaged && (platform === "win32" || mac);
   }
 
   function supportReason() {
     if (!packaged) return "unpackaged";
-    if (platform !== "win32") return "platform";
+    if (platform !== "win32" && !mac) return "platform";
     return "ok";
   }
 
@@ -540,10 +544,10 @@ function createAppUpdateService({
     return response;
   }
 
-  async function downloadToString(url, { signal, maxBytes = JSON_BODY_MAX_BYTES } = {}) {
+  async function downloadToString(url, { signal, maxBytes = JSON_BODY_MAX_BYTES, accept = "application/vnd.github+json" } = {}) {
     const response = await requestWithRedirects(url, {
       headers: {
-        Accept: "application/vnd.github+json",
+        Accept: accept,
         "Cache-Control": "no-cache",
         "User-Agent": "vocatrya-update",
       },
@@ -552,7 +556,9 @@ function createAppUpdateService({
     const status = response.statusCode || 0;
     if (status !== 200) {
       response.resume();
-      throw updateError("DOWNLOAD_FAILED", `Update metadata returned HTTP ${status}`);
+      const error = updateError("DOWNLOAD_FAILED", `Update metadata returned HTTP ${status}`);
+      error.status = status;
+      throw error;
     }
     // While the body streams, the cancellable unit is the response — the
     // request object was already retired when headers arrived.
@@ -622,7 +628,7 @@ function createAppUpdateService({
 
   function releaseApiUrl(channel) {
     const base = String(apiBaseUrl).replace(/\/+$/, "");
-    if (channel === "rc") {
+    if (mac || channel === "rc") {
       return `${base}/repos/${githubRepo}/releases?per_page=20`;
     }
     return `${base}/repos/${githubRepo}/releases/latest`;
@@ -639,12 +645,18 @@ function createAppUpdateService({
   }
 
   function pickReleaseForChannel(channel, payload) {
-    if (channel !== "rc") return payload && typeof payload === "object" ? payload : null;
+    if (!mac && channel !== "rc") return payload && typeof payload === "object" ? payload : null;
     if (!Array.isArray(payload)) return null;
     let best = null;
     for (const candidate of payload) {
       if (!candidate || candidate.draft === true || typeof candidate.tag_name !== "string") continue;
       if (!parseVersion(candidate.tag_name)) continue;
+      if (mac) {
+        if (!/^v?\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(candidate.tag_name)) continue;
+        if (channel !== "rc" && (candidate.prerelease || parseVersion(candidate.tag_name).pre)) continue;
+        const { installer, sums } = selectAssets(candidate);
+        if (!installer || !sums) continue;
+      }
       if (!best || compareVersions(candidate.tag_name, best.tag_name) > 0) best = candidate;
     }
     return best;
@@ -653,13 +665,14 @@ function createAppUpdateService({
   function selectAssets(release) {
     const assets = Array.isArray(release?.assets) ? release.assets : [];
     const version = tagVersion(release.tag_name);
-    const expectedName = expectedInstallerName(version);
+    const expectedName = mac ? `Vocatrya-${version}-mac-${arch}.zip` : expectedInstallerName(version);
     let installer = assets.find((a) => a && a.name === expectedName);
-    if (!installer) {
+    if (!mac && !installer) {
       const candidates = assets.filter((a) => a && typeof a.name === "string" && INSTALLER_NAME_PATTERN.test(a.name));
       if (candidates.length === 1) installer = candidates[0];
     }
-    const sums = assets.find((a) => a && a.name === SUMS_FILE_NAME);
+    const sumsName = mac ? expectedName + ".sha256" : SUMS_FILE_NAME;
+    const sums = assets.find((a) => a && a.name === sumsName);
     const toAsset = (a) =>
       a && typeof a.browser_download_url === "string"
         ? { name: a.name, url: a.browser_download_url, size: typeof a.size === "number" ? a.size : null }
@@ -667,9 +680,51 @@ function createAppUpdateService({
     return { installer: toAsset(installer), sums: toAsset(sums) };
   }
 
+  // Anonymous GitHub API quota is shared by the network. If exhausted,
+  // check the public release pages. Only accept strict tags and construct
+  // asset URLs ourselves. Signature and hash verification stay mandatory.
+  async function macPublicReleases(channel, signal) {
+    const base = "https://github.com/" + githubRepo + "/releases";
+    const tags = [];
+    if (channel === "rc") {
+      const feed = await downloadToString(base + ".atom", { signal, accept: "application/atom+xml" });
+      for (const [, tag] of feed.matchAll(/<id>tag:github\.com,2008:Repository\/\d+\/(v?\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?)<\/id>/gi)) {
+        tags.push(tag);
+      }
+    } else {
+      const response = await requestOnce(base + "/latest", { signal, headers: { "User-Agent": "vocatrya-update" } });
+      response.resume();
+      const prefix = base + "/tag/";
+      const url = String(response.headers.location || "");
+      if (url.startsWith(prefix) && /^v?\d+\.\d+\.\d+$/i.test(url.slice(prefix.length))) tags.push(url.slice(prefix.length));
+    }
+    if (!tags.length) throw updateError("RELEASE_NOT_FOUND", "Missing GitHub release tag");
+    for (const tag of tags.filter(t => isNewerVersion(t, currentVersion)).sort((a, b) => compareVersions(b, a)).slice(0, 3)) {
+      const page = await downloadToString(base + "/expanded_assets/" + tag, { signal, accept: "text/html" });
+      const name = "Vocatrya-" + tagVersion(tag) + "-mac-" + arch + ".zip";
+      const assets = [name, name + ".sha256"].map(file => ({
+        name: file, browser_download_url: base + "/download/" + tag + "/" + file,
+      }));
+      if (assets.every(a => page.includes('href="' + new URL(a.browser_download_url).pathname + '"'))) {
+        return [{ tag_name: tag, html_url: base + "/tag/" + tag, assets }];
+      }
+    }
+    return [];
+  }
+
   async function resolveLatestRelease(channel, signal) {
-    const payload = await fetchJson(releaseApiUrl(channel), { signal });
+    let payload;
+    try {
+      payload = await fetchJson(releaseApiUrl(channel), { signal });
+    } catch (error) {
+      if (!mac || apiBaseUrl !== "https://api.github.com" || ![403, 429].includes(error.status)) throw error;
+      payload = await macPublicReleases(channel, signal);
+    }
     const release = pickReleaseForChannel(channel, payload);
+    // A repository may have only Windows releases. Do not advertise them.
+    if (mac && Array.isArray(payload) && !release) {
+      return { tag: currentVersion, version: currentVersion, releaseUrl: null, releaseNotesBody: null };
+    }
     if (!release || typeof release.tag_name !== "string" || !parseVersion(release.tag_name)) {
       throw updateError("RELEASE_NOT_FOUND", "No usable release was found");
     }
@@ -889,6 +944,13 @@ function createAppUpdateService({
       throw updateError("CHECKSUM_ENTRY_MISSING", `${SUMS_FILE_NAME} has no entry for ${release.installer.name}`);
     }
 
+    if (mac) {
+      const key = macPublicKey || fsImpl.readFileSync(path.join(process.resourcesPath, "update-public.pem"));
+      if (!require("./mac-update").verifyManifest(sumsText, release.installer.name, expectedHex, key)) {
+        throw updateError("SIGNATURE_INVALID", "Mac update signature is missing or invalid");
+      }
+    }
+
     setOperation({ ...snapshot, phase: "downloading", tag: release.tag, version: release.version, receivedBytes: 0, totalBytes: null });
     const result = await downloadFile(assetDownloadUrl(release.installer), installerPath, {
       signal,
@@ -932,7 +994,7 @@ function createAppUpdateService({
 
   async function startDownload() {
     if (!isSupported()) {
-      throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged Windows install");
+      throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged desktop install");
     }
     if (operation && ["resolving", "downloading", "verifying", "installing"].includes(operation.phase)) {
       throw updateError("UPDATE_BUSY", "An update operation is already running");
@@ -1238,7 +1300,7 @@ function createAppUpdateService({
 
   async function install() {
     if (!isSupported()) {
-      throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged Windows install");
+      throw updateError("UPDATE_NOT_SUPPORTED", "In-app update requires a packaged desktop install");
     }
     if (!operation || operation.phase !== "ready" || typeof operation.filePath !== "string") {
       throw updateError("UPDATE_NOT_READY", "No verified installer is staged");
@@ -1269,6 +1331,9 @@ function createAppUpdateService({
       throw updateError("CHECKSUM_MISMATCH", "Staged installer failed its pre-launch check");
     }
     const resultPath = path.join(cacheDir, INSTALL_RESULT_FILE_NAME);
+    if (mac) {
+      return macHandoff({ filePath, expectedHex, version, arch, execPath, pid, resultPath });
+    }
     const scriptPath = path.join(cacheDir, "apply-update.ps1");
     const launcherPath = path.join(cacheDir, "apply-update-launcher.vbs");
     await fsImpl.promises.mkdir(cacheDir, { recursive: true });
