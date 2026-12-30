@@ -172,7 +172,7 @@ function resolveCursorExecutable(rawPath, deps = {}) {
 function cursorArgs({ executablePath, profileDir, commandArgs }) {
   const definition = cursorDefinition();
   return [
-    ...bundleEntrypointArgs(definition, executablePath),
+    ...(require("./mac-terminal").isMacCli(executablePath) ? [] : bundleEntrypointArgs(definition, executablePath)),
     ...buildRuntimeInvocationArgs({ definition, profileDir }),
     ...commandArgs,
   ];

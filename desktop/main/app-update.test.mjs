@@ -883,3 +883,86 @@ describe("install handoff", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe("macOS signed update channel", () => {
+  it.each(["arm64", "x64"])("filters releases and verifies the %s asset before handoff", async arch => {
+    const { signedManifest } = await import("../scripts/mac-signing.mjs");
+    const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
+    const root = makeRoot();
+    const payload = [];
+    const asset = (version, cpu) => "Vocatrya-" + version + "-mac-" + cpu + ".zip";
+    const name = asset("1.4.0", arch);
+    const signed = signedManifest(privateKey, INSTALLER_SHA, name);
+    let manifest = signed;
+    let downloads = 0;
+    const server = await startServer((req, res) => {
+      if (req.url.includes("/releases?")) return res.end(JSON.stringify(payload));
+      if (req.url === "/" + name + ".sha256") return res.end(manifest);
+      if (req.url === "/" + name) { ++downloads; return res.end(INSTALLER_BODY); }
+      res.writeHead(404).end();
+    });
+    const release = (version, cpu) => ({
+      tag_name: "v" + version,
+      assets: ["", ".sha256"].map(ext => {
+        const file = asset(version, cpu) + ext;
+        return { name: file, browser_download_url: server.base + "/" + file };
+      }),
+    });
+    try {
+      const handoff = vi.fn();
+      const requestQuit = vi.fn();
+      const service = createAppUpdateService({
+        platform: "darwin", arch, appVersion: "1.3.0", isPackaged: true, requestQuit,
+        allowedHttpHosts: ["127.0.0.1"], apiBaseUrl: server.base, cacheDir: root,
+        macHandoff: handoff, macPublicKey: publicKey.export({ type: "spki", format: "pem" }),
+        channelStore: makeStore(root), logger: null,
+      });
+      payload.push(releasePayload({ tag: "v9.0.0", base: server.base }),
+        release("3.0.0", arch === "arm64" ? "x64" : "arm64"), release("2.0.0-rc.1", arch),
+        { ...release("4.0.0", arch), draft: true });
+      expect((await service.checkForUpdate()).state.check.updateAvailable).toBe(false);
+      payload.push(release("1.4.0", arch));
+      expect((await service.checkForUpdate()).state.check.latestVersion).toBe("1.4.0");
+      service.setChannel("rc");
+      expect((await service.checkForUpdate()).state.check.latestVersion).toBe("2.0.0-rc.1");
+      service.setChannel("stable");
+      manifest = signedManifest(crypto.generateKeyPairSync("ed25519").privateKey, INSTALLER_SHA, name);
+      await expect(service.startDownload()).rejects.toMatchObject({ code: "SIGNATURE_INVALID" });
+      expect(downloads).toBe(0);
+      manifest = signed;
+      await service.startDownload();
+      fs.appendFileSync(path.join(root, "1.4.0", name), "tamper");
+      await expect(service.install()).rejects.toMatchObject({ code: "CHECKSUM_MISMATCH" });
+      expect(handoff).not.toHaveBeenCalled();
+      await service.startDownload();
+      await service.install();
+      expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ version: "1.4.0", arch, expectedHex: INSTALLER_SHA }));
+      expect(requestQuit).toHaveBeenCalledOnce();
+    } finally {
+      await server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])("replaces a closed bundle and restores it on open failure (%s)", fail => {
+    const { replaceBundle } = createRequire(import.meta.url)("./mac-apply.cjs");
+    const root = makeRoot();
+    const target = path.join(root, "Vocatrya.app");
+    const stage = path.join(root, ".vocatrya-update-test");
+    const next = path.join(stage, "Vocatrya.app");
+    const resultPath = path.join(root, "result");
+    const read = () => fs.readFileSync(path.join(target, "version"), "utf8");
+    try {
+      for (const file of [target, next]) fs.mkdirSync(file, { recursive: true });
+      fs.writeFileSync(path.join(target, "version"), "old");
+      fs.writeFileSync(path.join(next, "version"), "new");
+      const update = () => replaceBundle({ target, stage, resultPath }, () => {
+        if (fail && read() === "new") throw Error("open failed");
+      });
+      if (fail) expect(update).toThrow("open failed");
+      else update();
+      expect(read()).toBe(fail ? "old" : "new");
+      expect(fs.readFileSync(resultPath, "utf8").trim()).toBe(fail ? "1" : "0");
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+});

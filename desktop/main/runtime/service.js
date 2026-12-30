@@ -55,6 +55,8 @@ async function summarizeDefinition(definition, capabilityCache, detect) {
 // createRuntimeStatusService({ profilesRoot, deps })
 // deps are injected for tests: { platform, env, spawnSyncImpl, existsSyncImpl, runner }
 function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
+  const mac = (deps.platform || process.platform) === "darwin";
+  const { macMethods } = require("./mac");
   const profileManager = new RuntimeProfileManager({ profilesRoot });
   // One checker per service instance: its upstream cache lives as long as
   // the main process's service (created once at startup).
@@ -146,7 +148,7 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
       return {
         backendKind,
         executionEnabled: false,
-        methods: definition.install.methods,
+        methods: mac ? macMethods(definition) : definition.install.methods,
       };
     },
 
@@ -156,7 +158,7 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
       return {
         backendKind,
         executionEnabled: false,
-        methods: definition.update.methods,
+        methods: mac ? macMethods(definition) : definition.update.methods,
       };
     },
 
@@ -181,7 +183,9 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
       return {
         ...result,
         requiredVersion: requiredVersionFor(backendKind),
-        apply: applySupportFor(definition, detected),
+        ...(mac
+          ? { methods: macMethods(definition), recovery: null, apply: { canLatest: false, canRequired: false } }
+          : { apply: applySupportFor(definition, detected) }),
       };
     },
 
@@ -191,6 +195,7 @@ function createRuntimeStatusService({ profilesRoot, deps = {} } = {}) {
     // constants inside update-apply.js — never from renderer strings.
     async applyRuntimeUpdate(backendKind, { target } = {}) {
       assertKnown(backendKind);
+      if (mac) return { ok: false, code: "UNSUPPORTED_PLATFORM" };
       return updateApplier.applyRuntimeUpdate(backendKind, { target });
     },
   };

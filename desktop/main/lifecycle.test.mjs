@@ -189,7 +189,8 @@ describe("tray surface", () => {
     const labels = tray.menu.map((item) => item.label || item.type);
     expect(labels).toEqual(["打开 Vocatrya", "separator", "退出 Vocatrya"]);
     window.state.visible = false;
-    tray.emit("click");
+    if (process.platform === "darwin") tray.menu.find((item) => item.label === "打开 Vocatrya").click();
+    else tray.emit("click");
     await Promise.resolve();
     expect(window.show).toHaveBeenCalled();
     expect(window.focus).toHaveBeenCalled();

@@ -14,8 +14,12 @@ function isExcludedPrismaRuntimeArtifact(relativePath) {
     normalized.endsWith(".d.cts") ||
     inTree("effect/src") ||
     inTree("effect/dist/dts") ||
-    // Offline `prisma migrate deploy` invokes schema-engine-windows.exe only;
+    // Offline `prisma migrate deploy` invokes the native schema engine only;
     // the native query engine lives in backend/node_modules/.prisma/client/.
+    normalized === "prisma/libquery_engine-darwin.dylib.node" ||
+    normalized === "@prisma/engines/libquery_engine-darwin.dylib.node" ||
+    normalized === "prisma/libquery_engine-darwin-arm64.dylib.node" ||
+    normalized === "@prisma/engines/libquery_engine-darwin-arm64.dylib.node" ||
     normalized === "prisma/query_engine-windows.dll.node" ||
     normalized === "@prisma/engines/query_engine-windows.dll.node" ||
     // Edge/WASM query engines & compilers are only for Prisma Client driver adapters,

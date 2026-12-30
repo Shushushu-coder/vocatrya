@@ -11,6 +11,8 @@ describe("Prisma packaging filter (node_modules-relative paths)", () => {
     "@prisma/engines/node_modules/.cache/master/future-hash/windows/engine.gz",
     "@prisma/engines/query_engine-windows.dll.node",
     "prisma/query_engine-windows.dll.node",
+    "prisma/libquery_engine-darwin-arm64.dylib.node",
+    "@prisma/engines/libquery_engine-darwin-arm64.dylib.node",
     "prisma/build/query_engine_bg.sqlite.wasm",
     "prisma/build/query_engine_bg.postgresql.wasm",
     "prisma/build/query_compiler_bg.mysql.wasm",
@@ -25,6 +27,7 @@ describe("Prisma packaging filter (node_modules-relative paths)", () => {
 
   it.each([
     "@prisma/engines/schema-engine-windows.exe",
+    "@prisma/engines/schema-engine-darwin-arm64",
     "prisma/build/index.js", "prisma/package.json", "prisma/LICENSE",
     "prisma/build/schema_engine_bg.wasm",
     "prisma/build/prisma_schema_build_bg.wasm",
@@ -81,7 +84,7 @@ describe("Prisma packaging filter (node_modules-relative paths)", () => {
       write("prisma/migrations/20260101000000_fixture/migration.sql");
       write("desktop/main/db-tool.cjs");
       const backend = path.join(root, "output", "backend");
-      const inventory = assemblePrismaRuntime({ repoRoot: root, backendRoot: backend });
+      const inventory = assemblePrismaRuntime({ repoRoot: root, backendRoot: backend, platform: "win32" });
       const modules = path.join(backend, "prisma-runtime", "node_modules");
       for (const entry of retained) expect(fs.existsSync(path.join(modules, entry)), entry).toBe(true);
       for (const entry of excluded) expect(fs.existsSync(path.join(modules, entry)), entry).toBe(false);

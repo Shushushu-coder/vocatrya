@@ -11,6 +11,8 @@ import { runStartupSequence } from "./startup.js";
 import { migrationNamesSha256, readMigrationFingerprint } from "../scripts/release-manifest.mjs";
 import { verifyInstalledLayout } from "../scripts/verify-installer.mjs";
 
+import { nativeRuntime, packagedResources } from "./native-runtime.js";
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 // Immutable beta.1 history (52 migrations, build 80c0b35b). Never recompute these from the current tree:
@@ -105,8 +107,8 @@ const appDir = process.env.VOCATRYA_PACKAGED_TEST_APP_DIR;
 const beta1AppDir = process.env.VOCATRYA_BETA1_APP_DIR;
 
 function createHarness(app) {
-  const backendRoot = path.join(app, "resources", "backend");
-  const nodeExecutable = path.join(app, "resources", "runtime", "win32-x64", "node.exe");
+  const backendRoot = path.join(packagedResources(app), "backend");
+  const nodeExecutable = path.join(packagedResources(app), nativeRuntime().node);
   const runtime = resolveMigrationRuntime({ backendRoot });
   const evidenceRoot = path.resolve(".codex-tmp", "lean-phase1");
   fs.mkdirSync(evidenceRoot, { recursive: true });
@@ -163,7 +165,7 @@ describe.skipIf(!appDir)("filtered packaged Prisma startup", () => {
     const layout = verifyInstalledLayout(app);
     const { source, nodeExecutable, runtime, root, attempts, guard, offlineRuntime, names, config, tool, appliedNames } = createHarness(app);
     expect(layout.migrationCount, "installed migration count vs repository prisma/migrations").toBe(source.migrationCount);
-    const buildInfo = JSON.parse(fs.readFileSync(path.join(app, "resources", "build-info.json"), "utf8"));
+    const buildInfo = JSON.parse(fs.readFileSync(path.join(packagedResources(app), "build-info.json"), "utf8"));
     expect(buildInfo).toMatchObject({ migrationCount: source.migrationCount, migrationNamesSha256: source.migrationNamesSha256 });
     expect(baselineViolation(runtime.migrationsDir)).toBeNull();
     const probe = spawnSync(nodeExecutable, [guard, "--probe-network"], { encoding: "utf8", windowsHide: true });
@@ -190,7 +192,7 @@ describe.skipIf(!appDir)("filtered packaged Prisma startup", () => {
     const upgrade = config("upgrade");
     fs.mkdirSync(path.dirname(upgrade.databasePath), { recursive: true });
     fs.mkdirSync(upgrade.tmpDir, { recursive: true });
-    const env = buildMigrationEnv({ ...upgrade, schemaEnginePath: runtime.schemaEnginePath });
+    const env = buildMigrationEnv({ ...upgrade, schemaEnginePath: runtime.schemaEnginePath, queryEnginePath: runtime.queryEnginePath });
     const older = spawnSync(nodeExecutable, [guard, "migrate", "deploy", "--schema", path.join(olderDir, "schema.prisma")], { env, cwd: upgrade.tmpDir, encoding: "utf8", windowsHide: true });
     expect(older.status, older.stderr).toBe(0);
     expect(await appliedNames(upgrade)).toEqual(olderNames);
@@ -206,7 +208,7 @@ describe.skipIf(!appDir)("filtered packaged Prisma startup", () => {
     const restoredResult = await prepareDatabase(restored);
     expect(restoredResult.appliedMigrations).toEqual(names);
     expect((await tool(restored, "query", "SELECT value FROM _lean_sentinel;")).rows).toEqual([{ value: "preserved" }]);
-    const status = spawnSync(nodeExecutable, [guard, "migrate", "status", "--schema", runtime.schemaPath], { env: buildMigrationEnv({ ...upgrade, schemaEnginePath: runtime.schemaEnginePath }), cwd: upgrade.tmpDir, encoding: "utf8", windowsHide: true });
+    const status = spawnSync(nodeExecutable, [guard, "migrate", "status", "--schema", runtime.schemaPath], { env: buildMigrationEnv({ ...upgrade, schemaEnginePath: runtime.schemaEnginePath, queryEnginePath: runtime.queryEnginePath }), cwd: upgrade.tmpDir, encoding: "utf8", windowsHide: true });
     expect(status.status, status.stderr).toBe(0);
 
     const failureName = "20990101000000_lean_disposable_failure";
@@ -261,7 +263,7 @@ describe.skipIf(!appDir)("filtered packaged Prisma startup", () => {
     const beta1 = config("beta1");
     fs.mkdirSync(path.dirname(beta1.databasePath), { recursive: true });
     fs.mkdirSync(beta1.tmpDir, { recursive: true });
-    const deploy = spawnSync(nodeExecutable, [guard, "migrate", "deploy", "--schema", path.join(fixtureDir, "schema.prisma")], { env: buildMigrationEnv({ ...beta1, schemaEnginePath: runtime.schemaEnginePath }), cwd: beta1.tmpDir, encoding: "utf8", windowsHide: true });
+    const deploy = spawnSync(nodeExecutable, [guard, "migrate", "deploy", "--schema", path.join(fixtureDir, "schema.prisma")], { env: buildMigrationEnv({ ...beta1, schemaEnginePath: runtime.schemaEnginePath, queryEnginePath: runtime.queryEnginePath }), cwd: beta1.tmpDir, encoding: "utf8", windowsHide: true });
     expect(deploy.status, deploy.stderr).toBe(0);
     expect(await appliedNames(beta1)).toEqual(baselineNames);
     await tool(beta1, "exec", "CREATE TABLE _beta1_sentinel (value TEXT);");

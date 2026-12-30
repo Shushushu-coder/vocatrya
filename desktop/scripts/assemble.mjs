@@ -6,6 +6,7 @@ import { buildFreshNativeBootstrap } from "../../scripts/build-fresh-native-boot
 import { scanManagedSecrets } from "./scan-managed-secrets.mjs";
 
 const require = createRequire(import.meta.url);
+const { nativeRuntime } = require("../main/native-runtime.js");
 const { findMissingPrismaRuntimeArtifacts, isForbiddenArtifact, scanForbiddenArtifacts } = require("../main/artifacts.js");
 const { isExcludedPrismaRuntimeArtifact, scanExcludedPrismaRuntimeArtifacts } = require("./prisma-runtime-filter.cjs");
 const { isExcludedBackendNodeModuleArtifact, scanExcludedBackendNodeModuleArtifacts } = require("./backend-runtime-filter.cjs");
@@ -76,7 +77,7 @@ function copyPrismaPackageTree(repoRootDir, targetModulesDir, packageName, seen 
   }
 }
 
-export function assemblePrismaRuntime({ repoRoot: root = repoRoot, backendRoot: backend = backendRoot } = {}) {
+export function assemblePrismaRuntime({ repoRoot: root = repoRoot, backendRoot: backend = backendRoot, platform = process.platform, arch = process.arch } = {}) {
   const runtimeDir = path.join(backend, "prisma-runtime");
   const targetModulesDir = path.join(runtimeDir, "node_modules");
   fs.rmSync(runtimeDir, { recursive: true, force: true });
@@ -102,7 +103,7 @@ export function assemblePrismaRuntime({ repoRoot: root = repoRoot, backendRoot: 
   if (!fs.existsSync(dbToolSource)) throw new Error(`Required SQLite helper is missing: ${dbToolSource}`);
   fs.copyFileSync(dbToolSource, path.join(backend, "db-tool.cjs"));
 
-  const missing = findMissingPrismaRuntimeArtifacts(backend, { platform: "win32" });
+  const missing = findMissingPrismaRuntimeArtifacts(backend, { platform, arch });
   if (missing.length > 0) {
     throw new Error(`Assembled migration runtime is incomplete:\n${missing.join("\n")}`);
   }
@@ -125,7 +126,7 @@ export function assemblePrismaRuntime({ repoRoot: root = repoRoot, backendRoot: 
     generatedAt: new Date().toISOString(),
     prismaVersion,
     cliEntry: path.join("prisma-runtime", "node_modules", "prisma", "build", "index.js"),
-    schemaEngine: path.join("prisma-runtime", "node_modules", "@prisma", "engines", "schema-engine-windows.exe"),
+    schemaEngine: path.join("prisma-runtime", "node_modules", "@prisma", "engines", nativeRuntime(platform, arch).schemaEngine),
     schema: path.join("prisma-runtime", "schema.prisma"),
     migrations: path.join("prisma-runtime", "migrations"),
     migrationCount: migrationNames.length,
@@ -133,6 +134,13 @@ export function assemblePrismaRuntime({ repoRoot: root = repoRoot, backendRoot: 
   };
   fs.writeFileSync(path.join(runtimeDir, "inventory.json"), `${JSON.stringify(inventory, null, 2)}\n`, "utf8");
   return inventory;
+}
+
+export async function prepareMacIcon(output = DEFAULT_OUTPUT_ROOT) {
+  const sharp = require("sharp");
+  fs.mkdirSync(output, { recursive: true });
+  await sharp(path.join(repoRoot, "public", "images", "vocatrya-app-icon.svg"), { density: 144 })
+    .resize(1024, 1024).png().toFile(path.join(output, "icon.png"));
 }
 
 export function assembleDesktopBackend({
@@ -171,8 +179,9 @@ export function assembleDesktopBackend({
 
   const serverPath = requireAssembled("server.js");
   requireAssembled(path.join("fresh-native-runtime", "ensure-fresh-native.cjs"));
-  const prismaEngine = requireAssembled("node_modules/.prisma/client/query_engine-windows.dll.node");
-  const sharpRuntime = requireAssembled("node_modules/@img/sharp-win32-x64/index.cjs");
+  const target = nativeRuntime();
+  const prismaEngine = requireAssembled(path.join("node_modules", ".prisma", "client", target.queryEngine));
+  const sharpRuntime = requireAssembled(path.join("node_modules", "@img", target.sharp, "index.cjs"));
   const forbidden = scanForbiddenArtifacts(assembledBackendRoot);
   forbidden.push(...scanForbiddenArtifacts(assembledPackagedBackendRoot));
   forbidden.push(...scanExcludedBackendNodeModuleArtifacts(assembledBackendRoot));
@@ -187,7 +196,8 @@ export function assembleDesktopBackend({
     publicAssets: fs.existsSync(path.join(assembledBackendRoot, "public")),
     nextStaticAssets: fs.existsSync(path.join(assembledBackendRoot, ".next", "static")),
     prismaQueryEngine: prismaEngine,
-    sharpWindowsRuntime: sharpRuntime,
+    sharpRuntime,
+    ...(process.platform === "win32" && { sharpWindowsRuntime: sharpRuntime }),
     prismaRuntime,
     freshNativeBootstrap: freshNativeBootstrap.entryPath,
     packagedBackendRoot: assembledPackagedBackendRoot,
@@ -200,5 +210,6 @@ export function assembleDesktopBackend({
 
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
+  if (process.platform === "darwin") await prepareMacIcon();
   console.log(JSON.stringify(assembleDesktopBackend(), null, 2));
 }

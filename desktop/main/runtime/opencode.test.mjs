@@ -419,7 +419,7 @@ describe("smoke invocation", () => {
       expect(stdin.chunk).toBe("Reply with exactly: VOCATRYA_OPENCODE_OK");
       expect(stdin.ended).toBe(true);
       expect(inv.cwd).toBe(workDir);
-      expect(inv.env.XDG_DATA_HOME).toBe(`${profileDir}\\data`);
+      expect(inv.env.XDG_DATA_HOME).toBe(path.join(profileDir, "data"));
       expect(inv.env.GITHUB_TOKEN).toBeUndefined();
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });

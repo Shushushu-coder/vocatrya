@@ -498,7 +498,26 @@ function detectionResultForVersion(backendKind, definition, executablePath, vers
   };
 }
 
+function detectMacRuntime(definition, deps, asyncProbe) {
+  const { backendKind, runtimeVendor } = definition;
+  const probe = require("./mac").macVersionProbe(backendKind, deps.env || process.env);
+  if (!probe) return { backendKind, runtimeVendor, installed: false, state: "NOT_INSTALLED" };
+  const { executablePath, env, dispose } = probe;
+  const result = version => detectionResultForVersion(backendKind, definition, executablePath, version);
+  if (asyncProbe) {
+    return probeRuntimeVersionAsync(executablePath, definition, {
+      env, spawnCaptureImpl: deps.spawnCaptureImpl,
+    }).then(result).finally(dispose);
+  }
+  try {
+    return result(probeRuntimeVersion(executablePath, definition, {
+      env, spawnSyncImpl: deps.spawnSyncImpl || spawnSync,
+    }));
+  } finally { dispose(); }
+}
+
 function detectRuntimeUncached(definition, backendKind, deps) {
+  if ((deps.platform || process.platform) === "darwin") return detectMacRuntime(definition, deps, false);
   const platform = deps.platform || process.platform;
   const env = deps.env || process.env;
   const spawnSyncImpl = deps.spawnSyncImpl || spawnSync;
@@ -584,6 +603,7 @@ function detectRuntime(backendKind, deps = {}) {
 }
 
 async function detectRuntimeAsyncUncached(definition, backendKind, deps) {
+  if ((deps.platform || process.platform) === "darwin") return detectMacRuntime(definition, deps, true);
   const platform = deps.platform || process.platform;
   const env = deps.env || process.env;
 

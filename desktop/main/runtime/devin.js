@@ -143,6 +143,9 @@ function resolveDevinExecutable(
 }
 
 function devinConfigPath(profileDir) {
+  if (process.platform === "darwin" && profileDir.startsWith("/")) {
+    return path.join(profileDir, "home", "Library", "Application Support", "devin", "config.json");
+  }
   return path.join(
     profileDir,
     "home",
@@ -162,6 +165,10 @@ function ensureDevinProfileSkeleton(
   { mkdirSyncImpl = fs.mkdirSync } = {},
 ) {
   const home = path.join(profileDir, "home");
+  if (process.platform === "darwin" && profileDir.startsWith("/")) {
+    mkdirSyncImpl(path.dirname(devinConfigPath(profileDir)), { recursive: true });
+    return;
+  }
   mkdirSyncImpl(path.join(home, "AppData", "Roaming"), { recursive: true });
   mkdirSyncImpl(path.join(home, "AppData", "Local"), { recursive: true });
 }
@@ -248,16 +255,9 @@ function devinArgs({ profileDir, commandArgs }) {
 function buildDevinLoginInvocation({ executablePath, profileDir, baseEnv }) {
   writeManagedDevinConfig(profileDir);
   return {
-    executable: "cmd.exe",
-    args: [
-      "/d",
-      "/c",
-      "start",
-      "",
-      "/wait",
-      executablePath,
+    ...require("./mac-terminal").consoleInvocation(executablePath, [
       ...devinDefinition().commands.login,
-    ],
+    ]),
     cwd: profileDir,
     env: devinEnv({ profileDir, baseEnv, browserLogin: true }),
   };

@@ -199,12 +199,17 @@ function createDesktopLifecycle({
       let image = trayIconPath;
       if (nativeImage && trayIconPath) {
         const created = nativeImage.createFromPath(trayIconPath);
-        if (!created.isEmpty()) image = created;
+        if (!created.isEmpty()) {
+          image = process.platform === "darwin" && typeof created.resize === "function"
+            ? created.resize({ width: 18, height: 18 })
+            : created;
+        }
       }
       tray = new Tray(image);
       tray.setToolTip(trayTooltip);
       rebuildTrayMenu();
-      tray.on("click", () => void showMainWindow());
+      // A single click opens the native menu on macOS.
+      if (process.platform !== "darwin") tray.on("click", () => void showMainWindow());
       tray.on("double-click", () => void showMainWindow());
     } catch (error) {
       tray = null;

@@ -10,7 +10,7 @@
 // verified. An ineligible database is left unchanged and startup continues.
 //
 // The migration child uses the bundled Node runtime plus the bundled Prisma
-// CLI / Windows schema engine / schema / migrations assembled under
+// CLI / native schema engine / schema / migrations assembled under
 // `<backend>/prisma-runtime`. It never uses npx, npm, downloads, or Docker,
 // and it runs with a minimal controlled environment (explicit DATABASE_URL
 // plus desktop TEMP/TMP). In particular RUST_LOG/RUST_BACKTRACE and all
@@ -22,6 +22,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { buildControlledEnv, runChild, runDbTool } = require("./db-runner");
+const { nativeRuntime } = require("./native-runtime");
 const { createBackup } = require("./database-backup");
 
 const MIGRATION_TIMEOUT_MS = 120000;
@@ -46,7 +47,7 @@ const typeScriptSupportCache = new Map();
 // Prisma 6.19 documented override for the schema-engine binary. Verified
 // against node_modules/prisma/build/index.js (@prisma/fetch-engine env map:
 // "schema-engine" -> PRISMA_SCHEMA_ENGINE_BINARY, legacy alias
-// PRISMA_MIGRATION_ENGINE_BINARY). Pointing it at the bundled Windows
+// PRISMA_MIGRATION_ENGINE_BINARY). Pointing it at the bundled native
 // executable guarantees the migration never tries to locate or download an
 // external engine.
 const SCHEMA_ENGINE_ENV_VAR = "PRISMA_SCHEMA_ENGINE_BINARY";
@@ -72,11 +73,9 @@ function classifyDatabase(databasePath) {
   return { kind: DB_KIND_EXISTING, size: stat.size, exists: true };
 }
 
-function resolveMigrationRuntime({ backendRoot, platform = process.platform }) {
+function resolveMigrationRuntime({ backendRoot, platform = process.platform, arch = process.arch }) {
   if (!backendRoot) throw new Error("backendRoot is required");
-  if (platform !== "win32") {
-    throw new Error("the packaged desktop migration runtime is only prepared for Windows x64");
-  }
+  const { schemaEngine, queryEngine } = nativeRuntime(platform, arch);
   const prismaRuntimeDir = path.join(backendRoot, "prisma-runtime");
   const runtime = {
     root: prismaRuntimeDir,
@@ -88,8 +87,13 @@ function resolveMigrationRuntime({ backendRoot, platform = process.platform }) {
       "node_modules",
       "@prisma",
       "engines",
-      "schema-engine-windows.exe",
+      schemaEngine,
     ),
+    // Pin the CLI to the existing client engine. Otherwise Prisma tries
+    // to populate @prisma/engines inside the signed, read-only .app.
+    queryEnginePath: platform === "darwin"
+      ? path.join(backendRoot, "node_modules", ".prisma", "client", queryEngine)
+      : undefined,
     dbToolPath: path.join(backendRoot, "db-tool.cjs"),
   };
   const missing = [];
@@ -97,6 +101,7 @@ function resolveMigrationRuntime({ backendRoot, platform = process.platform }) {
     ["schema.prisma", runtime.schemaPath],
     ["Prisma CLI entry", runtime.cliEntry],
     ["schema engine", runtime.schemaEnginePath],
+    ...(runtime.queryEnginePath ? [["query engine", runtime.queryEnginePath]] : []),
     ["db-tool", runtime.dbToolPath],
   ]) {
     if (!fs.existsSync(filePath)) missing.push(`${label}: ${filePath}`);
@@ -128,7 +133,7 @@ function buildMigrationArgs(runtime) {
   return [runtime.cliEntry, "migrate", "deploy", "--schema", runtime.schemaPath];
 }
 
-function buildMigrationEnv({ databaseUrl, tmpDir, baseEnv = process.env, schemaEnginePath }) {
+function buildMigrationEnv({ databaseUrl, tmpDir, baseEnv = process.env, schemaEnginePath, queryEnginePath }) {
   if (!schemaEnginePath) throw new Error("schemaEnginePath is required");
   return buildControlledEnv({
     databaseUrl,
@@ -136,6 +141,7 @@ function buildMigrationEnv({ databaseUrl, tmpDir, baseEnv = process.env, schemaE
     baseEnv,
     extra: {
       [SCHEMA_ENGINE_ENV_VAR]: schemaEnginePath,
+      PRISMA_QUERY_ENGINE_LIBRARY: queryEnginePath,
       PRISMA_HIDE_UPDATE_MESSAGE: "1",
       CHECKPOINT_DISABLE: "1",
     },
@@ -169,7 +175,7 @@ async function runMigration({
   if (!logDirectory) throw new Error("logDirectory is required");
 
   const args = buildMigrationArgs(runtime);
-  const env = buildMigrationEnv({ databaseUrl, tmpDir, baseEnv, schemaEnginePath: runtime.schemaEnginePath });
+  const env = buildMigrationEnv({ databaseUrl, tmpDir, baseEnv, schemaEnginePath: runtime.schemaEnginePath, queryEnginePath: runtime.queryEnginePath });
   const result = await runChild({ executable: nodeExecutable, args, env, cwd, timeoutMs, onChild });
   const header = [
     `--- migration ${new Date().toISOString()} app=${appVersion || "unknown"} db=${dbKind || "unknown"} ---`,

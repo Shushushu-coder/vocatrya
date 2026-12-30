@@ -1,4 +1,4 @@
-// Vocatrya Windows desktop secret persistence (DPAPI-backed via Electron safeStorage).
+// Vocatrya desktop secret persistence (Electron safeStorage via DPAPI or Keychain).
 // Generates AUTH_SECRET / ENCRYPTION_KEY once, persists only ciphertext,
 // and reuses the same logical values on every later launch. Fail-closed:
 // corruption or unavailable encryption never regenerates silently.
@@ -135,7 +135,7 @@ function powershellExe() {
 }
 
 function writeTempDurable(tempPath, payload) {
-  const fd = fs.openSync(tempPath, "wx");
+  const fd = fs.openSync(tempPath, "wx", 0o600);
   try {
     const buffer = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
     fs.writeSync(fd, buffer);

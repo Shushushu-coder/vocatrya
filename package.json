@@ -3,7 +3,7 @@
   "version": "1.6.8",
   "private": true,
   "author": "Vocatrya contributors",
-  "description": "A local-first Windows desktop career and job-search manager",
+  "description": "A local-first desktop career and job-search manager",
   "main": "desktop/main/main.js",
   "browserslist": [
     "chrome >= 111",
@@ -33,6 +33,7 @@
     "db:verify-migration-invariants": "node scripts/verify-migration-invariants.mjs",
     "test:e2e": "npm run test:e2e:web --",
     "test:e2e:web": "node node_modules/@playwright/test/cli.js test --project=chromium",
+    "test:e2e:mac": "node desktop/e2e/mac.mjs",
     "test:e2e:desktop": "node desktop/e2e/run.mjs",
     "test:e2e:setup": "ts-node --transpile-only --project e2e/tsconfig.setup.json e2e/setup.ts",
     "test:resume-pagination": "vitest run --config vitest.resume-pagination.config.ts",

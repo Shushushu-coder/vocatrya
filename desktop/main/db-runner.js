@@ -40,6 +40,7 @@ function buildControlledEnv({ databaseUrl, tmpDir, baseEnv = process.env, extra 
   env.DATABASE_URL = databaseUrl;
   env.TEMP = tmpDir;
   env.TMP = tmpDir;
+  if (process.platform === "darwin") env.TMPDIR = tmpDir;
   for (const [key, value] of Object.entries(extra)) {
     if (value === undefined) continue;
     env[key] = value;

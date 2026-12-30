@@ -54,6 +54,7 @@ const NETWORK_ENV_PASSTHROUGH = [
 ];
 
 function expandProfileValue(template, profileDir) {
+  if (profileDir.startsWith("/")) template = template.replaceAll("\\", "/");
   return template.replaceAll("$PROFILE_DIR", profileDir);
 }
 
@@ -125,6 +126,13 @@ function buildRuntimeProcessEnvironment({
     env[name] = value;
   }
 
+  if (process.platform === "darwin" && profileDir.startsWith("/")) {
+    env.PATH = require("./mac").macPath(baseEnv);
+    env.HOME = profileDir + "/home";
+    env.LANG ||= "en_US.UTF-8";
+    env.DISABLE_AUTOUPDATER = "1";
+    for (const key of ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"]) delete env[key];
+  }
   return env;
 }
 

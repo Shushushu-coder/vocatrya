@@ -11,7 +11,9 @@
 // preferences (close-to-tray, launch minimized), the OS-owned login-item
 // toggle whose state is verified by the main process, and window
 // restore/quit. No paths, commands, or credentials cross this bridge.
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron");
+const isMac = process.platform === "darwin";
+const isWindows = process.platform === "win32";
 
 // A small synchronous snapshot keeps the existing immediate preference API.
 // The main process accepts only validated snapshot values, never a path or key.
@@ -43,6 +45,14 @@ if (typeof document !== "undefined" && typeof window !== "undefined") {
     document.documentElement?.setAttribute(DESKTOP_ATTR, "true");
   const armDesktopShell = () => {
     markDesktopShell();
+    if (isMac) {
+      // Native controls stay in screen points as Chromium zoom changes.
+      const root = document.documentElement;
+      root.setAttribute("data-platform", "darwin");
+      const syncZoom = (factor) => root.style.setProperty("--desktop-zoom", String(factor));
+      syncZoom(webFrame.getZoomFactor());
+      ipcRenderer.on("desktopZoom:changed", (_event, factor) => syncZoom(factor));
+    }
     // App Router refreshes (e.g. locale switch) re-render the <html> element
     // and drop imperatively-set attributes. Re-assert the marker so the
     // desktop-only chrome survives any renderer re-render.
@@ -80,7 +90,7 @@ const APP_UPDATE_CHANNELS = Object.freeze({
   progress: "appUpdate:progress",
 });
 
-contextBridge.exposeInMainWorld("vocatryaUpdate", {
+if (isWindows || isMac) contextBridge.exposeInMainWorld("vocatryaUpdate", {
   getState: () => ipcRenderer.invoke(APP_UPDATE_CHANNELS.getState),
   // Channel enum is validated main-side ("stable" | "rc"); anything else
   // is rejected rather than silently coerced.
@@ -153,7 +163,7 @@ const AI_CONNECTION_EVENTS = Object.freeze({
   operationState: "aiConnection:operationState",
 });
 
-contextBridge.exposeInMainWorld("vocatryaRuntime", {
+if (isWindows || isMac) contextBridge.exposeInMainWorld("vocatryaRuntime", {
   list: () => ipcRenderer.invoke(RUNTIME_CHANNELS.list),
   detect: (backendKind) =>
     ipcRenderer.invoke(RUNTIME_CHANNELS.detect, { backendKind }),
@@ -184,7 +194,7 @@ contextBridge.exposeInMainWorld("vocatryaRuntime", {
     }),
 });
 
-contextBridge.exposeInMainWorld("vocatryaAi", {
+if (isWindows || isMac) contextBridge.exposeInMainWorld("vocatryaAi", {
   startLogin: ({ backendKind, ticket }) =>
     ipcRenderer.invoke(AI_CONNECTION_CHANNELS.startLogin, {
       backendKind,

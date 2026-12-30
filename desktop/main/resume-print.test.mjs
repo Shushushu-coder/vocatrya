@@ -113,6 +113,7 @@ describe("resume print IPC", () => {
   it("preload exposes only a version-id invocation for resume printing", () => {
     const expose = vi.fn(); const invoke = vi.fn();
     vm.runInNewContext(fs.readFileSync(new URL("./preload.js", import.meta.url), "utf8"), {
+      process: { platform: process.platform },
       require: () => ({ contextBridge: { exposeInMainWorld: expose }, ipcRenderer: { invoke } }),
     });
     const bridge = expose.mock.calls.find(([name]) => name === "vocatryaResume")[1];

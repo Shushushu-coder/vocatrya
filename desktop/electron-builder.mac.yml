@@ -1,0 +1,39 @@
+# Native macOS build. The backend and its native dependencies have
+# already been filtered and verified by assemble.mjs.
+appId: com.vocatrya.desktop
+productName: Vocatrya
+copyright: Copyright (c) 2026 Vocatrya contributors
+directories:
+  output: .codex-tmp/mac-installer/dist
+
+electronDist: node_modules/electron/dist
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+files:
+  - package.json
+  - LICENSE
+  - desktop/main/**/*.js
+  - desktop/main/**/*.cjs
+  - "!desktop/main/**/*.test.js"
+  - "!node_modules"
+  - "!node_modules/**"
+extraResources:
+  - from: .codex-tmp/mac-installer/stage/resources
+    to: .
+    filter:
+      - "**/*"
+      - "**/.*"
+      - "**/.prisma/**"
+
+mac:
+  category: public.app-category.productivity
+  icon: .codex-tmp/mac-installer/stage/resources/icon.png
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  # Preserve vendor-signed Node. Release builds sign the backend before packaging.
+  signIgnore:
+    - "/Contents/Resources/(runtime|backend)/"
+  extendInfo:
+    NSMicrophoneUsageDescription: "Vocatrya 使用麦克风将语音转换为文字。"
