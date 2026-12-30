@@ -1,6 +1,6 @@
 # Windows 桌面开发与 E2E
 
-Vocatrya 当前交付形态是 Windows Electron 桌面应用。Next.js 是内部界面与本地后端；浏览器验证用于共享页面逻辑回归。用户未指定宿主时，“打开应用、实测、E2E、验收”默认指隔离的 Windows 桌面端。
+本文介绍 Windows Electron 桌面端的隔离测试。macOS 的构建、首次启动、CLI 登录和更新测试见 [Mac 指南](MACOS.md)。Next.js 提供内部界面与本地后端，浏览器测试用于共享页面逻辑回归。
 
 ## 选择入口
 

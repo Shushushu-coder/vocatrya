@@ -5,7 +5,7 @@
 <h1 align="center">Vocatrya</h1>
 
 <p align="center">
-  <strong>A local-first career and job-search manager for the Chinese job market, built as a Windows desktop app</strong>
+  <strong>A local-first career and job-search manager for the Chinese job market, built as a desktop app</strong>
 </p>
 
 <p align="center">
@@ -18,13 +18,17 @@
   <a href="./README.md">中文</a> · English
 </p>
 
-> **Actively iterating:** core job-search, resume, AI assistant, and desktop update workflows are usable; some extensions and incremental features continue to undergo desktop acceptance. See [release notes](release-notes/) for version changes.
+<p align="center">
+  <strong><a href="https://github.com/Shushushu-coder/vocatrya/releases/download/v1.6.8/Vocatrya-1.6.8-mac-arm64.zip">Download Mac preview (Apple silicon, v1.6.8)</a></strong>
+  · <a href="https://github.com/Shushushu-coder/vocatrya/releases/latest">Download for Windows (x64)</a>
+  · <a href="./release-notes/">Release notes</a>
+</p>
 
 ---
 
 ## What Vocatrya is
 
-Vocatrya is a free, open-source Windows desktop app for the Chinese job market. It brings career information, application progress, and interview debriefs scattered across documents, spreadsheets, and chats into one workflow. Business data stays on your machine by default; connect a model service when you want AI assistance.
+Vocatrya is a free, open-source desktop app for the Chinese job market. It brings career information, application progress, and interview debriefs scattered across documents, spreadsheets, and chats into one workflow. Business data stays on your machine by default; connect a model service when you want AI assistance.
 
 ## Contents
 
@@ -39,13 +43,23 @@ Vocatrya is a free, open-source Windows desktop app for the Chinese job market. 
 
 ## Quick start
 
-Requires 64-bit Windows 10 or later.
+### macOS preview
 
-1. Open [GitHub Releases](https://github.com/Shushushu-coder/vocatrya/releases) and choose a version.
-2. Download `Vocatrya-Setup-<version>-x64.exe` from that release's **Assets**.
-3. Run the installer, follow the installation prompts, and launch Vocatrya.
+The preview is available for **Apple silicon (M-series)** Macs. Check your chip under Apple menu → **About This Mac**. An Intel Mac build is not yet available.
 
-Once installed, check for updates and run one-click in-app upgrades from the version pill in the top-right titlebar (unified main-process checks with Windows system proxy support and mandatory `SHA256SUMS.txt` verification). You can also opt into pre-release (RC) builds under **Settings → About**.
+1. Download `Vocatrya-1.6.8-mac-arm64.zip` from the [v1.6.8 release](https://github.com/Shushushu-coder/vocatrya/releases/tag/v1.6.8). Unzip it, move `Vocatrya.app` to Applications and double-click it.
+2. The preview uses an ad hoc signature and has not been notarized by Apple. If macOS cannot verify the developer, confirm that you trust the download source before following [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway**. You may need to approve the app again after an update.
+3. Create a local account on first launch. Data lives in `~/Library/Application Support/Vocatrya/` by default. To sign in with an AI account, install the provider’s CLI and open **Settings → AI Services → Agent account sign-in**. You can also use an API key.
+
+**Building from source?** Use the [Mac preview source](https://github.com/Shushushu-coder/vocatrya/tree/3f7a3672c08352b73616fdb4bcf1d9cac34a59c3) or the `main` branch. GitHub’s automatic source archives for the `v1.6.8` tag predate the Mac port. With native Node.js 22, run `npm ci` and `npm run desktop:installer`. See the [Mac guide (Chinese)](desktop/MACOS.md) for CLI support and testing.
+
+### Windows
+
+On 64-bit Windows 10 or later, download `Vocatrya-Setup-<version>-x64.exe` from **Assets** on [GitHub Releases](https://github.com/Shushushu-coder/vocatrya/releases). Run the installer and follow the prompts.
+
+### In-app updates
+
+Click the version in the title bar to check for updates. Once the download finishes, follow the prompts to install and restart. Mac builds verify the Ed25519 signature and SHA-256 digest and require a writable installation folder. Windows builds check the release’s `SHA256SUMS.txt`. Opt into release candidates under **Settings → About**.
 
 ## Overview: from resume preparation to interview debriefs
 
